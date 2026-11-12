@@ -2,6 +2,8 @@
 
 **Open-source runtime security auditing, with evidence you can inspect.**
 
+*Unveil the Unseen.*
+
 Flowveil is a CLI-first, local-first framework for investigating what applications
 and processes do at runtime. It is designed to correlate security-relevant
 activity—such as access to sensitive files followed by outbound network
@@ -17,6 +19,18 @@ to collect events or run detection rules.
 > **imported JSONL events**; it does not yet collect live process, file, or
 > network activity. The Python compatibility prototype additionally provides
 > basic application inventory and SQLite event storage.
+
+## Why Flowveil?
+
+**Flowveil** combines *flow*—the movement of data, execution, and information
+through a system—with *veil*, a metaphor for activity hidden behind application
+and operating-system boundaries. The name reflects our goal: **make runtime
+behavior observable, understandable, and verifiable.**
+
+Flowveil is not intended to be another general-purpose performance monitor or
+antivirus product. It focuses on security investigation: understanding how
+processes interact with sensitive resources, connecting related observations,
+and separating suspicious patterns from validated security conclusions.
 
 ## What Flowveil does
 
@@ -89,6 +103,26 @@ Example report (abridged):
 
 Collectors must disclose what they can observe. **No finding** must never be
 interpreted as **no risk** when coverage is incomplete.
+
+## Architecture at a glance
+
+```mermaid
+flowchart TD
+    A["Platform collectors / JSONL imports"] --> B["Normalized security events"]
+    B --> C["Deterministic correlation and detection"]
+    C --> D["Findings with evidence references"]
+    D --> E["CLI / JSON reports"]
+    D -.-> F["Optional AI investigation (planned)"]
+```
+
+The architecture keeps operating-system collectors separate from the Rust
+auditing core. Collectors report **what was observed**; rules identify candidate
+patterns; evidence validation determines what can actually be concluded. AI
+is an optional investigation layer, never a prerequisite for collection or
+deterministic detection. The current Rust implementation supports JSONL input
+and candidate detection; native collectors and independent evidence validation
+remain planned. See the [architecture guide](docs/architecture.md) and
+[ADR-0001](docs/adr/0001-rust-runtime-auditing-architecture.md) for details.
 
 ## Documentation
 
