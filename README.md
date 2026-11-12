@@ -106,14 +106,7 @@ interpreted as **no risk** when coverage is incomplete.
 
 ## Architecture at a glance
 
-```mermaid
-flowchart TD
-    A["Platform collectors / JSONL imports"] --> B["Normalized security events"]
-    B --> C["Deterministic correlation and detection"]
-    C --> D["Findings with evidence references"]
-    D --> E["CLI / JSON reports"]
-    D -.-> F["Optional AI investigation (planned)"]
-```
+![Flowveil runtime security auditing architecture](docs/assets/architecture.svg)
 
 The architecture keeps operating-system collectors separate from the Rust
 auditing core. Collectors report **what was observed**; rules identify candidate
