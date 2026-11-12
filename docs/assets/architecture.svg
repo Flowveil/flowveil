@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="480" viewBox="0 0 1120 480" role="img" aria-labelledby="title desc">
+  <title id="title">Flowveil runtime security auditing architecture</title>
+  <desc id="desc">Platform events enter a normalized Rust event model, pass through deterministic correlation and detection, and produce evidence-referenced findings. Optional AI investigation consumes findings without controlling detection.</desc>
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0A1225"/>
+      <stop offset="1" stop-color="#101B35"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#45DBE7"/>
+      <stop offset="1" stop-color="#80F0BC"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-30%" width="150%" height="170%">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#010714" flood-opacity="0.30"/>
+    </filter>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1 L9 5 L1 9" fill="none" stroke="#65DDE5" stroke-width="1.8" stroke-linejoin="round"/>
+    </marker>
+    <marker id="muted-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1 L9 5 L1 9" fill="none" stroke="#A6B2D0" stroke-width="1.8" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+
+  <rect width="1120" height="480" rx="24" fill="url(#background)"/>
+  <path d="M0 90 H1120 M0 404 H1120" stroke="#263754" stroke-opacity=".42"/>
+  <g font-family="Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif">
+    <text x="48" y="47" fill="#F1F6FF" font-size="22" font-weight="700" letter-spacing="-.35">Runtime security, from observation to evidence.</text>
+    <text x="48" y="72" fill="#9BAEC9" font-size="13">A local-first pipeline with platform-independent detection and optional AI investigation</text>
+
+    <g filter="url(#shadow)">
+      <rect x="46" y="134" width="232" height="188" rx="16" fill="#15243E" stroke="#334764" stroke-width="1.3"/>
+      <rect x="46" y="134" width="232" height="5" rx="2.5" fill="#6D8EF4"/>
+      <rect x="316" y="134" width="232" height="188" rx="16" fill="#15243E" stroke="#334764" stroke-width="1.3"/>
+      <rect x="316" y="134" width="232" height="5" rx="2.5" fill="#45DBE7"/>
+      <rect x="586" y="134" width="232" height="188" rx="16" fill="#15243E" stroke="#334764" stroke-width="1.3"/>
+      <rect x="586" y="134" width="232" height="5" rx="2.5" fill="#80F0BC"/>
+      <rect x="856" y="134" width="218" height="188" rx="16" fill="#15243E" stroke="#334764" stroke-width="1.3"/>
+      <rect x="856" y="134" width="218" height="5" rx="2.5" fill="#E4B9FF"/>
+    </g>
+
+    <g fill="#93A7C4" font-size="11" font-weight="700" letter-spacing="1.2">
+      <text x="66" y="167">01 / INPUT</text>
+      <text x="336" y="167">02 / MODEL</text>
+      <text x="606" y="167">03 / RUST CORE</text>
+      <text x="876" y="167">04 / OUTPUT</text>
+    </g>
+    <g fill="#F1F6FF" font-weight="650" font-size="18">
+      <text x="66" y="204">Event sources</text>
+      <text x="336" y="204">Unified events</text>
+      <text x="606" y="204">Detect &amp; correlate</text>
+      <text x="876" y="204">Audit findings</text>
+    </g>
+    <g fill="#B4C4DC" font-size="13">
+      <text x="66" y="235">JSONL imports today</text>
+      <text x="66" y="256">Native collectors planned</text>
+      <text x="336" y="235">Typed security events</text>
+      <text x="336" y="256">Validated identity &amp; schema</text>
+      <text x="606" y="235">Deterministic rules</text>
+      <text x="606" y="256">Bounded event correlation</text>
+      <text x="876" y="235">Candidate status &amp; limits</text>
+      <text x="876" y="256">Event evidence references</text>
+    </g>
+
+    <g font-size="11" font-weight="600">
+      <rect x="66" y="280" width="96" height="24" rx="12" fill="#253A56"/>
+      <text x="114" y="296" text-anchor="middle" fill="#C7D7F0">Mixed status</text>
+      <rect x="336" y="280" width="100" height="24" rx="12" fill="#123B47"/>
+      <text x="386" y="296" text-anchor="middle" fill="#7DE9E9">Implemented</text>
+      <rect x="606" y="280" width="100" height="24" rx="12" fill="#17463F"/>
+      <text x="656" y="296" text-anchor="middle" fill="#8EF5CD">Implemented</text>
+      <rect x="876" y="280" width="100" height="24" rx="12" fill="#392D51"/>
+      <text x="926" y="296" text-anchor="middle" fill="#E4C8FF">Implemented</text>
+    </g>
+
+    <g stroke="#65DDE5" stroke-width="2" fill="none" marker-end="url(#arrow)">
+      <path d="M280 227 H311"/>
+      <path d="M550 227 H581"/>
+      <path d="M820 227 H851"/>
+    </g>
+
+    <path d="M964 325 V354 H892" stroke="#A6B2D0" stroke-width="1.6" stroke-dasharray="5 5" fill="none" marker-end="url(#muted-arrow)"/>
+    <rect x="600" y="340" width="286" height="50" rx="12" fill="#1B2842" stroke="#64739B" stroke-dasharray="5 4"/>
+    <circle cx="623" cy="365" r="7" fill="#B8A7FD"/>
+    <text x="641" y="361" fill="#EDF0FF" font-size="13" font-weight="650">Optional AI investigation</text>
+    <text x="641" y="378" fill="#9FAFCB" font-size="11">Read-only analysis · planned</text>
+
+    <text x="48" y="438" fill="#A2B5CE" font-size="12">Evidence-first: a correlated event pattern is not proof of data exfiltration.</text>
+    <text x="1072" y="438" text-anchor="end" fill="#6ED9DC" font-size="12" font-weight="700" letter-spacing=".5">FLOWVEIL</text>
+  </g>
+</svg>
