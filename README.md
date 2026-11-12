@@ -1,79 +1,122 @@
 # Flowveil
 
-**Evidence-first, local-only application privacy auditing.**
+**Open-source runtime security auditing, with evidence you can inspect.**
 
-Flowveil v0.1 is an experimental CLI, read-only filesystem application inventory,
-SQLite event store, and deterministic rule engine for auditing **previously
-collected JSONL events**. It does **not** currently monitor live network traffic
-or file access, and it does not claim to prove exfiltration.
+Flowveil is a CLI-first, local-first framework for investigating what applications
+and processes do at runtime. It is designed to correlate security-relevant
+activity—such as access to sensitive files followed by outbound network
+connections—and produce reproducible findings backed by observed events.
 
-## Rust core (under development)
+The long-term goal is a cross-platform security auditing engine with native
+collectors for macOS and Linux, deterministic detection rules, verifiable
+evidence, and **optional** AI-assisted investigation. An AI model is not required
+to collect events or run detection rules.
 
-The long-term implementation is a Rust workspace. It currently provides a typed
-event model, platform Collector interface, deterministic candidate detection,
-and a CLI capable of auditing imported JSONL events. It does **not** yet
-provide live OS collectors, a database backend, or AI investigation.
+> **Development status:** Flowveil is early-stage software, not a complete
+> endpoint security product. The Rust implementation currently analyzes
+> **imported JSONL events**; it does not yet collect live process, file, or
+> network activity. The Python compatibility prototype additionally provides
+> basic application inventory and SQLite event storage.
+
+## What Flowveil does
+
+- **Runtime behavior auditing:** inspect process, file, and network activity
+  using a common event model, regardless of the platform supplying the data.
+- **Behavior correlation:** identify related events sharing a process lifetime
+  and bounded time window.
+- **Evidence-backed findings:** cite observations, rule IDs, and limitations
+  instead of treating suspicion as proof.
+- **Automation-friendly investigation:** export structured JSON for scripts
+  and security workflows.
+- **Extensible collection:** add platform collectors behind a capability
+  interface as native integrations become available.
+- **Optional AI investigation (planned):** explain and explore findings without
+  letting model output replace evidence.
+
+### Current capabilities
+
+| Capability | Status |
+| --- | --- |
+| Typed, versioned file and network events | Implemented in Rust |
+| Deterministic file-to-network correlation | Implemented in Rust and Python |
+| Candidate findings with evidence references | Implemented |
+| JSONL auditing and CLI JSON output | Implemented in Rust and Python |
+| SQLite ingestion and query | Python prototype only |
+| Basic application directory inventory | Python prototype only |
+| Live macOS/Linux security-event collection | Planned |
+| Continuous background monitoring | Planned |
+| Independent evidence verification | Planned |
+| Optional AI investigation | Planned |
+
+## Quick example
+
+With a [Rust toolchain](https://www.rust-lang.org/tools/install):
 
 ```bash
-cargo test --workspace
-cargo run -p flowveil -- demo --format json
+cargo run -p flowveil -- demo
 cargo run -p flowveil -- audit --events samples/synthetic-events.jsonl
+cargo run -p flowveil -- audit --events samples/synthetic-events.jsonl --format json
 ```
 
-See [ADR-0001](docs/adr/0001-rust-runtime-auditing-architecture.md) for
-architecture decisions and security invariants.
+The bundled events are **synthetic**. The sample contains sensitive file access
+followed by an outbound network connection from the same process instance.
+Flowveil reports a **candidate finding**, not proof that the file was uploaded.
 
-## Python prototype (compatibility reference)
+Example report (abridged):
 
-## Quick start
-
-Requires Python 3.10+; no runtime third-party dependencies.
-
-```bash
-python3 -m pip install -e .
-flowveil demo
-flowveil scan --format json
-flowveil ingest --events samples/synthetic-events.jsonl --db /tmp/flowveil-events.sqlite
-flowveil audit --db /tmp/flowveil-events.sqlite --format json
-flowveil audit --events samples/synthetic-events.jsonl --format json
-flowveil audit --events samples/synthetic-events.jsonl --app com.example.editor
-python3 -m unittest discover -s tests -v
+```json
+{
+  "schema_version": "1.0",
+  "events_examined": 3,
+  "findings": [{
+    "rule_id": "FV-PRIV-001",
+    "severity": "medium",
+    "confidence": "low",
+    "status": "candidate",
+    "evidence_event_ids": ["evt-01", "evt-02"],
+    "limitation": "Temporal correlation only. No file content or data exfiltration has been verified."
+  }]
+}
 ```
 
-Or run without installation:
+## How it works
 
-```bash
-PYTHONPATH=src python3 -m flowveil.cli demo
-```
+1. **Collect or import** normalized events from trusted sources.
+2. **Validate** structure and process-instance identity.
+3. **Correlate** events with deterministic, bounded rules.
+4. **Report** findings with evidence references and explicit limits.
+5. **Investigate** further using authorized platform tools and optional AI.
 
-## Privacy and evidence model
+Collectors must disclose what they can observe. **No finding** must never be
+interpreted as **no risk** when coverage is incomplete.
 
-- Everything runs locally; the prototype makes no outbound requests.
-- `scan` enumerates common application directories only; it cannot verify
-  whether an application is safe, identify its actual permissions, or observe
-  what it has transmitted.
-- `ingest` is idempotent by event ID and stores event payloads locally in SQLite.
-- Input is a newline-delimited sequence of JSON events (`schema_version: 1.0`).
-- The only rule, `FV-PRIV-001`, correlates a high-sensitivity file access
-  (`read` or `open`) with a subsequent outbound network connection from the
-  **same process instance** within 30 seconds (configurable).
-- This is a *candidate finding*, not confirmation that any content was uploaded.
-- `process_instance_id` must be assigned by a trusted collector from an
-  actual process identity, not copied from a recyclable PID.
-- Event resources can contain sensitive paths or domains. Collectors should
-  minimize and redact them; users should protect raw JSONL accordingly.
+## Documentation
+
+| Guide | Contents |
+| --- | --- |
+| [Architecture](docs/architecture.md) | Components, boundaries, and data flow |
+| [Build and development](docs/development.md) | Prerequisites, builds, tests, repository layout |
+| [CLI reference](docs/cli.md) | Rust CLI and Python compatibility commands |
+| [Security and evidence model](docs/security-model.md) | Trust assumptions, findings, and privacy guarantees |
+| [ADR-0001](docs/adr/0001-rust-runtime-auditing-architecture.md) | Accepted architecture decisions |
+| [Contributing](CONTRIBUTING.md) | Contribution guidelines |
+| [Security policy](SECURITY.md) | Vulnerability reporting |
+
+## Principles
+
+**CLI-first · Local-first · Cross-platform core · Evidence-first · AI optional**
+
+Current audit logic runs locally and makes no outbound requests. Imported
+security logs can contain sensitive metadata and should be protected.
 
 ## Roadmap
 
-1. macOS read-only application inventory and snapshot scanner.
-2. Signed Network Extension + optional privileged background collector,
-   subject to user consent and required Apple entitlements.
-3. Endpoint Security event collector and stronger process attribution.
-4. More privacy rules, independent evidence validation, opt-in AI explanation.
-
-The input schema is provisional; compatibility guarantees will be defined
-before the first stable release.
+The Rust core is under active development. Next are local event storage,
+independent evidence validation, authorized macOS collection, Linux support,
+and optional AI investigation. Platform-specific monitoring will require
+appropriate permissions and validation before it is described as available.
 
 ## License
 
 Licensed under the [Apache License, Version 2.0](LICENSE).
+See [NOTICE](NOTICE) for project attribution.
