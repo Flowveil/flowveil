@@ -7,6 +7,24 @@ SQLite event store, and deterministic rule engine for auditing **previously
 collected JSONL events**. It does **not** currently monitor live network traffic
 or file access, and it does not claim to prove exfiltration.
 
+## Rust core (under development)
+
+The long-term implementation is a Rust workspace. It currently provides a typed
+event model, platform Collector interface, deterministic candidate detection,
+and a CLI capable of auditing imported JSONL events. It does **not** yet
+provide live OS collectors, a database backend, or AI investigation.
+
+```bash
+cargo test --workspace
+cargo run -p flowveil -- demo --format json
+cargo run -p flowveil -- audit --events samples/synthetic-events.jsonl
+```
+
+See [ADR-0001](docs/adr/0001-rust-runtime-auditing-architecture.md) for
+architecture decisions and security invariants.
+
+## Python prototype (compatibility reference)
+
 ## Quick start
 
 Requires Python 3.10+; no runtime third-party dependencies.

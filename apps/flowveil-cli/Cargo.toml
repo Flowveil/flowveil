@@ -1,0 +1,10 @@
+[package]
+name = "flowveil"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+flowveil-events = { path = "../../crates/flowveil-events" }
+flowveil-detection = { path = "../../crates/flowveil-detection" }
+serde_json.workspace = true
