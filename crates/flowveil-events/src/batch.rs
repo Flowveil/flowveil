@@ -1,6 +1,9 @@
 // Licensed under the Apache License, Version 2.0.
 
-use crate::{EventError, SecurityEvent};
+use crate::{
+    coverage::{summarize_captures, CaptureCoverage},
+    EventError, SecurityEvent,
+};
 use chrono::{DateTime, Utc};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -8,6 +11,19 @@ use thiserror::Error;
 
 type ProcessKey<'a> = (Option<&'a str>, &'a str);
 type ProcessIdentity = (u32, Option<DateTime<Utc>>);
+
+#[derive(Debug)]
+pub struct EventBatch {
+    pub events: Vec<SecurityEvent>,
+    pub captures: Vec<CaptureCoverage>,
+}
+
+impl EventBatch {
+    pub fn new(events: Vec<SecurityEvent>) -> Self {
+        let captures = summarize_captures(&events);
+        Self { events, captures }
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum BatchError {

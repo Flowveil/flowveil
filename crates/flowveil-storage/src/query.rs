@@ -14,6 +14,7 @@ const COLUMNS: &str = "payload, event_id, timestamp, event_type, application_id,
 #[derive(Debug)]
 pub struct EventPage {
     pub events: Vec<SecurityEvent>,
+    pub captures: Vec<flowveil_events::coverage::CaptureCoverage>,
     /// Number matching the scope, before the cursor or display limit.
     pub total_events: u64,
     pub has_more: bool,
@@ -108,9 +109,11 @@ impl EventStore {
             .last()
             .filter(|_| has_more)
             .map(|event| event.event_id.clone());
+        let captures = crate::coverage::capture_context(&snapshot, &events)?;
         snapshot.commit()?;
         Ok(EventPage {
             events,
+            captures,
             total_events,
             has_more,
             next_after,
@@ -272,6 +275,7 @@ mod tests {
         let first = store.page(&query, 20, None, limits).unwrap();
         assert_eq!(first.total_events, 20_001);
         assert_eq!(first.events.len(), 20);
+        assert_eq!(first.captures[0].events_observed, 20_001);
         assert!(first.has_more);
         assert_eq!(first.next_after.as_deref(), Some("event-000019"));
         let next = store

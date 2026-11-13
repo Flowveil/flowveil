@@ -29,24 +29,19 @@ impl EventQuery<'_> {
     }
 
     pub fn matches(&self, event: &SecurityEvent) -> bool {
-        if self
-            .application_id
-            .is_some_and(|app| event.application_id != app)
-            || self
+        self.application_id
+            .is_none_or(|app| event.application_id == app)
+            && self
                 .process_instance_id
-                .is_some_and(|process| event.process_instance_id != process)
-            || self.session_id.is_some_and(|session| {
+                .is_none_or(|process| event.process_instance_id == process)
+            && self.session_id.is_none_or(|session| {
                 event
                     .source
                     .as_ref()
                     .map(|source| source.session_id.as_str())
-                    != Some(session)
+                    == Some(session)
             })
-            || self.since.is_some_and(|start| event.timestamp < start)
-            || self.until.is_some_and(|end| event.timestamp >= end)
-        {
-            return false;
-        }
-        true
+            && self.since.is_none_or(|start| event.timestamp >= start)
+            && self.until.is_none_or(|end| event.timestamp < end)
     }
 }

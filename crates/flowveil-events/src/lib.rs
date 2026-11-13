@@ -1,6 +1,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 pub mod batch;
+pub mod coverage;
 pub mod limits;
 pub mod query;
 

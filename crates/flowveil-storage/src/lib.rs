@@ -1,5 +1,6 @@
 // Licensed under the Apache License, Version 2.0.
 
+mod coverage;
 mod query;
 mod schema;
 pub use query::EventPage;
@@ -37,6 +38,8 @@ pub enum StorageError {
     Query(String),
     #[error("stored index fields disagree with event payload for {0}")]
     Projection(String),
+    #[error("invalid stored metadata: {0}")]
+    Metadata(String),
     #[error(transparent)]
     Limit(#[from] LimitError),
     #[error("database size exceeds the configured limit ({0} bytes); choose another history file or explicitly increase --max-db-bytes")]

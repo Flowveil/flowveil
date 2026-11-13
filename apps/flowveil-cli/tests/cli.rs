@@ -399,3 +399,95 @@ fn file_and_database_pagination_agree_for_the_same_scope() {
         assert_eq!(file, stored);
     }
 }
+
+#[test]
+fn app_time_and_page_filters_preserve_known_gaps_from_other_processes_in_the_capture() {
+    let directory = tempfile::tempdir().unwrap();
+    let input = directory.path().join("gaps.jsonl");
+    let db = directory.path().join("history.sqlite");
+    let mut events: Vec<Value> = std::fs::read_to_string(sample())
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    events[2]["source"]["sequence"] = 10.into();
+    events[2]["attributes"]["source_sequence_gap"] = 7.into();
+    let mut unrelated = events[0].clone();
+    unrelated["event_id"] = "unrelated-event".into();
+    unrelated["application_id"] = "unrelated.app".into();
+    unrelated["source"]["session_id"] = "unrelated-capture".into();
+    unrelated["attributes"]["source_sequence_gap"] = 90.into();
+    events.push(unrelated);
+    std::fs::write(
+        &input,
+        events
+            .iter()
+            .map(|event| format!("{event}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+    success(&[
+        "ingest",
+        "--events",
+        input.to_str().unwrap(),
+        "--db",
+        db.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    for (source, path) in [("--events", &input), ("--db", &db)] {
+        let report = success(&[
+            "audit",
+            source,
+            path.to_str().unwrap(),
+            "--app",
+            "com.example.editor",
+            "--format",
+            "json",
+        ]);
+        assert_eq!(report["events_examined"], 2);
+        assert_eq!(report["coverage"]["observed_sequence_gaps"], 7);
+        assert_eq!(
+            report["coverage"]["capture_context"][0]["events_observed"],
+            3
+        );
+        assert_eq!(
+            report["coverage"]["capture_context"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(report["coverage"]["total_dropped_events"].is_null());
+        let page = success(&[
+            "timeline",
+            source,
+            path.to_str().unwrap(),
+            "--app",
+            "com.example.editor",
+            "--until",
+            "2026-11-12T10:00:01Z",
+            "--limit",
+            "1",
+            "--format",
+            "json",
+        ]);
+        assert_eq!(page["events"].as_array().unwrap().len(), 1);
+        assert_eq!(page["coverage"]["observed_sequence_gaps"], 7);
+        assert_eq!(page["coverage"]["capture_context"][0]["events_observed"], 3);
+        let empty = success(&[
+            "audit",
+            source,
+            path.to_str().unwrap(),
+            "--app",
+            "missing.app",
+            "--format",
+            "json",
+        ]);
+        assert_eq!(empty["events_examined"], 0);
+        assert!(empty["coverage"]["capture_context"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+    }
+}

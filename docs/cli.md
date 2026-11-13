@@ -45,6 +45,12 @@ JSON reports include findings, evidence references, coverage, and policy.
 Empty findings are not a clean bill of health. A candidate does not change the
 command's exit status.
 
+Coverage includes full available capture context for sessions represented by
+the result. Gaps observed on another application, outside the selected time
+range, or outside the displayed page remain visible. `capture_context` counts
+can therefore exceed `events_examined` or the page size. They do not add events
+to the detection input. Unrelated sessions are excluded.
+
 ## Timeline
 
 ```bash
@@ -63,6 +69,10 @@ Continue with the same filters and `--after` set to `next_after`. Unknown cursor
 and cursors outside the scope are errors. Each database page uses one read
 snapshot; later pages can observe newly imported records. Start again to include
 records inserted before an existing cursor.
+
+Coverage aggregation scans the represented sessions' indexed metadata without
+loading their other event payloads. Its time and disk reads grow with capture
+size, while retained summaries grow with the number of represented sessions.
 
 JSONL still validates the whole bounded file before filtering or paging. An
 audit never silently truncates; narrow its explicit scope or raise its input

@@ -7,6 +7,8 @@ use flowveil_collectors::{
 };
 use flowveil_detection::audit_with_paths;
 use flowveil_events::{
+    batch::EventBatch,
+    coverage::{retain_relevant_captures, CaptureCoverage},
     limits::{InputBudget, InputLimits, DEFAULT_MAX_BYTES, DEFAULT_MAX_EVENTS},
     query::EventQuery,
     SecurityEvent,
@@ -179,16 +181,18 @@ enum Command {
     },
 }
 
-fn load(input: &Input, query: &EventQuery<'_>, limits: InputLimits) -> Result<Vec<SecurityEvent>> {
+fn load(input: &Input, query: &EventQuery<'_>, limits: InputLimits) -> Result<EventBatch> {
     query.validate()?;
     if let Some(path) = &input.db {
-        return Ok(EventStore::open_read_only(path)?.select(query, limits)?);
+        return Ok(EventStore::open_read_only(path)?.select_batch(query, limits)?);
     }
     let path = input.events.as_ref().ok_or("missing event source")?;
-    let mut events = read_events_with_limits(BufReader::new(File::open(path)?), limits)?;
-    events.retain(|event| query.matches(event));
-    events.sort_by(flowveil_events::batch::event_order);
-    Ok(events)
+    let events = read_events_with_limits(BufReader::new(File::open(path)?), limits)?;
+    let mut batch = EventBatch::new(events);
+    batch.events.retain(|event| query.matches(event));
+    batch.events.sort_by(flowveil_events::batch::event_order);
+    retain_relevant_captures(&mut batch.captures, &batch.events);
+    Ok(batch)
 }
 
 fn timeline(
@@ -204,7 +208,10 @@ fn timeline(
     if let (Some(path), Some(limit)) = (&input.db, limit) {
         return Ok(EventStore::open_read_only(path)?.page(query, limit, after, limits)?);
     }
-    let mut events = load(input, query, limits)?;
+    let EventBatch {
+        mut events,
+        mut captures,
+    } = load(input, query, limits)?;
     let total_events = events.len() as u64;
     if let Some(id) = after {
         let position = events
@@ -221,15 +228,17 @@ fn timeline(
         .last()
         .filter(|_| has_more)
         .map(|event| event.event_id.clone());
+    retain_relevant_captures(&mut captures, &events);
     Ok(EventPage {
         events,
+        captures,
         total_events,
         has_more,
         next_after,
     })
 }
 
-fn coverage(events: &[SecurityEvent]) -> Value {
+fn coverage(events: &[SecurityEvent], captures: &[CaptureCoverage]) -> Value {
     let event_types: BTreeSet<_> = events
         .iter()
         .map(|event| {
@@ -244,20 +253,34 @@ fn coverage(events: &[SecurityEvent]) -> Value {
         .iter()
         .filter_map(|e| e.source.as_ref().map(|s| &s.session_id))
         .collect();
-    let gaps: u64 = events
+    let mut gaps = 0_u64;
+    let mut gap_count_saturated = captures.iter().any(|capture| capture.gap_count_saturated);
+    let legacy_gaps = events
         .iter()
-        .filter_map(|e| {
-            e.attributes
+        .filter(|event| event.source.is_none())
+        .filter_map(|event| {
+            event
+                .attributes
                 .get("source_sequence_gap")
                 .and_then(Value::as_u64)
-        })
-        .fold(0, u64::saturating_add);
+        });
+    for gap in captures
+        .iter()
+        .map(|capture| capture.observed_sequence_gaps)
+        .chain(legacy_gaps)
+    {
+        gap_count_saturated |= gaps.checked_add(gap).is_none();
+        gaps = gaps.saturating_add(gap);
+    }
     json!({
         "mode": "imported", "live_collection": false,
         "event_types_present": event_types, "capture_sessions": sessions,
         "events_without_provenance": events.iter().filter(|e| e.source.is_none()).count(),
         "synthetic_events": events.iter().filter(|e| e.source.as_ref().is_some_and(|s| s.synthetic)).count(),
         "observed_sequence_gaps": gaps, "total_dropped_events": null,
+        "gap_count_saturated": gap_count_saturated,
+        "capture_context": captures,
+        "sequence_gap_scope": "All available observations in capture sessions represented by this result, plus selected legacy records without provenance.",
         "limitations": [
             "Imported observations are not independently authenticated and may be incomplete.",
             "Sequence gaps cover only observed records; zero does not establish lossless collection.",
@@ -275,12 +298,14 @@ fn print_json(value: &impl serde::Serialize) -> Result<()> {
 }
 
 fn report(
-    events: Vec<SecurityEvent>,
+    batch: EventBatch,
     window: i64,
     paths: &[String],
     format: Format,
     scope: &EventQuery<'_>,
 ) -> Result<()> {
+    let EventBatch { events, captures } = batch;
+    let event_coverage = coverage(&events, &captures);
     let findings = audit_with_paths(&events, window, paths)?;
     if matches!(format, Format::Json) {
         #[derive(Serialize)]
@@ -295,7 +320,7 @@ fn report(
             schema_version: "1.1",
             events_examined: events.len(),
             policy: json!({"window_seconds": window, "sensitive_paths": paths, "scope": scope}),
-            coverage: coverage(&events),
+            coverage: event_coverage,
             findings: &findings,
         });
     }
@@ -316,7 +341,8 @@ fn report(
             finding.limitation
         );
     }
-    println!("Coverage: imported observations; completeness is unknown. No findings does not imply no risk.");
+    println!("Coverage: {} observed sequence gap(s) across {} represented capture(s); completeness is unknown.", event_coverage["observed_sequence_gaps"], captures.len());
+    println!("No findings does not imply no risk.");
     Ok(())
 }
 
@@ -335,7 +361,13 @@ fn run(cli: Cli) -> Result<()> {
                 include_bytes!("../../../samples/synthetic-events.jsonl").as_slice(),
                 limits,
             )?;
-            report(events, 30, &[], output.format, &EventQuery::default())
+            report(
+                EventBatch::new(events),
+                30,
+                &[],
+                output.format,
+                &EventQuery::default(),
+            )
         }
         Command::Audit {
             input,
@@ -393,7 +425,7 @@ fn run(cli: Cli) -> Result<()> {
         } => {
             let query = selection.query();
             let page = timeline(&input, &query, limit, after.as_deref(), limits)?;
-            let event_coverage = coverage(&page.events);
+            let event_coverage = coverage(&page.events, &page.captures);
             if matches!(output.format, Format::Json) {
                 #[derive(Serialize)]
                 struct Timeline<'a> {

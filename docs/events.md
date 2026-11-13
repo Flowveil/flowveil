@@ -79,6 +79,20 @@ records. A gap can reflect loss or filtering; its cause is unknown. It does not
 cover events before the first record, after the last, or outside subscriptions.
 Reports therefore expose `total_dropped_events: null` even when no gaps were seen.
 
+Reports keep `capture_context` separate from selected event payloads. For each
+session represented in an audit or timeline page, it summarizes every available
+observation in that session, including other applications and times outside the
+selected range. Filtering an application or displaying one page therefore does
+not erase gaps recorded on another process in the same capture. Unrelated
+captures are excluded. Counts describe the available source/history, not the
+number of events selected for detection. An empty result has no represented
+captures; zero gaps still cannot establish complete collection.
+
+SQLite reads this context from indexed metadata in the same snapshot as the
+selected events. JSONL computes it before filtering the admitted file. Imported
+gap claims remain unverified, and multiple source collectors can contribute to a
+session. Sums saturate at `u64::MAX` with `gap_count_saturated: true` if necessary.
+
 Sensitive-path policy is supplied at audit time and recorded in the report.
 It never rewrites source events. Legacy imported sensitivity annotations are
 labeled `imported_event_attribute`; explicit path matches are `configured_path`.

@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- Stable Rust and Cargo (locally validated with Rust 1.91).
+- Stable Rust and Cargo (locally validated with Rust 1.91 and 1.100).
 - A C compiler for the bundled SQLite library.
 - macOS for real Endpoint Security captures and future native collector tests.
 
@@ -85,3 +85,8 @@ limit: it returned exit code 2 and zero report bytes, using about 32.1 MiB.
 These page measurements preceded capture-wide coverage aggregation; later
 collector/report changes need their own measurements. Added identity checks and
 indexes increase import work, while pages no longer materialize the whole history.
+
+After capture context was included, the same 20-event page summarized its full
+30,000-event capture in 0.42 s at 7.12 MiB peak RSS. The extra work scans indexed
+metadata to retain coverage from other applications; the report still contains
+only 20 event payloads. This is a separate single-run observation on the same host.

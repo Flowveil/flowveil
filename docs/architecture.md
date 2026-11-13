@@ -110,6 +110,13 @@ Migration from the recognized original schema streams records within one write
 transaction; read-only operations never migrate implicitly. SQLite uses a small
 page cache and file-backed temporary sorting when necessary.
 
+`EventBatch` and timeline pages carry capture summaries separately from selected
+payloads. Filtering never reconstructs capture loss information solely from the
+remaining events. JSONL summarizes before selection; SQLite scans source-indexed
+metadata for represented captures within the same read snapshot. This retains
+known sequence gaps across application, time, and page filters without loading
+the full capture's event bodies or introducing a background service.
+
 ## Detection
 
 Events are ordered by timestamp and source sequence within a collector/session.
