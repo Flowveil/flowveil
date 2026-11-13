@@ -94,6 +94,22 @@ tables, views, or triggers. Unrecognized databases are rejected without changes.
 Schema initialization and marker updates run in one transaction. The marker
 identifies a file format; it is not an authenticity or tamper-resistance claim.
 
+Database schema 2 stores query projections alongside the original normalized
+payload: integer timestamp seconds/nanoseconds, source identity/sequence, process
+identity, and coverage counters. Indexed predicates select application, process,
+session, and half-open time ranges before admitting payloads. Process identity
+and sequence checks span imports. Loaded projections are checked against their
+payloads. This detects inconsistency in returned records, not arbitrary external
+tampering or omitted evidence. Timestamp projections preserve offset and nanosecond
+semantics; sequence strings preserve the complete unsigned 64-bit range.
+
+Timeline pages use an explicit limit and an event-ID cursor over the total display
+order. Count, cursor lookup, and page retrieval share one read transaction.
+Audits remain complete within their selected scope or fail the input budget.
+Migration from the recognized original schema streams records within one write
+transaction; read-only operations never migrate implicitly. SQLite uses a small
+page cache and file-backed temporary sorting when necessary.
+
 ## Detection
 
 Events are ordered by timestamp and source sequence within a collector/session.

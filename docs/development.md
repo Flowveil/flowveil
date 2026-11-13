@@ -57,7 +57,7 @@ work before deployment as an endpoint product.
 
 ## Local resource smoke check
 
-A single Linux x86_64 run with Rust 1.91 and an optimized release binary used
+A baseline run at commit `224d6db` on Linux x86_64 with Rust 1.91 and an optimized release binary used
 15,000 synthetic events (7,938,890 encoded bytes). The input cycled the three
 bundled events, assigned unique `bench-000000`-style IDs and sequential source
 sequence numbers, and retained the fixture timestamps. Output was discarded.
@@ -75,3 +75,13 @@ The release executable was 4,058,872 bytes with bundled SQLite. The resulting
 history database was 11,505,664 bytes. Lowering `--max-events` to 14,999 caused
 exit code 2 with zero report bytes. Real captures, larger attributes, different
 machines, and different finding counts will change these results.
+
+With database schema 2, a later local run used 30,000 events in two 15,000-event
+imports built the same way. Each import took 0.94–0.95 s at about 26.4 MiB peak RSS.
+The first 20-event database page used 5.95 MiB; the next used 5.77 MiB. Both were
+below the timer's 0.01 s resolution. The history was 33,423,360 bytes and the
+release executable 4,190,656 bytes. An unfiltered audit retained the 20,000-event
+limit: it returned exit code 2 and zero report bytes, using about 32.1 MiB.
+These page measurements preceded capture-wide coverage aggregation; later
+collector/report changes need their own measurements. Added identity checks and
+indexes increase import work, while pages no longer materialize the whole history.

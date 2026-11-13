@@ -11,6 +11,7 @@ in place of `flowveil` while developing. Python is no longer required.
 | `scan [--root PATH] [--format json]` | Inventory application directory entries; `--root` is repeatable |
 | `normalize --input PATH --output PATH --session ID [--synthetic]` | Convert an offline eslogger capture to schema 1.1 JSONL |
 | `ingest --events PATH --db PATH [--format json]` | Atomically import JSONL into SQLite |
+| `migrate --db PATH [--max-db-bytes N]` | Transactionally upgrade an existing history for indexed queries |
 | `audit --events PATH` / `audit --db PATH` | Audit exactly one event source |
 | `timeline --events PATH` / `timeline --db PATH` | Display ordered observations |
 
@@ -34,6 +35,12 @@ include helper executables or child processes. Rules correlate only within one
 process instance and source session. Network byte events can refer to existing
 connections, but they must be provided by another event source.
 
+Audit and timeline share `--app`, `--process` (exact instance, not PID), `--session`,
+`--since`, and `--until`. All selected conditions must match. Time bounds require
+RFC3339 with a timezone and use `[since, until)`: the start is included and the
+end excluded. The report records this scope. Rules examine only the selected
+events, so a lower time bound can exclude earlier file-access context.
+
 JSON reports include findings, evidence references, coverage, and policy.
 Empty findings are not a clean bill of health. A candidate does not change the
 command's exit status.
@@ -43,14 +50,23 @@ command's exit status.
 ```bash
 flowveil timeline --db events.sqlite --app com.example.editor --format json
 flowveil timeline --events events.jsonl --process captureA:101:2 --limit 20
+flowveil timeline --db events.sqlite --limit 20 --after EVENT_ID --format json
+flowveil audit --db events.sqlite --since 2026-11-12T10:00:00Z --until 2026-11-12T10:05:00Z
 ```
 
-Sorting uses parsed timestamps and event IDs. `--process` selects an instance
-ID, not a reusable PID. An explicit `--limit` must be positive; JSON reports
-include the full matching count and whether the display was truncated. Resource
-limits apply to input admission before this display limit. `--limit 20` does not
-allow an oversized input to be silently truncated into a successful audit.
-Both timeline and audit retain admitted records for chronological ordering.
+Sorting uses actual instants, then collector/session sequence order, with event
+IDs breaking remaining display ties. A positive `--limit` requests a display page
+and must not exceed `--max-events`. Database pages load only that page's event
+payloads, even when the full history exceeds the audit input budget. JSON reports
+include `total_events` for the scope, `truncated`, `has_more`, and `next_after`.
+Continue with the same filters and `--after` set to `next_after`. Unknown cursors
+and cursors outside the scope are errors. Each database page uses one read
+snapshot; later pages can observe newly imported records. Start again to include
+records inserted before an existing cursor.
+
+JSONL still validates the whole bounded file before filtering or paging. An
+audit never silently truncates; narrow its explicit scope or raise its input
+budget. Without `--limit`, timeline also requires the selected input to fit.
 
 ## Import and replay
 
@@ -72,8 +88,18 @@ fixtures. Observed sequence gaps are retained but do not measure total loss.
 
 SQLite imports validate the whole JSONL input before opening the store, then
 insert in one transaction. Identical replays add no events; conflicting event
-IDs roll back the entire import. Read-only commands never create missing stores.
-The old prototype's event table and schema 1.0 payloads remain readable.
+IDs, conflicting process identities across imports, or reused source sequences
+roll back the entire import. Read-only commands never create missing stores.
+Unrelated SQLite databases are rejected without modification. New history files
+carry an application marker and database schema version 2; event schema stays 1.1.
+
+Recognized prototype/version 1 histories remain readable under the old batch
+budget. Run `flowveil migrate --db events.sqlite` for indexed time filters and
+pagination; opening a legacy store for ingestion also migrates it. Migration
+validates and copies records one at a time in a transaction, preserving their
+payloads. Malformed data or insufficient disk allowance rolls back the migration.
+The copy temporarily needs space for both table versions inside the main-file
+cap, plus SQLite's journal. Increase `--max-db-bytes` explicitly if needed.
 
 ## Exit codes
 
@@ -89,7 +115,7 @@ arguments, malformed observations, conflicting evidence, or execution failure.
 | Encoded input bytes | 16 MiB | `--max-bytes N` |
 | Single encoded record | 256 KiB | Fixed CLI limit |
 | Normalized output bytes | 16 MiB | Shares `--max-bytes N` |
-| SQLite main history file | 128 MiB | `ingest --max-db-bytes N` |
+| SQLite main history file | 128 MiB | `ingest` / `migrate --max-db-bytes N` |
 
 All sizes in flags are bytes. The global input limits must be positive and can
 appear before or after the command. `doctor --format json` lists current input
@@ -101,7 +127,9 @@ flowveil ingest --events events.jsonl --db events.sqlite --max-db-bytes 26843545
 ```
 
 JSONL budgets cover the whole input, including records excluded by `--app` and
-whitespace. SQLite query budgets cover the selected application's payloads.
+whitespace. Current SQLite audit budgets cover the selected scope's payloads;
+timeline page budgets cover only the displayed page's payloads. Older stores
+need migration to apply all filters before loading payloads.
 SQLite import also checks serialized payloads, which can differ in size from
 original JSON formatting. Record budgets include line endings in JSONL;
 eslogger object budgets exclude whitespace between objects, but the total input
@@ -115,7 +143,7 @@ check `--max-db-bytes` as well as available disk space. A database already large
 than the selected write cap is not reduced or overwritten. Reading existing
 history is governed by query budgets, not the write-size cap.
 
-The database cap covers the main file's pages. SQLite journals/WAL can temporarily
+The database cap covers the main file's pages. SQLite journals/WAL and query sorts can temporarily
 need additional disk space; this is not a total filesystem quota. There is no
 automatic history deletion or retention service. Byte/count caps constrain inputs,
 not exact heap use; JSON decoding, sorting, and results add memory overhead.

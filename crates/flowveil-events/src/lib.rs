@@ -2,6 +2,7 @@
 
 pub mod batch;
 pub mod limits;
+pub mod query;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};

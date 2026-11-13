@@ -1,5 +1,6 @@
 // Licensed under the Apache License, Version 2.0.
 
+use chrono::{DateTime, Utc};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use flowveil_collectors::{
     capabilities, eslogger::EsloggerCollector, inventory, read_events_with_limits, Collector,
@@ -7,9 +8,10 @@ use flowveil_collectors::{
 use flowveil_detection::audit_with_paths;
 use flowveil_events::{
     limits::{InputBudget, InputLimits, DEFAULT_MAX_BYTES, DEFAULT_MAX_EVENTS},
+    query::EventQuery,
     SecurityEvent,
 };
-use flowveil_storage::{EventStore, DEFAULT_MAX_DB_BYTES};
+use flowveil_storage::{EventPage, EventStore, DEFAULT_MAX_DB_BYTES};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -55,6 +57,32 @@ struct Input {
     db: Option<PathBuf>,
 }
 
+#[derive(Args, Default)]
+struct Selection {
+    #[arg(long)]
+    app: Option<String>,
+    #[arg(long, help = "Exact process instance ID, not a PID")]
+    process: Option<String>,
+    #[arg(long, help = "Exact capture session ID")]
+    session: Option<String>,
+    #[arg(long, help = "Inclusive RFC3339 timestamp with timezone")]
+    since: Option<DateTime<Utc>>,
+    #[arg(long, help = "Exclusive RFC3339 timestamp with timezone")]
+    until: Option<DateTime<Utc>>,
+}
+
+impl Selection {
+    fn query(&self) -> EventQuery<'_> {
+        EventQuery {
+            application_id: self.app.as_deref(),
+            process_instance_id: self.process.as_deref(),
+            session_id: self.session.as_deref(),
+            since: self.since,
+            until: self.until,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Audit the bundled synthetic example.
@@ -66,8 +94,8 @@ enum Command {
     Audit {
         #[command(flatten)]
         input: Input,
-        #[arg(long)]
-        app: Option<String>,
+        #[command(flatten)]
+        selection: Selection,
         #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(i64).range(1..=3600))]
         window: i64,
         #[arg(
@@ -89,16 +117,32 @@ enum Command {
         #[command(flatten)]
         output: Output,
     },
+    /// Upgrade an existing history file transactionally for indexed queries.
+    Migrate {
+        #[arg(long)]
+        db: PathBuf,
+        #[arg(long, default_value_t = DEFAULT_MAX_DB_BYTES)]
+        max_db_bytes: u64,
+        #[command(flatten)]
+        output: Output,
+    },
     /// Show a chronological, evidence-referenced event timeline.
     Timeline {
         #[command(flatten)]
         input: Input,
-        #[arg(long)]
-        app: Option<String>,
-        #[arg(long, help = "Exact process instance ID, not a PID")]
-        process: Option<String>,
-        #[arg(long, help = "Explicit display limit; truncation is reported")]
+        #[command(flatten)]
+        selection: Selection,
+        #[arg(
+            long,
+            help = "Maximum displayed events; database pages load only this many payloads"
+        )]
         limit: Option<usize>,
+        #[arg(
+            long,
+            requires = "limit",
+            help = "Continue after this event ID within the same scope"
+        )]
+        after: Option<String>,
         #[command(flatten)]
         output: Output,
     },
@@ -135,17 +179,54 @@ enum Command {
     },
 }
 
-fn load(input: &Input, app: Option<&str>, limits: InputLimits) -> Result<Vec<SecurityEvent>> {
+fn load(input: &Input, query: &EventQuery<'_>, limits: InputLimits) -> Result<Vec<SecurityEvent>> {
+    query.validate()?;
     if let Some(path) = &input.db {
-        return Ok(EventStore::open_read_only(path)?.query_with_limits(app, limits)?);
+        return Ok(EventStore::open_read_only(path)?.select(query, limits)?);
     }
     let path = input.events.as_ref().ok_or("missing event source")?;
     let mut events = read_events_with_limits(BufReader::new(File::open(path)?), limits)?;
-    if let Some(app) = app {
-        events.retain(|event| event.application_id == app);
-    }
+    events.retain(|event| query.matches(event));
     events.sort_by(flowveil_events::batch::event_order);
     Ok(events)
+}
+
+fn timeline(
+    input: &Input,
+    query: &EventQuery<'_>,
+    limit: Option<usize>,
+    after: Option<&str>,
+    limits: InputLimits,
+) -> Result<EventPage> {
+    if limit.is_some_and(|limit| limit == 0 || limit > limits.max_events) {
+        return Err("--limit must be positive and no larger than --max-events".into());
+    }
+    if let (Some(path), Some(limit)) = (&input.db, limit) {
+        return Ok(EventStore::open_read_only(path)?.page(query, limit, after, limits)?);
+    }
+    let mut events = load(input, query, limits)?;
+    let total_events = events.len() as u64;
+    if let Some(id) = after {
+        let position = events
+            .iter()
+            .position(|event| event.event_id == id)
+            .ok_or("--after event does not exist in the selected scope")?;
+        events.drain(..=position);
+    }
+    let has_more = limit.is_some_and(|limit| events.len() > limit);
+    if let Some(limit) = limit {
+        events.truncate(limit);
+    }
+    let next_after = events
+        .last()
+        .filter(|_| has_more)
+        .map(|event| event.event_id.clone());
+    Ok(EventPage {
+        events,
+        total_events,
+        has_more,
+        next_after,
+    })
 }
 
 fn coverage(events: &[SecurityEvent]) -> Value {
@@ -193,7 +274,13 @@ fn print_json(value: &impl serde::Serialize) -> Result<()> {
     Ok(())
 }
 
-fn report(events: Vec<SecurityEvent>, window: i64, paths: &[String], format: Format) -> Result<()> {
+fn report(
+    events: Vec<SecurityEvent>,
+    window: i64,
+    paths: &[String],
+    format: Format,
+    scope: &EventQuery<'_>,
+) -> Result<()> {
     let findings = audit_with_paths(&events, window, paths)?;
     if matches!(format, Format::Json) {
         #[derive(Serialize)]
@@ -207,7 +294,7 @@ fn report(events: Vec<SecurityEvent>, window: i64, paths: &[String], format: For
         return print_json(&Report {
             schema_version: "1.1",
             events_examined: events.len(),
-            policy: json!({"window_seconds": window, "sensitive_paths": paths}),
+            policy: json!({"window_seconds": window, "sensitive_paths": paths, "scope": scope}),
             coverage: coverage(&events),
             findings: &findings,
         });
@@ -248,19 +335,20 @@ fn run(cli: Cli) -> Result<()> {
                 include_bytes!("../../../samples/synthetic-events.jsonl").as_slice(),
                 limits,
             )?;
-            report(events, 30, &[], output.format)
+            report(events, 30, &[], output.format, &EventQuery::default())
         }
         Command::Audit {
             input,
-            app,
+            selection,
             window,
             sensitive_path,
             output,
         } => report(
-            load(&input, app.as_deref(), limits)?,
+            load(&input, &selection.query(), limits)?,
             window,
             &sensitive_path,
             output.format,
+            &selection.query(),
         ),
         Command::Ingest {
             events,
@@ -282,47 +370,59 @@ fn run(cli: Cli) -> Result<()> {
             );
             Ok(())
         }
-        Command::Timeline {
-            input,
-            app,
-            process,
-            limit,
+        Command::Migrate {
+            db,
+            max_db_bytes,
             output,
         } => {
-            if limit == Some(0) {
-                return Err("--limit must be positive".into());
+            // Verify existence and format before taking the writable path.
+            EventStore::open_read_only(&db)?;
+            EventStore::open_with_max_bytes(&db, max_db_bytes)?;
+            if matches!(output.format, Format::Json) {
+                return print_json(&json!({"database": db, "database_schema_version": 2}));
             }
-            let mut events = load(&input, app.as_deref(), limits)?;
-            if let Some(process) = process {
-                events.retain(|event| event.process_instance_id == process);
-            }
-            let total = events.len();
-            let event_coverage = coverage(&events);
-            if let Some(limit) = limit {
-                events.truncate(limit);
-            }
+            println!("History schema is up to date (version 2): {}", db.display());
+            Ok(())
+        }
+        Command::Timeline {
+            input,
+            selection,
+            limit,
+            after,
+            output,
+        } => {
+            let query = selection.query();
+            let page = timeline(&input, &query, limit, after.as_deref(), limits)?;
+            let event_coverage = coverage(&page.events);
             if matches!(output.format, Format::Json) {
                 #[derive(Serialize)]
                 struct Timeline<'a> {
                     schema_version: &'static str,
-                    total_events: usize,
+                    total_events: u64,
                     truncated: bool,
+                    has_more: bool,
+                    next_after: Option<&'a str>,
+                    scope: EventQuery<'a>,
                     coverage: Value,
                     events: &'a [SecurityEvent],
                 }
                 return print_json(&Timeline {
                     schema_version: "1.1",
-                    total_events: total,
-                    truncated: events.len() < total,
+                    total_events: page.total_events,
+                    truncated: (page.events.len() as u64) < page.total_events,
+                    has_more: page.has_more,
+                    next_after: page.next_after.as_deref(),
+                    scope: query,
                     coverage: event_coverage,
-                    events: &events,
+                    events: &page.events,
                 });
             }
             println!(
-                "Showing {} of {total} event(s); imported observations.",
-                events.len()
+                "Showing {} of {} event(s) in scope; imported observations.",
+                page.events.len(),
+                page.total_events
             );
-            for event in events {
+            for event in page.events {
                 println!(
                     "{} {} {} {} {}",
                     event.timestamp,
@@ -331,6 +431,9 @@ fn run(cli: Cli) -> Result<()> {
                     event.process_instance_id,
                     event.resource
                 );
+            }
+            if let Some(cursor) = page.next_after {
+                println!("More events: repeat the same scope with --after {cursor:?}");
             }
             Ok(())
         }

@@ -283,3 +283,119 @@ fn normalization_budget_failures_remove_temporary_output() {
     assert!(!output.exists());
     assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
 }
+
+#[test]
+fn scoped_database_pages_and_audits_apply_limits_after_sql_selection() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("events.sqlite");
+    let db = db.to_str().unwrap();
+    success(&[
+        "ingest",
+        "--events",
+        &sample(),
+        "--db",
+        db,
+        "--format",
+        "json",
+    ]);
+    let first = success(&[
+        "timeline",
+        "--db",
+        db,
+        "--limit",
+        "1",
+        "--max-events",
+        "1",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(first["total_events"], 3);
+    assert_eq!(first["next_after"], "evt-01");
+    let next = success(&[
+        "timeline",
+        "--db",
+        db,
+        "--limit",
+        "1",
+        "--max-events",
+        "1",
+        "--after",
+        "evt-01",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(next["events"][0]["event_id"], "evt-02");
+    assert_eq!(next["next_after"], "evt-02");
+    let range = success(&[
+        "audit",
+        "--db",
+        db,
+        "--since",
+        "2026-11-12T10:00:00Z",
+        "--until",
+        "2026-11-12T10:00:01Z",
+        "--max-events",
+        "1",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(range["events_examined"], 1);
+    assert_eq!(range["policy"]["scope"]["until"], "2026-11-12T10:00:01Z");
+    assert_eq!(
+        run(&["audit", "--db", db, "--since", "2026-11-12T10:00:00"])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(
+        run(&["timeline", "--db", db, "--after", "evt-01"])
+            .status
+            .code(),
+        Some(2)
+    );
+    let missing = directory.path().join("missing.sqlite");
+    assert_eq!(
+        run(&["migrate", "--db", missing.to_str().unwrap()])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert!(!missing.exists());
+    assert_eq!(
+        success(&["migrate", "--db", db, "--format", "json"])["database_schema_version"],
+        2
+    );
+}
+
+#[test]
+fn file_and_database_pagination_agree_for_the_same_scope() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("events.sqlite");
+    let db = db.to_str().unwrap();
+    success(&[
+        "ingest",
+        "--events",
+        &sample(),
+        "--db",
+        db,
+        "--format",
+        "json",
+    ]);
+    for after in ["evt-01", "evt-02"] {
+        let file = success(&[
+            "timeline",
+            "--events",
+            &sample(),
+            "--limit",
+            "1",
+            "--after",
+            after,
+            "--format",
+            "json",
+        ]);
+        let stored = success(&[
+            "timeline", "--db", db, "--limit", "1", "--after", after, "--format", "json",
+        ]);
+        assert_eq!(file, stored);
+    }
+}
