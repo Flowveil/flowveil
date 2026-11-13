@@ -193,6 +193,19 @@ the untraced exit status. Non-leader exec may similarly disclose one omitted
 stop from the destroyed leader; the lifecycle assertions still require one
 process identity and the correct task and exit counts.
 
+A 13-thread fixture exposed starvation in global-only `waitpid(-1)` polling:
+eleven threads repeatedly opened/read a temporary file while another tried to
+exec `/bin/true` after a two-millisecond delay. The untraced program exited in
+about 8 ms; one traced run hit a one-second cutoff, and a longer run completed
+in 3.887 seconds after 11,352 events. Polling one rotating known task before the
+global wait kept both discovery and per-task progress, with at most one extra
+wait syscall per iteration and no new event queue. Thirty runs of the same
+fixture then completed with an 18 ms median and 34 ms maximum, preserving one
+process instance, two exec observations and one final exit. This controlled
+scheduling result does not remove tracing overhead or guarantee target timing.
+The native regression also checks that a ready exec is not held behind thousands
+of unrelated file-loop observations.
+
 ## Offline report checks
 
 The HTML viewer is plain embedded CSS and JavaScript; building or running

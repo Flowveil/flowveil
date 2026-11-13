@@ -107,6 +107,10 @@ Tracing interrupts the command at syscall boundaries and changes timing. A busy
 program can slow substantially. Briefly duplicated descriptors can delay their
 final close. Use short sessions on a selected command and measure representative
 workloads; a single binary and bounded buffers do not imply negligible overhead.
+For multiple tracked tasks, the worker polls one rotating task before the global
+wait so busy threads cannot indefinitely dominate delivery of ready stops. It
+handles each returned status immediately, without retaining a queue of retired
+numeric task IDs.
 
 ## Limits, stopping and cleanup
 

@@ -224,6 +224,29 @@ fn main() {
         .unwrap();
         return;
     }
+    if mode == "thread_exec_busy" {
+        use std::sync::{Arc, Barrier};
+        let barrier = Arc::new(Barrier::new(13));
+        for index in 0..12 {
+            let barrier = barrier.clone();
+            let input = args[2].clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                if index == 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    let error = std::process::Command::new("/bin/true").exec();
+                    panic!("exec failed: {error}");
+                }
+                for _ in 0..1000 {
+                    std::fs::read(&input).unwrap();
+                }
+            });
+        }
+        barrier.wait();
+        loop {
+            std::thread::park();
+        }
+    }
     if mode == "thread" {
         let args = args.clone();
         std::thread::spawn(move || transfer("fresh", &args[2], &args[3], &args[4]))

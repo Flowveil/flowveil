@@ -348,6 +348,7 @@ fn real_file_socket_and_thread_observations_preserve_privacy_and_fd_attribution(
         "failed_open",
         "failed_connect",
         "thread_exec",
+        "thread_exec_busy",
     ] {
         let address = if mode == "boundary_ipv6" {
             "[::1]:0"
@@ -383,15 +384,17 @@ fn real_file_socket_and_thread_observations_preserve_privacy_and_fd_attribution(
         );
         assert_eq!(summary.stop_reason, StopReason::Exited, "mode {mode}");
         assert_eq!(summary.root_exit_code, Some(0), "mode {mode}");
-        if mode == "thread_exec" {
+        if matches!(mode, "thread_exec" | "thread_exec_busy") {
             // The exec destroys its old leader; a queued stop from that leader
             // may lose metadata before we consume it. That omission is real.
-            assert!(summary.metadata_failures <= 1, "mode {mode}");
+            let retired_tasks = if mode == "thread_exec_busy" { 12 } else { 1 };
+            assert!(summary.metadata_failures <= retired_tasks, "mode {mode}");
         } else {
             assert_eq!(summary.metadata_failures, 0, "mode {mode}");
         }
-        if matches!(mode, "thread" | "thread_exec") {
-            assert_eq!(summary.tasks_observed, 2, "mode {mode}");
+        if matches!(mode, "thread" | "thread_exec" | "thread_exec_busy") {
+            let tasks = if mode == "thread_exec_busy" { 13 } else { 2 };
+            assert_eq!(summary.tasks_observed, tasks, "mode {mode}");
             assert!(events.iter().all(|event| {
                 event.process_instance_id == events[0].process_instance_id
                     && event.event_type != EventType::ProcessFork
@@ -416,11 +419,21 @@ fn real_file_socket_and_thread_observations_preserve_privacy_and_fd_attribution(
                 "retained a secret in mode {mode}"
             );
         }
-        if mode == "thread_exec" {
+        if matches!(mode, "thread_exec" | "thread_exec_busy") {
             assert!(events
                 .iter()
                 .any(|event| event.event_type == EventType::ProcessExec
                     && event.resource.ends_with("/true")));
+            if mode == "thread_exec_busy" {
+                // Other threads must not monopolize waitpid while a ready
+                // thread is trying to exec. The old global-only polling
+                // retained thousands of loop events before serving that stop.
+                assert!(
+                    events.len() < 2000,
+                    "exec starved behind {} events",
+                    events.len()
+                );
+            }
             continue;
         }
         let reads: Vec<_> = events

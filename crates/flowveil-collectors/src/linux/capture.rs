@@ -12,6 +12,7 @@ use serde_json::json;
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
 use std::io;
+use std::ops::Bound::{Excluded, Unbounded};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
@@ -52,6 +53,7 @@ pub(super) struct Session {
     summary: CaptureSummary,
     sequence: u64,
     process_sequence: u64,
+    last_polled: i32,
     started: Instant,
     deadline: Instant,
     cleanup_deadline: Option<Instant>,
@@ -144,6 +146,7 @@ impl Session {
             },
             sequence: 0,
             process_sequence: 1,
+            last_polled: 0,
             started,
             deadline: started + options.duration,
             cleanup_deadline: None,
@@ -518,6 +521,30 @@ impl Session {
         }
         Ok(())
     }
+
+    fn wait_next(&mut self) -> io::Result<Option<(i32, i32)>> {
+        if self.tasks.len() < 2 {
+            return system::wait_owned();
+        }
+        // waitpid(-1) may repeatedly choose a busy task while another ready
+        // thread waits to exec or finish. Poll one rotating owned task first;
+        // the global wait still discovers new children. This adds at most one
+        // syscall per iteration, without scanning all tasks or queuing reaped
+        // statuses whose numeric IDs could be reused before handling them.
+        let (&tid, _) = self
+            .tasks
+            .range((Excluded(self.last_polled), Unbounded))
+            .next()
+            .or_else(|| self.tasks.first_key_value())
+            .unwrap();
+        self.last_polled = tid;
+        match system::wait(tid) {
+            Ok(Some(status)) => return Ok(Some((tid, status))),
+            Err(error) if error.raw_os_error() != Some(libc::ECHILD) => return Err(error),
+            _ => {}
+        }
+        system::wait_owned()
+    }
 }
 
 impl Collector for Session {
@@ -542,7 +569,7 @@ impl Collector for Session {
                     "owned command did not terminate within cleanup deadline",
                 ));
             }
-            match system::wait_owned() {
+            match self.wait_next() {
                 Ok(Some((tid, status))) => {
                     idle_polls = 0;
                     self.handle(tid, status)?;
