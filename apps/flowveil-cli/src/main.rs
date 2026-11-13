@@ -1,5 +1,6 @@
 // Licensed under the Apache License, Version 2.0.
 
+mod html_report;
 mod record;
 
 use chrono::{DateTime, Utc};
@@ -99,6 +100,31 @@ impl Selection {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Export an offline HTML investigation with linked findings and event metadata.
+    Report {
+        #[command(flatten)]
+        input: Input,
+        #[command(flatten)]
+        selection: Selection,
+        #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(i64).range(1..=3600))]
+        window: i64,
+        #[arg(long, help = "Sensitive absolute file or directory path; repeatable")]
+        sensitive_path: Vec<String>,
+        #[arg(
+            long,
+            help = "New private HTML file; existing paths are never overwritten"
+        )]
+        output: PathBuf,
+        #[arg(long, default_value_t = html_report::DEFAULT_MAX_REPORT_BYTES, help = "Maximum HTML output bytes, including embedded evidence")]
+        max_report_bytes: usize,
+        #[arg(
+            long,
+            value_enum,
+            default_value = "text",
+            help = "Format of the export status printed to stdout"
+        )]
+        format: Format,
+    },
     /// Observe a new noninteractive Linux command and its descendants.
     Record {
         #[arg(
@@ -432,6 +458,47 @@ fn run(cli: Cli) -> Result<()> {
         ..InputLimits::default()
     };
     match cli.command {
+        Command::Report {
+            input,
+            selection,
+            window,
+            sensitive_path,
+            output,
+            max_report_bytes,
+            format,
+        } => {
+            let loaded = load(&input, &selection.query(), limits)?;
+            let findings = audit_with_paths(&loaded.batch.events, window, &sensitive_path)?;
+            let evidence = html_report::Evidence {
+                format_version: "1.0",
+                generated_at: Utc::now(),
+                events_examined: loaded.batch.events.len(),
+                policy: json!({"window_seconds": window, "sensitive_paths": sensitive_path, "scope": selection.query()}),
+                coverage: coverage(
+                    &loaded.batch.events,
+                    &loaded.batch.captures,
+                    loaded.recording.as_ref(),
+                ),
+                findings: &findings,
+                events: &loaded.batch.events,
+            };
+            let bytes = html_report::write(&output, &evidence, max_report_bytes)?;
+            if matches!(format, Format::Json) {
+                return print_json(
+                    &json!({"output": output, "bytes_written": bytes, "events_examined": evidence.events_examined, "candidate_findings": findings.len(), "offline": true}),
+                );
+            }
+            println!(
+                "Saved local evidence report: {} ({} events, {} candidate findings).",
+                output.display(),
+                evidence.events_examined,
+                findings.len()
+            );
+            println!(
+                "Open the HTML file in a browser; no server or network connection is required."
+            );
+            Ok(())
+        }
         Command::Record {
             output,
             duration,
@@ -650,7 +717,9 @@ fn run(cli: Cli) -> Result<()> {
                 writer.flush()?;
             }
             temporary.as_file().sync_all()?;
-            temporary.persist_noclobber(&output)?;
+            temporary
+                .persist_noclobber(&output)
+                .map_err(|error| error.error)?;
             if matches!(format, Format::Json) {
                 return print_json(
                     &json!({"events_written": count, "observed_sequence_gaps": collector.observed_sequence_gaps,

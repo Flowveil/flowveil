@@ -137,3 +137,31 @@ RSS was 4.01–4.02 MiB. A three-second sleeping command consumed 0.01 seconds u
 CPU and under the timer's 0.01-second system-CPU resolution. These measurements
 show reduced artificial wait latency, not negligible ptrace overhead; the
 untraced baseline remains much faster.
+
+## Offline report checks
+
+The HTML viewer is plain embedded CSS and JavaScript; building or running
+Flowveil does not require Node, npm, Playwright or a browser installation.
+`cargo test` checks report/evidence parity, exact integer serialization, inert
+untrusted markup, private output, no-clobber publication and rollback.
+
+An optional real-browser check lives in `tools/test-report-browser.cjs`. CI runs
+it with Playwright 1.65.0 and Chromium, installing test tools only into the
+runner's temporary directory. To run it locally, install those tools separately
+and point `NODE_PATH` at them:
+
+```bash
+cargo build -p flowveil --locked
+npm install --prefix /tmp/flowveil-browser-tools --ignore-scripts --no-audit --no-fund playwright@1.65.0
+/tmp/flowveil-browser-tools/node_modules/.bin/playwright install chromium --only-shell
+NODE_PATH=/tmp/flowveil-browser-tools/node_modules node tools/test-report-browser.cjs target/debug/flowveil
+```
+
+The check creates its own temporary fixtures and reports, including a generated
+cutoff envelope. That fixture tests portable context rendering; it is not
+native collection evidence. Interactions cover linked events, metadata dialogs,
+application/search/type/process filters, keyboard tabs, mobile widths, exact
+64-bit values, empty filtered cutoff context and 10,019-event pagination. It
+rejects page errors and HTTP requests. Screenshots and measured browser timing
+are retained in the printed artifact directory. Local inspection also used a
+real 10,019-event Linux recording: only 50 timeline rows were rendered at once.

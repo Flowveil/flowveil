@@ -29,3 +29,31 @@ jobs:
         run: |
           cargo +stable run -p flowveil --locked -- doctor --format json
           cargo +stable run -p flowveil --locked -- demo --format json
+
+  report-browser:
+    name: Offline evidence report in Chromium
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build the Rust CLI
+        run: cargo +stable build -p flowveil --locked
+      - name: Install isolated browser test tools
+        run: |
+          npm install --prefix "$RUNNER_TEMP/flowveil-browser-tools" --ignore-scripts --no-audit --no-fund playwright@1.65.0
+          "$RUNNER_TEMP/flowveil-browser-tools/node_modules/.bin/playwright" install chromium --only-shell --with-deps
+      - name: Check offline interactions, evidence safety and bounded pages
+        run: NODE_PATH="$RUNNER_TEMP/flowveil-browser-tools/node_modules" node tools/test-report-browser.cjs target/debug/flowveil "$RUNNER_TEMP/flowveil-report-check"
+      - name: Keep browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: report-browser-evidence
+          path: |
+            ${{ runner.temp }}/flowveil-report-check/*.png
+            ${{ runner.temp }}/flowveil-report-check/browser-validation.json
+          if-no-files-found: ignore

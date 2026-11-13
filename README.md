@@ -80,6 +80,7 @@ overhead and is intended for short diagnostic sessions.
 | Offline macOS `eslogger` normalization | Experimental; exec, fork, exit, open |
 | Sensitive-file → outbound-connection correlation | Implemented |
 | Sensitive-file → outbound-byte observation correlation | Implemented; accepts events on existing connections |
+| Offline HTML evidence report | Implemented; linked findings, filters, metadata, process and coverage views |
 | Explicit capability gaps and candidate evidence references | Implemented |
 | Native macOS Endpoint Security / Network Extension collectors | Planned |
 | Linux x86_64 command capture | Experimental; selected file/socket syscalls, bounded lifetime, private recording bundle |
@@ -97,13 +98,21 @@ On Linux x86_64 GNU with kernel 5.6+ and permission to inspect an owned command:
 flowveil record --output capture --duration 30 -- /path/to/your/command --its-option
 flowveil audit --capture capture --sensitive-path /absolute/private/path --format json
 flowveil timeline --capture capture --limit 20
+flowveil report --capture capture --sensitive-path /absolute/private/path --output report.html
 ```
 
 This creates a private directory with `events.jsonl` and `session.json`; no
-SQLite import is required. The command is noninteractive and its output goes to
+SQLite import is required. `report` creates a private HTML file you can open
+locally to inspect findings, linked events, processes and coverage. It embeds
+its own assets and makes no network requests. The command is noninteractive and its output goes to
 stderr. The deadline, Ctrl+C, or a task limit terminates the launched command
 tree and records why the session ended. Event/byte budget or I/O failures discard
 the temporary recording. Existing outputs are never replaced.
+
+![Offline evidence report using the bundled synthetic example](docs/assets/evidence-report.png)
+
+The report above uses the bundled synthetic example. Its findings remain
+candidates and link directly to the observations that produced them.
 
 The collector records paths, process identities, endpoints and byte counts. It
 does not retain file contents, network payloads, arguments or environment
@@ -168,6 +177,7 @@ will consume bounded, read-only evidence rather than modify observations.
 | [Architecture](docs/architecture.md) | Crate boundaries and data flow |
 | [Development](docs/development.md) | Build, test, and repository layout |
 | [CLI](docs/cli.md) | Commands and examples |
+| [Evidence report](docs/evidence-report.md) | Standalone local HTML, interpretation and privacy |
 | [Event schema](docs/events.md) | Identity, provenance, outcomes, and compatibility |
 | [Linux command capture](docs/linux-collection.md) | Record, inspect, cancellation, privacy and coverage |
 | [macOS collection](docs/macos-collection.md) | Manual captures and native collector acceptance criteria |

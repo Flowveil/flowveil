@@ -137,6 +137,7 @@ fn normalization_is_atomic_private_and_never_overwrites() {
     let original = std::fs::read(&output).unwrap();
     assert_eq!(run(&args).status.code(), Some(2));
     assert_eq!(std::fs::read(&output).unwrap(), original);
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
     let timeline = success(&[
         "timeline",
         "--events",

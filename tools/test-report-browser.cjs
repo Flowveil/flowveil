@@ -1,0 +1,374 @@
+// Licensed under the Apache License, Version 2.0.
+// Optional development check. Playwright is not a Flowveil runtime dependency.
+// Usage: NODE_PATH=/path/to/test-tools/node_modules node tools/test-report-browser.cjs /path/to/flowveil [new-artifact-directory]
+
+const { chromium } = require("playwright");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const crypto = require("node:crypto");
+const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
+const { pathToFileURL } = require("node:url");
+
+function fixtures(binary, root) {
+  const repository = path.resolve(__dirname, "..");
+  const sample = path.join(repository, "samples", "synthetic-events.jsonl");
+  const run = (...args) =>
+    execFileSync(binary, args, {
+      cwd: repository,
+      encoding: "utf8",
+      timeout: 30000,
+      maxBuffer: 1024 * 1024,
+    });
+  const exportReport = (source, destination, ...args) =>
+    run(
+      "report",
+      ...source,
+      "--output",
+      path.join(root, destination),
+      "--format",
+      "json",
+      ...args,
+    );
+  const original = fs
+    .readFileSync(sample, "utf8")
+    .trim()
+    .split("\n")
+    .map(JSON.parse);
+  exportReport(["--events", sample], "sample.html");
+
+  const untrusted = structuredClone(original);
+  const payload =
+    '</script><script>globalThis.FLOWVEIL_INJECTED=true</script><img src="https://invalid.example/secret">';
+  untrusted[0].resource = "/tmp/" + payload;
+  untrusted[0].application_id = payload;
+  untrusted[1].application_id = payload;
+  untrusted[1].event_type = "network.transfer";
+  untrusted[1].attributes.bytes_sent = "EXACT_U64_MAX_TEST_VALUE";
+  untrusted[2].attributes.source_sequence_gap = "EXACT_U64_MAX_TEST_VALUE";
+  const untrustedPath = path.join(root, "untrusted.jsonl");
+  fs.writeFileSync(
+    untrustedPath,
+    untrusted
+      .map((event) =>
+        JSON.stringify(event).replaceAll(
+          '"EXACT_U64_MAX_TEST_VALUE"',
+          "18446744073709551615",
+        ),
+      )
+      .join("\n") + "\n",
+  );
+  exportReport(["--events", untrustedPath], "untrusted.html");
+
+  const large = [];
+  for (let index = 0; index < 10019; index++) {
+    const event = structuredClone(original[0]);
+    event.event_id = `browser-large-${index}`;
+    event.timestamp = new Date(
+      Date.parse(original[0].timestamp) + index,
+    ).toISOString();
+    event.source.session_id = "synthetic-browser-large";
+    event.source.sequence = index + 1;
+    large.push(JSON.stringify(event));
+  }
+  const largePath = path.join(root, "large.jsonl");
+  fs.writeFileSync(largePath, large.join("\n") + "\n");
+  exportReport(["--events", largePath], "large.html");
+
+  // A generated envelope tests portable rendering of a declared cutoff. This
+  // fixture is not a native capture or evidence of platform collection support.
+  const capture = path.join(root, "cutoff-fixture");
+  fs.mkdirSync(capture, { mode: 0o700 });
+  const lifecycle = ["process.exec", "process.exit"].map((kind, index) => {
+    const event = structuredClone(original[0]);
+    event.event_id = `cutoff-fixture-${index}`;
+    event.event_type = kind;
+    event.timestamp = new Date(
+      Date.parse(original[0].timestamp) + index * 1000,
+    ).toISOString();
+    event.application_id = "/fixture/recording";
+    event.resource = "/fixture/recording";
+    event.attributes = {};
+    event.source = {
+      collector: "linux.ptrace.command",
+      session_id: "browser-cutoff-fixture",
+      sequence: index + 1,
+      synthetic: false,
+    };
+    event.process.executable = "/fixture/recording";
+    return event;
+  });
+  const encoded = lifecycle.map(JSON.stringify).join("\n") + "\n";
+  fs.writeFileSync(path.join(capture, "events.jsonl"), encoded);
+  const manifest = {
+    format_version: "1.0",
+    scope: "command_and_descendants",
+    capture: {
+      collector: "linux.ptrace.command",
+      session_id: "browser-cutoff-fixture",
+      root_pid: 101,
+      root_executable: "/fixture/recording",
+      started_at: original[0].timestamp,
+      finished_at: lifecycle[1].timestamp,
+      stop_reason: "duration_limit",
+      root_exit_code: null,
+      root_exit_signal: 9,
+      events_emitted: 2,
+      metadata_failures: 2,
+      tasks_observed: 1,
+      elapsed_milliseconds: 1000,
+    },
+    limits: {
+      duration_seconds: 1,
+      max_tasks: 128,
+      events: {
+        max_events: 20000,
+        max_bytes: 16777216,
+        max_record_bytes: 262144,
+      },
+    },
+    event_bytes: Buffer.byteLength(encoded),
+    event_sha256: crypto.createHash("sha256").update(encoded).digest("hex"),
+  };
+  fs.writeFileSync(
+    path.join(capture, "session.json"),
+    JSON.stringify(manifest),
+  );
+  exportReport(
+    ["--capture", capture],
+    "empty.html",
+    "--app",
+    "no-matching-app",
+  );
+}
+
+async function main() {
+  if (!process.argv[2])
+    throw new Error("Pass the built Flowveil binary as the first argument");
+  const binary = path.resolve(process.argv[2]);
+  const root = process.argv[3]
+    ? path.resolve(process.argv[3])
+    : fs.mkdtempSync(path.join(os.tmpdir(), "flowveil-browser-"));
+  if (process.argv[3]) fs.mkdirSync(root, { mode: 0o700 });
+  fixtures(binary, root);
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({
+      viewport: { width: 1280, height: 960 },
+    });
+    const errors = [],
+      requests = [];
+    page.on("pageerror", (error) => errors.push(String(error)));
+    page.on("console", (message) => {
+      if (message.type() === "error") errors.push(message.text());
+    });
+    page.on("request", (request) => {
+      if (/^https?:/.test(request.url())) requests.push(request.url());
+    });
+    const open = (name) =>
+      page.goto(pathToFileURL(path.join(root, name)).href, {
+        waitUntil: "load",
+      });
+    await open("sample.html");
+    assert.equal(await page.locator("#event-count").innerText(), "3");
+    assert.equal(await page.locator("#finding-count").innerText(), "1");
+    await page
+      .getByRole("button", { name: "Inspect evidence", exact: true })
+      .click();
+    assert.equal(await page.locator(".evidence-card").count(), 2);
+    await page
+      .getByRole("button", { name: "Inspect metadata", exact: true })
+      .first()
+      .click();
+    assert.equal(
+      await page.locator("#event-dialog-title").innerText(),
+      "evt-01",
+    );
+    assert(
+      (await page.locator("#event-json").innerText()).includes(
+        "private-document.pdf",
+      ),
+    );
+    await page.getByRole("button", { name: "Close event details" }).click();
+    await page
+      .getByRole("button", { name: "View in timeline", exact: true })
+      .first()
+      .click();
+    assert.equal(
+      await page.locator("#tab-timeline").getAttribute("aria-selected"),
+      "true",
+    );
+    assert.equal(await page.locator("#timeline-rows tr.focused").count(), 1);
+    await page.locator("#search-filter").fill("example.net");
+    await page.waitForFunction(
+      () => document.querySelectorAll("#timeline-rows tr").length === 1,
+    );
+    await page.locator("#kind-filter").selectOption("file.access");
+    assert.equal(await page.locator("#timeline-rows tr").count(), 0);
+    await page.locator("#reset-filters").click();
+    assert.equal(await page.locator("#timeline-rows tr").count(), 3);
+    await page.locator("#application-filter").selectOption("com.example.other");
+    assert.equal(await page.locator("#timeline-rows tr").count(), 1);
+    await page.locator("#tab-processes").click();
+    assert.equal(await page.locator(".process-card").count(), 1);
+    await page
+      .getByRole("button", { name: "Inspect process timeline" })
+      .click();
+    assert.equal(await page.locator("#timeline-rows tr").count(), 1);
+    await page.locator("#clear-process").click();
+    assert.equal(await page.locator("#timeline-rows tr").count(), 3);
+    await page.locator("#tab-coverage").click();
+    assert(
+      (await page.locator("#coverage-content").innerText()).includes(
+        "Total missed events",
+      ),
+    );
+    await page.locator("#tab-coverage").press("Home");
+    assert.equal(
+      await page.locator("#tab-findings").getAttribute("aria-selected"),
+      "true",
+    );
+    await page
+      .getByRole("button", { name: "Inspect evidence", exact: true })
+      .click();
+    await page.screenshot({
+      path: path.join(root, "desktop.png"),
+      fullPage: true,
+    });
+
+    await open("untrusted.html");
+    assert.equal(
+      await page.evaluate(() => globalThis.FLOWVEIL_INJECTED),
+      undefined,
+    );
+    assert.equal(await page.locator("img").count(), 0);
+    await page
+      .getByRole("button", { name: "Inspect evidence", exact: true })
+      .click();
+    assert(
+      (await page.locator(".evidence-card").nth(1).innerText()).includes(
+        "18,446,744,073,709,551,615 bytes",
+      ),
+    );
+    await page
+      .getByRole("button", { name: "Inspect metadata", exact: true })
+      .nth(1)
+      .click();
+    assert(
+      (await page.locator("#event-json").innerText()).includes(
+        "18446744073709551615",
+      ),
+    );
+    assert(
+      !(await page.locator("#event-json").innerText()).includes(
+        "18446744073709552000",
+      ),
+    );
+    await page.getByRole("button", { name: "Close event details" }).click();
+    await page.locator("#tab-coverage").click();
+    assert(
+      (await page.locator("#coverage-content").innerText()).includes(
+        "18,446,744,073,709,551,615",
+      ),
+    );
+
+    await open("empty.html");
+    assert.equal(await page.locator("#event-count").innerText(), "0");
+    assert(
+      (await page.locator("#coverage-status").innerText()).includes(
+        "duration limit",
+      ),
+    );
+    await page.locator("#tab-coverage").click();
+    assert(
+      (await page.locator("#coverage-content").innerText()).includes(
+        "duration_limit",
+      ),
+    );
+    assert(
+      (await page.locator("#coverage-content").innerText()).includes(
+        "no-matching-app",
+      ),
+    );
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open("sample.html");
+    await page
+      .getByRole("button", { name: "Inspect evidence", exact: true })
+      .click();
+    assert(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth + 1,
+      ),
+    );
+    await page.screenshot({
+      path: path.join(root, "mobile.png"),
+      fullPage: true,
+    });
+    await page.locator("#tab-timeline").click();
+    assert(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth + 1,
+      ),
+    );
+
+    await page.setViewportSize({ width: 1280, height: 960 });
+    const started = Date.now();
+    await open("large.html");
+    assert.equal(await page.locator("#timeline-rows tr").count(), 50);
+    assert(
+      (await page.locator("#timeline-page").innerText()).includes("10,019"),
+    );
+    const loadMs = Date.now() - started;
+    await page.locator("#timeline-next").click();
+    assert((await page.locator("#timeline-page").innerText()).startsWith("51"));
+    const metrics = {
+      load_ms: loadMs,
+      load_and_next_page_ms: Date.now() - started,
+      js_heap_bytes: await page.evaluate(
+        () => performance.memory?.usedJSHeapSize ?? null,
+      ),
+      rendered_rows: await page.locator("#timeline-rows tr").count(),
+    };
+    assert.deepEqual(errors, []);
+    assert.deepEqual(requests, []);
+    fs.writeFileSync(
+      path.join(root, "browser-validation.json"),
+      JSON.stringify(
+        {
+          passed: true,
+          cases: [
+            "evidence links",
+            "metadata dialog",
+            "application/search/type/process filters",
+            "keyboard tabs",
+            "inert untrusted markup",
+            "exact u64 display",
+            "mobile layout",
+            "large recording pagination",
+            "empty filtered cutoff context",
+            "no HTTP requests",
+          ],
+          metrics,
+        },
+        null,
+        2,
+      ),
+    );
+    console.log(
+      JSON.stringify({
+        passed: true,
+        root,
+        metrics,
+        http_requests: requests.length,
+      }),
+    );
+  } finally {
+    await browser.close();
+  }
+}
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

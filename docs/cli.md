@@ -7,6 +7,7 @@ in place of `flowveil` while developing. Python is no longer required.
 | Command | Purpose |
 | --- | --- |
 | `record --output DIR [--duration SECONDS] -- COMMAND [ARGS...]` | Capture a new Linux command and descendants into a private bundle |
+| `report --events PATH` / `--db PATH` / `--capture DIR --output PATH` | Export a standalone offline HTML evidence report |
 | `demo [--format json]` | Audit bundled synthetic events |
 | `doctor [--format json]` | Report implemented capabilities; does not probe native permissions |
 | `scan [--root PATH] [--format json]` | Inventory application directory entries; `--root` is repeatable |
@@ -87,6 +88,27 @@ the result. Gaps observed on another application, outside the selected time
 range, or outside the displayed page remain visible. `capture_context` counts
 can therefore exceed `events_examined` or the page size. They do not add events
 to the detection input. Unrelated sessions are excluded.
+
+## Local HTML report
+
+```bash
+flowveil report --capture capture --sensitive-path /absolute/private/path --output report.html
+flowveil report --events samples/synthetic-events.jsonl --output example.html
+flowveil report --db events.sqlite --app com.example.editor --output app-report.html --format json
+```
+
+`report` uses the same source selection, `--window`, `--sensitive-path` and input
+budgets as `audit`. It writes a new private HTML file with all admitted events,
+findings, policy and coverage, and never overwrites an existing path. Open it in
+a modern browser; no server, framework installation or network access is needed.
+View filters run locally within the exported scope and do not rerun detection.
+
+`--format json` controls the export-status message on stdout. The artifact is
+always HTML. `--max-report-bytes` defaults to 33,554,432 bytes (32 MiB), including
+embedded evidence and assets. An input or output budget violation publishes no
+report. HTML escapes untrusted data and restricts executable assets with a
+file-local Content Security Policy. This does not authenticate the source.
+See the [report guide](evidence-report.md) for interpretation and data handling.
 
 ## Timeline
 

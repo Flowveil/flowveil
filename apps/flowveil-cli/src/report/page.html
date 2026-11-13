@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src '{{script_hash}}'; style-src '{{style_hash}}'; connect-src 'none'; img-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>Flowveil · Evidence report</title>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="#main" aria-label="Flowveil evidence report"
+        ><svg viewBox="0 0 32 32" aria-hidden="true">
+          <path d="M5 8h22M5 16h15M5 24h8" /></svg
+        >Flowveil</a
+      ><span class="local-label"
+        ><span aria-hidden="true">●</span> Local evidence report</span
+      >
+    </header>
+    <main id="main">
+      <section class="intro">
+        <div>
+          <p class="eyebrow">RUNTIME INVESTIGATION</p>
+          <h1>Follow the evidence.</h1>
+          <p id="report-subtitle" class="subtitle">
+            Loading local observations…
+          </p>
+        </div>
+        <div class="report-date">
+          <span>Generated</span><time id="generated-at"></time>
+        </div>
+      </section>
+      <section class="stats" aria-label="Report summary">
+        <div>
+          <span>Events in scope</span><strong id="event-count">—</strong>
+        </div>
+        <div>
+          <span>Candidate findings</span><strong id="finding-count">—</strong>
+        </div>
+        <div>
+          <span>Process instances</span><strong id="process-count">—</strong>
+        </div>
+        <div class="coverage-stat">
+          <span>Coverage</span
+          ><strong id="coverage-status">Unknown completeness</strong>
+        </div>
+      </section>
+      <div id="coverage-notice" class="notice" role="note">
+        No finding establishes content transfer. No findings does not establish
+        safety.
+      </div>
+      <section class="workspace">
+        <div class="workspace-header">
+          <div class="tabs" role="tablist" aria-label="Evidence views">
+            <button
+              role="tab"
+              id="tab-findings"
+              aria-controls="panel-findings"
+              data-tab="findings"
+            >
+              Findings <span id="findings-tab-count"></span></button
+            ><button
+              role="tab"
+              id="tab-timeline"
+              aria-controls="panel-timeline"
+              data-tab="timeline"
+            >
+              Timeline</button
+            ><button
+              role="tab"
+              id="tab-processes"
+              aria-controls="panel-processes"
+              data-tab="processes"
+            >
+              Processes</button
+            ><button
+              role="tab"
+              id="tab-coverage"
+              aria-controls="panel-coverage"
+              data-tab="coverage"
+            >
+              Coverage
+            </button>
+          </div>
+          <span class="local-caption"
+            >Everything on this page stays in this file.</span
+          >
+        </div>
+        <div id="filters" class="filters">
+          <label
+            >Application<select id="application-filter">
+              <option value="">All applications</option>
+            </select></label
+          ><label class="search-label"
+            >Search evidence<input
+              id="search-filter"
+              type="search"
+              placeholder="Path, endpoint, process or event ID"
+              autocomplete="off"
+              spellcheck="false" /></label
+          ><button id="reset-filters" class="quiet-button">Reset view</button>
+        </div>
+        <div id="active-process" class="active-filter" hidden>
+          <span id="active-process-label"></span
+          ><button id="clear-process" aria-label="Clear process filter">
+            ×
+          </button>
+        </div>
+        <div
+          id="result-announcement"
+          class="sr-only"
+          role="status"
+          aria-live="polite"
+        ></div>
+        <section
+          id="panel-findings"
+          role="tabpanel"
+          aria-labelledby="tab-findings"
+        >
+          <div class="panel-heading">
+            <div>
+              <h2>Candidate behavior</h2>
+              <p>
+                Temporal matches to inspect, with the observations that produced
+                them.
+              </p>
+            </div>
+            <span id="finding-result-count" class="count-label"></span>
+          </div>
+          <div id="findings-list"></div>
+          <div class="pagination">
+            <button id="findings-previous">Previous</button
+            ><span id="findings-page"></span
+            ><button id="findings-next">Next</button>
+          </div>
+        </section>
+        <section
+          id="panel-timeline"
+          role="tabpanel"
+          aria-labelledby="tab-timeline"
+          hidden
+        >
+          <div class="panel-heading">
+            <div>
+              <h2>Event timeline</h2>
+              <p>
+                Original validated order. Select an event to inspect its
+                complete metadata.
+              </p>
+            </div>
+            <label class="kind-label"
+              >Event type<select id="kind-filter">
+                <option value="">All event types</option>
+                <option value="file.access">File access</option>
+                <option value="network.connect">Network connect</option>
+                <option value="network.transfer">Network transfer</option>
+                <option value="process.exec">Process exec</option>
+                <option value="process.fork">Process fork</option>
+                <option value="process.exit">Process exit</option>
+              </select></label
+            >
+          </div>
+          <div id="timeline-focus" class="focus-note" hidden></div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Time (UTC)</th>
+                  <th scope="col">Observation</th>
+                  <th scope="col">Resource</th>
+                  <th scope="col">Process</th>
+                  <th scope="col">Outcome</th>
+                </tr>
+              </thead>
+              <tbody id="timeline-rows"></tbody>
+            </table>
+          </div>
+          <div id="timeline-empty" class="empty" hidden></div>
+          <div class="pagination">
+            <button id="timeline-previous">Previous</button
+            ><span id="timeline-page"></span
+            ><button id="timeline-next">Next</button>
+          </div>
+        </section>
+        <section
+          id="panel-processes"
+          role="tabpanel"
+          aria-labelledby="tab-processes"
+          hidden
+        >
+          <div class="panel-heading">
+            <div>
+              <h2>Observed processes</h2>
+              <p>
+                Instances stay separate across sessions and PID reuse. Parent
+                links do not prove data flow.
+              </p>
+            </div>
+            <span id="process-result-count" class="count-label"></span>
+          </div>
+          <div id="process-list" class="process-grid"></div>
+          <div class="pagination">
+            <button id="processes-previous">Previous</button
+            ><span id="processes-page"></span
+            ><button id="processes-next">Next</button>
+          </div>
+        </section>
+        <section
+          id="panel-coverage"
+          role="tabpanel"
+          aria-labelledby="tab-coverage"
+          hidden
+        >
+          <div class="panel-heading">
+            <div>
+              <h2>What this report can establish</h2>
+              <p>
+                Evidence scope, collection limits and the policy used for this
+                audit.
+              </p>
+            </div>
+          </div>
+          <div id="coverage-content"></div>
+        </section>
+      </section>
+      <footer>
+        <span>Flowveil · Inspectable evidence, local by default.</span
+        ><span id="footer-version"></span>
+      </footer>
+      <noscript
+        ><div class="notice">
+          This local report uses embedded JavaScript to display evidence. Enable
+          JavaScript or use the Flowveil CLI JSON report.
+        </div></noscript
+      >
+    </main>
+    <dialog id="event-dialog" aria-labelledby="event-dialog-title">
+      <div class="dialog-header">
+        <div>
+          <p class="eyebrow">EVENT METADATA</p>
+          <h2 id="event-dialog-title">Observation</h2>
+        </div>
+        <button id="close-event" aria-label="Close event details">×</button>
+      </div>
+      <p id="event-dialog-note" class="muted"></p>
+      <pre id="event-json"></pre>
+    </dialog>
+  </body>
+</html>
