@@ -262,6 +262,17 @@ impl Session {
 
     fn handle_status(&mut self, tid: i32, status: i32) -> Result<(), CollectorError> {
         if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
+            if self.summary.stop_reason == StopReason::Running
+                && self.tasks.get(&tid).is_none_or(|task| task.awaiting_parent)
+            {
+                // A creator notification can still be queued for this task.
+                // Reaping it retires its numeric ID, so processing that later
+                // notification could inspect a different process lifetime.
+                // Stop before any further metadata lookup can use that ID.
+                return Err(invalid(
+                    "newly traced task exited before its creation context was resolved; capture is incomplete",
+                ));
+            }
             if tid as u32 == self.summary.root_pid {
                 self.summary.root_exit_code =
                     libc::WIFEXITED(status).then(|| libc::WEXITSTATUS(status));

@@ -67,6 +67,9 @@ handled, even when the child stop arrives first. This preserves short-lived
 processes and their parent context. If all known creators disappear before a
 notification is available, remaining initial stops are released with a recorded
 metadata omission instead of waiting forever for a departed creator.
+If a child itself dies before its creation context is resolved, capture fails
+and cleans up the owned tasks. It does not use a later creator notification to
+look up a numeric task ID whose lifetime has already ended.
 Timestamps are tracer observations, not an atomic ordering of all target threads.
 They use the capture's initial UTC anchor plus monotonic elapsed time, including
 the manifest finish time. A wall-clock adjustment during capture therefore does
@@ -158,7 +161,7 @@ Native tests use temporary files and IPv4/IPv6 loopback TCP/UDP traffic. They ch
 and existing connections, duplicated descriptors, FD reuse, failed operations,
 paths and socket addresses ending immediately before an unmapped memory page,
 threads/non-leader exec, child stops preceding parent notifications, simulated
-PID/start-tick reuse, short-lived children, creator death before notification,
+PID/start-tick reuse, short-lived children, child/creator death before notification,
 forks, startup worker death, deadlines, cancellation, task limits, stalled
 consumers and isolation from unrelated children. CLI tests verify real evidence
 references, output privacy, corruption detection, publication races and rollback.

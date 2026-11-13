@@ -319,8 +319,14 @@ fn real_file_socket_and_thread_observations_preserve_privacy_and_fd_attribution(
         String::from_utf8_lossy(&built.stderr)
     );
     check_thread_stop_before_parent_notification(binary.clone());
-    check_child_stop_before_creator_resolution(binary.clone(), false);
-    check_child_stop_before_creator_resolution(binary.clone(), true);
+    for case in [
+        CreationCase::ShortLived,
+        CreationCase::CreatorKilled,
+        CreationCase::ChildKilled,
+        CreationCase::ChildKilledBeforeRegistration,
+    ] {
+        check_child_stop_before_creator_resolution(binary.clone(), case);
+    }
     let input = directory.path().join("sensitive-input");
     let missing = directory.path().join("missing-input");
     let output = directory.path().join("local-output");
@@ -494,7 +500,14 @@ fn real_file_socket_and_thread_observations_preserve_privacy_and_fd_attribution(
     }
 }
 
-fn check_child_stop_before_creator_resolution(binary: std::path::PathBuf, creator_dies: bool) {
+enum CreationCase {
+    ShortLived,
+    CreatorKilled,
+    ChildKilled,
+    ChildKilledBeforeRegistration,
+}
+
+fn check_child_stop_before_creator_resolution(binary: std::path::PathBuf, case: CreationCase) {
     std::thread::spawn(move || {
         let mut session = Session::spawn(
             CommandCaptureOptions {
@@ -531,8 +544,16 @@ fn check_child_stop_before_creator_resolution(binary: std::path::PathBuf, creato
                 }
                 None => initial_stop(child).unwrap(),
             };
+            if matches!(case, CreationCase::ChildKilledBeforeRegistration) {
+                check_unresolved_child_death(session, child);
+                return;
+            }
             session.handle(child, child_status).unwrap();
-            if creator_dies {
+            if matches!(case, CreationCase::ChildKilled) {
+                check_unresolved_child_death(session, child);
+                return;
+            }
+            if matches!(case, CreationCase::CreatorKilled) {
                 // Model a creator killed before its notification can be
                 // handled. The stopped child must still be drained after
                 // the last known creator disappears, with an explicit gap.
@@ -565,6 +586,7 @@ fn check_child_stop_before_creator_resolution(binary: std::path::PathBuf, creato
         assert_eq!(session.summary.tasks_observed, 2);
         assert_eq!(session.summary.stop_reason, StopReason::Exited);
         assert!(session.summary.elapsed_milliseconds < 3000);
+        let creator_dies = matches!(case, CreationCase::CreatorKilled);
         assert_eq!(session.summary.metadata_failures, u64::from(creator_dies));
         let fork = events
             .iter()
@@ -590,6 +612,33 @@ fn check_child_stop_before_creator_resolution(binary: std::path::PathBuf, creato
     })
     .join()
     .unwrap();
+}
+
+fn check_unresolved_child_death(mut session: Session, child: i32) {
+    let root = session.summary.root_pid;
+    // The test has consumed this owned fork child's initial stop without
+    // resuming or reaping it, so its PID still identifies this exact lifetime.
+    let owner = system::open_process(child as u32).unwrap();
+    system::kill_process(&owner);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let terminal = loop {
+        assert!(Instant::now() < deadline, "child termination timed out");
+        let Some(status) = system::wait(child).unwrap() else {
+            std::thread::sleep(Duration::from_micros(100));
+            continue;
+        };
+        if libc::WIFSIGNALED(status) {
+            break status;
+        }
+        system::kill_stopped(child);
+    };
+    // Its creator's notification is deliberately still pending. Once a task
+    // is reaped, the notification's numeric ID cannot establish a lifetime.
+    // Stop before any later creation message can query that retired ID again.
+    let error = session.handle(child, terminal).unwrap_err();
+    assert!(error.to_string().contains("creation context"));
+    drop(session);
+    assert!(!std::path::Path::new(&format!("/proc/{root}")).exists());
 }
 
 fn check_thread_stop_before_parent_notification(binary: std::path::PathBuf) {
