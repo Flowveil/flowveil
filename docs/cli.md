@@ -59,7 +59,7 @@ flowveil audit --capture capture --sensitive-path /absolute/private/path --forma
 flowveil timeline --capture capture --limit 20
 ```
 
-`record` requires Linux x86_64 GNU, kernel 5.6+ and `pidfd_getfd` permission for
+`record` requires Linux x86_64 (GNU or musl), kernel 5.6+ and `pidfd_getfd` permission for
 its owned child. It checks permission at startup and does not change machine
 security settings. `--duration` defaults to 30 seconds (1–3600), and `--max-tasks`
 defaults to 128 (1–1024 simultaneous processes and threads). The command after

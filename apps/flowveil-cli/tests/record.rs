@@ -1,6 +1,10 @@
 // Licensed under the Apache License, Version 2.0.
 
-#![cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#![cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    any(target_env = "gnu", target_env = "musl")
+))]
 
 use serde_json::Value;
 use std::io::Read;

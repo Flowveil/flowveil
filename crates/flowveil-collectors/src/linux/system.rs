@@ -37,7 +37,7 @@ pub(super) fn trace_me(parent: u32) -> io::Result<()> {
     if unsafe { libc::getppid() } as u32 != parent {
         return Err(io::Error::from_raw_os_error(libc::ECHILD));
     }
-    ptrace(libc::PTRACE_TRACEME, 0, 0, 0).map(|_| ())
+    ptrace(libc::PTRACE_TRACEME.into(), 0, 0, 0).map(|_| ())
 }
 
 pub(super) fn options(tid: i32) -> io::Result<()> {
@@ -47,11 +47,11 @@ pub(super) fn options(tid: i32) -> io::Result<()> {
         | libc::PTRACE_O_TRACECLONE
         | libc::PTRACE_O_TRACEEXEC
         | libc::PTRACE_O_EXITKILL;
-    ptrace(libc::PTRACE_SETOPTIONS, tid, 0, options as usize).map(|_| ())
+    ptrace(libc::PTRACE_SETOPTIONS.into(), tid, 0, options as usize).map(|_| ())
 }
 
 pub(super) fn resume(tid: i32, signal: i32) -> io::Result<()> {
-    ptrace(libc::PTRACE_SYSCALL, tid, 0, signal as usize).map(|_| ())
+    ptrace(libc::PTRACE_SYSCALL.into(), tid, 0, signal as usize).map(|_| ())
 }
 
 /// Group stops cannot be preserved with PTRACE_SYSCALL on a TRACEME child.
@@ -67,7 +67,7 @@ pub(super) fn is_group_stop(tid: i32, signal: i32) -> io::Result<bool> {
     // representation. Only the return status is inspected.
     let mut info: libc::siginfo_t = unsafe { zeroed() };
     match ptrace(
-        libc::PTRACE_GETSIGINFO,
+        libc::PTRACE_GETSIGINFO.into(),
         tid,
         0,
         (&mut info as *mut libc::siginfo_t) as usize,
@@ -81,7 +81,7 @@ pub(super) fn is_group_stop(tid: i32, signal: i32) -> io::Result<bool> {
 pub(super) fn event_message(tid: i32) -> io::Result<u64> {
     let mut message: libc::c_ulong = 0;
     ptrace(
-        libc::PTRACE_GETEVENTMSG,
+        libc::PTRACE_GETEVENTMSG.into(),
         tid,
         0,
         (&mut message as *mut libc::c_ulong) as usize,
@@ -90,43 +90,40 @@ pub(super) fn event_message(tid: i32) -> io::Result<u64> {
 }
 
 pub(super) fn syscall(tid: i32) -> io::Result<SyscallStop> {
-    // SAFETY: this kernel ABI structure consists of integers and an integer
-    // union; zero is valid for every field. The kernel fills only its reported
-    // prefix, and we check its operation before reading the corresponding union.
-    let mut info: libc::ptrace_syscall_info = unsafe { zeroed() };
+    // Linux's fixed x86_64 UAPI layout (linux/ptrace.h): a 24-byte header
+    // followed by up to 64 bytes of union data. Decode only checked prefixes,
+    // without depending on glibc-specific declarations or reading a Rust union.
+    const GET_SYSCALL_INFO: libc::c_long = 0x420e;
+    let mut info = [0_u8; 88];
     let length = ptrace(
-        libc::PTRACE_GET_SYSCALL_INFO,
+        GET_SYSCALL_INFO,
         tid,
-        size_of::<libc::ptrace_syscall_info>(),
-        (&mut info as *mut libc::ptrace_syscall_info) as usize,
+        info.len(),
+        info.as_mut_ptr() as usize,
     )?;
-    if length < 24 || info.arch != 0xc000_003e {
+    if length < 24 || u32::from_ne_bytes(info[4..8].try_into().unwrap()) != 0xc000_003e {
         return Err(io::Error::other(
             "command capture requires Linux x86_64 syscall observations (kernel 5.3 or newer)",
         ));
     }
-    match info.op {
-        libc::PTRACE_SYSCALL_INFO_ENTRY if length >= 80 => {
-            // SAFETY: the checked kernel discriminator and byte count establish
-            // that the complete entry member has been written.
-            let entry = unsafe { info.u.entry };
-            if entry.nr & 0x4000_0000 != 0 {
+    match info[0] {
+        1 if length >= 80 => {
+            let number = u64::from_ne_bytes(info[24..32].try_into().unwrap());
+            if number & 0x4000_0000 != 0 {
                 return Err(io::Error::other(
                     "x32 commands are not supported by this collector",
                 ));
             }
-            Ok(SyscallStop::Entry {
-                number: entry.nr,
-                arguments: entry.args,
-            })
+            let mut arguments = [0_u64; 6];
+            for (argument, bytes) in arguments.iter_mut().zip(info[32..80].as_chunks::<8>().0) {
+                *argument = u64::from_ne_bytes(*bytes);
+            }
+            Ok(SyscallStop::Entry { number, arguments })
         }
-        libc::PTRACE_SYSCALL_INFO_EXIT if length >= 33 => {
-            // SAFETY: EXIT and its minimum byte count were checked above.
-            Ok(SyscallStop::Exit {
-                result: unsafe { info.u.exit.sval },
-            })
-        }
-        libc::PTRACE_SYSCALL_INFO_NONE => Ok(SyscallStop::Other),
+        2 if length >= 33 => Ok(SyscallStop::Exit {
+            result: i64::from_ne_bytes(info[24..32].try_into().unwrap()),
+        }),
+        0 => Ok(SyscallStop::Other),
         _ => Err(io::Error::other(
             "incomplete or unsupported syscall-stop metadata",
         )),
@@ -180,7 +177,7 @@ pub(super) fn kill_process(process: &OwnedFd) {
 /// Used only for a child stop returned by this worker's waitpid. ptrace itself
 /// verifies ownership, so an obsolete TID cannot signal an unrelated process.
 pub(super) fn kill_stopped(tid: i32) {
-    let _ = ptrace(libc::PTRACE_KILL, tid, 0, 0);
+    let _ = ptrace(libc::PTRACE_KILL.into(), tid, 0, 0);
 }
 
 pub(super) fn open_process(pid: u32) -> io::Result<OwnedFd> {
@@ -270,7 +267,7 @@ pub(super) fn path(tid: i32, address: u64) -> io::Result<String> {
 }
 
 fn ptrace(
-    request: libc::c_uint,
+    request: libc::c_long,
     tid: i32,
     address: usize,
     data: usize,
@@ -279,7 +276,7 @@ fn ptrace(
     // integer arguments otherwise. Kernel checks the traced task's state.
     let result = unsafe {
         libc::ptrace(
-            request,
+            request as _,
             tid,
             address as *mut libc::c_void,
             data as *mut libc::c_void,

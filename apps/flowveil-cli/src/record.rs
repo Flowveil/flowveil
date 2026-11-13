@@ -13,7 +13,11 @@ pub struct Options {
     pub command: Vec<OsString>,
 }
 
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")))]
+#[cfg(not(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    any(target_env = "gnu", target_env = "musl")
+)))]
 pub fn run(options: Options, limits: InputLimits) -> Result<()> {
     let Options {
         output,
@@ -23,13 +27,21 @@ pub fn run(options: Options, limits: InputLimits) -> Result<()> {
         command,
     } = options;
     let _ = (output, duration, max_tasks, format, command, limits);
-    Err("command capture currently requires Linux x86_64 GNU, kernel 5.6+ and pidfd_getfd permission; imported recordings can be read on this platform".into())
+    Err("command capture currently requires Linux x86_64 (GNU or musl), kernel 5.6+ and pidfd_getfd permission; imported recordings can be read on this platform".into())
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    any(target_env = "gnu", target_env = "musl")
+))]
 pub use native::run;
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    any(target_env = "gnu", target_env = "musl")
+))]
 mod native {
     use super::*;
     use flowveil_collectors::{

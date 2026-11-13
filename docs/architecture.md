@@ -152,7 +152,7 @@ which content was transmitted. Cross-process causality is not inferred.
 macOS Endpoint Security and Network Extension will provide native events after
 signing, entitlements, deployment, and permission validation. The current
 eslogger importer is a developer tool for offline evidence, not a production
-collector. Linux x86_64 GNU command capture uses a dedicated Rust worker thread
+collector. Linux x86_64 (GNU or musl) command capture uses a dedicated Rust worker thread
 and `ptrace`. Only that thread's command tree is waited for; a one-event channel
 bounds buffering. Stable pidfds identify owned process groups for termination,
 and `PTRACE_O_EXITKILL` protects against tracer-thread exit. A stalled consumer,

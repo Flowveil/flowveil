@@ -20,6 +20,34 @@ commands process local files without privileged access. The Python prototype has
 been removed after migrating its inventory, storage, CLI, and regression coverage
 to Rust. Existing schema 1.0 events and prototype SQLite stores remain readable.
 
+## Single-file Linux build
+
+The x86_64 musl target includes native command capture and bundled SQLite in a
+static PIE executable. It needs no Rust installation or dynamic C library on the
+destination machine. Capture still requires the kernel and permissions described
+in the [Linux guide](linux-collection.md); static linking does not bypass them.
+
+On a Linux build host with `musl-gcc` installed (the `musl-tools` package on
+Debian/Ubuntu):
+
+```bash
+rustup target add x86_64-unknown-linux-musl
+CC_x86_64_unknown_linux_musl=musl-gcc cargo build -p flowveil --release --locked --target x86_64-unknown-linux-musl
+target/x86_64-unknown-linux-musl/release/flowveil doctor --probe
+```
+
+Set the C compiler for bundled SQLite; leave Rust's target linker at its default
+so it uses the toolchain's self-contained startup objects and runtime. CI runs
+the full workspace test suite as musl executables, including actual command
+capture, in addition to the native Linux and portable macOS jobs.
+
+A local Rust 1.100 release build was 5,073,952 bytes before stripping. ELF
+inspection found no interpreter or required shared libraries. The static binary
+successfully recorded another instance of itself running `--version`, producing
+three observations with zero detected metadata omissions. This small launch
+check took 0.02 s at 2.16 MiB maximum RSS; it is not a general capture-memory
+bound. The same executable passed the offline browser checks described below.
+
 ## Repository map
 
 ```text
@@ -91,7 +119,7 @@ After capture context was included, the same 20-event page summarized its full
 metadata to retain coverage from other applications; the report still contains
 only 20 event payloads. This is a separate single-run observation on the same host.
 
-The Linux x86_64 GNU collector library now has real, command-owned `ptrace`
+The Linux x86_64 (GNU or musl) collector library now has real, command-owned `ptrace`
 regressions. These require Linux 5.6 or newer and permission to use
 `pidfd_getfd` on an owned tracee. They run only temporary test programs,
 `/bin/sh`, `/bin/true`, `/bin/sleep`, and loopback sockets. They cover file and

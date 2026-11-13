@@ -18,6 +18,6 @@ serde_json.workspace = true
 tempfile.workspace = true
 chrono.workspace = true
 
-[target.'cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))'.dependencies]
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64", any(target_env = "gnu", target_env = "musl")))'.dependencies]
 libc.workspace = true
 signal-hook = { version = "0.4", default-features = false }

@@ -39,6 +39,10 @@ flowveil --help
 The bundled samples are synthetic. No privileged access or database setup is
 needed for these commands.
 
+For a portable Linux executable, see the [single-file musl build](docs/development.md#single-file-linux-build).
+That binary includes command capture and SQLite and needs no dynamic C library
+or Rust installation on the destination machine.
+
 ## A lightweight personal tool
 
 The default workflow is an on-demand audit followed by an inspectable report.
@@ -92,7 +96,7 @@ paths as application identifiers and records parent relationships separately.
 
 ## Record a Linux command
 
-On Linux x86_64 GNU with kernel 5.6+ and permission to inspect an owned command:
+On Linux x86_64 (GNU or musl) with kernel 5.6+ and permission to inspect an owned command:
 
 ```bash
 flowveil record --output capture --duration 30 -- /path/to/your/command --its-option

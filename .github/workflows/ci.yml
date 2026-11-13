@@ -13,27 +13,43 @@ concurrency:
 
 jobs:
   rust:
-    name: Rust workspace on ${{ matrix.os }}
+    name: Rust workspace on ${{ matrix.os }} (${{ matrix.libc }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        include:
+          - os: ubuntu-latest
+            libc: glibc
+            cargo_args: ''
+          - os: macos-latest
+            libc: system
+            cargo_args: ''
+          - os: ubuntu-latest
+            libc: musl
+            cargo_args: --target x86_64-unknown-linux-musl
     steps:
       - uses: actions/checkout@v4
       - name: Install stable Rust with formatting and lint tools
         run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - name: Install musl target and C compiler
+        if: matrix.libc == 'musl'
+        run: |
+          rustup target add --toolchain stable x86_64-unknown-linux-musl
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y musl-tools
+          echo 'CC_x86_64_unknown_linux_musl=musl-gcc' >> "$GITHUB_ENV"
       - name: Check formatting
         run: cargo +stable fmt --all --check
       - name: Lint workspace
-        run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo +stable clippy --workspace --all-targets --locked ${{ matrix.cargo_args }} -- -D warnings
       - name: Test workspace and CLI integration
-        run: cargo +stable test --workspace --all-targets --locked
+        run: cargo +stable test --workspace --all-targets --locked ${{ matrix.cargo_args }}
       - name: Verify capability report and synthetic demo
         run: |
-          cargo +stable run -p flowveil --locked -- doctor --format json
-          cargo +stable run -p flowveil --locked -- demo --format json
+          cargo +stable run -p flowveil --locked ${{ matrix.cargo_args }} -- doctor --format json
+          cargo +stable run -p flowveil --locked ${{ matrix.cargo_args }} -- demo --format json
 
   report-browser:
     name: Offline evidence report in Chromium

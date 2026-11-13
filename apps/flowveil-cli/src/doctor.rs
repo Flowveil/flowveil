@@ -2,16 +2,24 @@
 
 use serde_json::{json, Value};
 
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")))]
+#[cfg(not(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    any(target_env = "gnu", target_env = "musl")
+)))]
 pub fn native_probe() -> Value {
     json!({
         "status": "unsupported",
-        "detail": "Native command capture currently requires Linux x86_64 GNU. Portable imports and reports remain available.",
+        "detail": "Native command capture currently requires Linux x86_64 (GNU or musl). Portable imports and reports remain available.",
         "checks": [],
     })
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    any(target_env = "gnu", target_env = "musl")
+))]
 pub fn native_probe() -> Value {
     match probe_command() {
         Ok(events) => json!({
@@ -31,7 +39,11 @@ pub fn native_probe() -> Value {
     }
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    any(target_env = "gnu", target_env = "musl")
+))]
 fn probe_command() -> crate::Result<usize> {
     use flowveil_collectors::{
         linux::{CommandCaptureOptions, CommandCollector, StopReason},

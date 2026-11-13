@@ -6,7 +6,7 @@ account, `strace` installation or SQLite database.
 
 ## Requirements and scope
 
-The current implementation supports Linux x86_64 GNU, kernel 5.6 or newer, and
+The current implementation supports Linux x86_64 (GNU or musl), kernel 5.6 or newer, and
 permission to trace an owned child and duplicate its descriptors with
 `pidfd_getfd`. Container seccomp and host ptrace policy can deny these operations.
 Flowveil checks access at startup and reports the failure; it does not escalate

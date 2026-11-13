@@ -497,7 +497,11 @@ fn app_time_and_page_filters_preserve_known_gaps_from_other_processes_in_the_cap
 #[test]
 fn doctor_native_probe_distinguishes_a_checked_environment_from_compiled_support() {
     let result = success(&["doctor", "--probe", "--format", "json"]);
-    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        any(target_env = "gnu", target_env = "musl")
+    ))]
     {
         assert_eq!(result["native_probe"]["status"], "available");
         assert_eq!(result["native_permissions"], "available");
@@ -512,7 +516,11 @@ fn doctor_native_probe_distinguishes_a_checked_environment_from_compiled_support
             .unwrap()
             .contains("Target-specific"));
     }
-    #[cfg(not(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")))]
+    #[cfg(not(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        any(target_env = "gnu", target_env = "musl")
+    )))]
     {
         assert_eq!(result["native_probe"]["status"], "unsupported");
         assert_eq!(result["native_permissions"], "unsupported");
