@@ -166,6 +166,19 @@ CPU and under the timer's 0.01-second system-CPU resolution. These measurements
 show reduced artificial wait latency, not negligible ptrace overhead; the
 untraced baseline remains much faster.
 
+A separate lifecycle stress fixture exposed a real ordering failure: a child
+could finish before its creator notification was handled, making a later
+executable lookup fail. Holding the child's initial stop until that notification
+fixes the race. A deterministic regression delays the real parent notification
+while a short-lived child would otherwise exit; another kills the creator first
+and checks explicit missing context without a stranded child. After the fix,
+30 runs of 32 children each creating a grandchild retained all 65 process
+lifetimes, 64 parent links and 256 file operations per run. Another 30 runs of
+32 concurrent threads retained one process identity and the expected 256 file
+operations. Both workloads reported zero detected metadata omissions on this
+host; these controlled fixtures do not establish complete coverage of arbitrary
+programs.
+
 ## Offline report checks
 
 The HTML viewer is plain embedded CSS and JavaScript; building or running

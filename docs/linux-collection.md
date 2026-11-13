@@ -62,6 +62,11 @@ start-tick interval cannot reuse a retired instance. Thread-group PID and kernel
 start ticks remain observation metadata; `thread_id` identifies the observed
 task. Application ID is the executable path, not a verified application
 bundle. Parent relationships are metadata, not proof of cross-process data flow.
+New children remain at their initial stop until their creator notification is
+handled, even when the child stop arrives first. This preserves short-lived
+processes and their parent context. If all known creators disappear before a
+notification is available, remaining initial stops are released with a recorded
+metadata omission instead of waiting forever for a departed creator.
 Timestamps are tracer observations, not an atomic ordering of all target threads.
 They use the capture's initial UTC anchor plus monotonic elapsed time, including
 the manifest finish time. A wall-clock adjustment during capture therefore does
@@ -146,7 +151,8 @@ Native tests use temporary files and IPv4/IPv6 loopback TCP/UDP traffic. They ch
 and existing connections, duplicated descriptors, FD reuse, failed operations,
 paths and socket addresses ending immediately before an unmapped memory page,
 threads/non-leader exec, child stops preceding parent notifications, simulated
-PID/start-tick reuse, forks, startup worker death, deadlines, cancellation, task limits, stalled
+PID/start-tick reuse, short-lived children, creator death before notification,
+forks, startup worker death, deadlines, cancellation, task limits, stalled
 consumers and isolation from unrelated children. CLI tests verify real evidence
 references, output privacy, corruption detection, publication races and rollback.
 Linux CI runs these native tests. macOS CI checks portable readers and core

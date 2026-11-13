@@ -38,6 +38,9 @@ struct Task {
     process: Process,
     parent: Option<Process>,
     newborn: bool,
+    // Its initial stop arrived before the creator's fork/clone notification.
+    // Keep it stopped so its executable and lifetime cannot disappear first.
+    awaiting_parent: bool,
     pending: Option<Pending>,
 }
 
@@ -156,6 +159,7 @@ impl Session {
                 process,
                 parent: None,
                 newborn: false,
+                awaiting_parent: false,
                 pending: None,
             },
         );
@@ -307,6 +311,7 @@ impl Session {
                     process,
                     parent: None,
                     newborn: true,
+                    awaiting_parent: true,
                     pending: None,
                 },
             );
@@ -319,6 +324,13 @@ impl Session {
             system::kill_stopped(tid);
             return Ok(());
         }
+        if self
+            .tasks
+            .get(&tid)
+            .is_some_and(|task| task.awaiting_parent)
+        {
+            return Ok(());
+        }
         if matches!(
             event,
             libc::PTRACE_EVENT_FORK | libc::PTRACE_EVENT_VFORK | libc::PTRACE_EVENT_CLONE
@@ -327,10 +339,15 @@ impl Session {
                 .map_err(|_| invalid("child PID exceeds supported range"))?;
             let parent = self.tasks.get(&tid).map(|task| task.process.clone());
             let (process, owner) = self.new_process(child, parent.as_ref())?;
+            let initial_stop_received = self
+                .tasks
+                .get(&child)
+                .is_some_and(|task| task.awaiting_parent);
             if let Some(task) = self.tasks.get_mut(&child) {
                 task.owner = owner;
                 task.process = process;
                 task.parent = parent;
+                task.awaiting_parent = false;
             } else {
                 self.tasks.insert(
                     child,
@@ -339,6 +356,7 @@ impl Session {
                         process,
                         parent,
                         newborn: true,
+                        awaiting_parent: false,
                         pending: None,
                     },
                 );
@@ -347,20 +365,13 @@ impl Session {
             if self.tasks.len() > self.max_tasks {
                 self.terminate(StopReason::TaskLimit);
             }
+            if initial_stop_received && self.summary.stop_reason == StopReason::Running {
+                self.resume_newborn(child)?;
+            }
             return self.resume(tid, 0);
         }
         if self.tasks.get(&tid).is_some_and(|task| task.newborn) {
-            let process = self.refresh_process(tid)?;
-            // A thread's initial stop can arrive before its parent's clone
-            // notification. Missing parent metadata does not make it a process.
-            let is_process = tid as u32 == process.context.pid;
-            let task = self.tasks.get_mut(&tid).unwrap();
-            task.process = process.clone();
-            task.newborn = false;
-            if is_process {
-                self.emit(&process, tid, EventType::ProcessFork, BTreeMap::new());
-            }
-            return self.resume(tid, 0);
+            return self.resume_newborn(tid);
         }
         if signal == libc::SIGTRAP | 0x80 {
             match system::syscall(tid)? {
@@ -396,6 +407,19 @@ impl Session {
             ));
         }
         self.resume(tid, signal)
+    }
+
+    fn resume_newborn(&mut self, tid: i32) -> Result<(), CollectorError> {
+        let process = self.refresh_process(tid)?;
+        let is_process = tid as u32 == process.context.pid;
+        let task = self.tasks.get_mut(&tid).unwrap();
+        task.process = process.clone();
+        task.newborn = false;
+        task.awaiting_parent = false;
+        if is_process {
+            self.emit(&process, tid, EventType::ProcessFork, BTreeMap::new());
+        }
+        self.resume(tid, 0)
     }
 
     fn new_process(
@@ -489,6 +513,20 @@ impl Collector for Session {
                     self.handle(tid, status)?;
                 }
                 Ok(None) => {
+                    if self.summary.stop_reason == StopReason::Running
+                        && !self.tasks.is_empty()
+                        && self.tasks.values().all(|task| task.awaiting_parent)
+                    {
+                        // Every known creator is gone; no creation notification
+                        // can release these initial stops. Preserve the owned
+                        // children, explicitly recording missing parent context.
+                        let children: Vec<_> = self.tasks.keys().copied().collect();
+                        for child in children {
+                            self.summary.metadata_failures += 1;
+                            self.resume_newborn(child)?;
+                        }
+                        continue;
+                    }
                     idle_polls = idle_polls.saturating_add(1);
                     // A just-resumed command often reaches its next syscall
                     // within microseconds. Avoid imposing a fixed sleep on each
@@ -827,6 +865,8 @@ mod tests {
             String::from_utf8_lossy(&built.stderr)
         );
         check_thread_stop_before_parent_notification(binary.clone());
+        check_child_stop_before_creator_resolution(binary.clone(), false);
+        check_child_stop_before_creator_resolution(binary.clone(), true);
         let input = directory.path().join("sensitive-input");
         let missing = directory.path().join("missing-input");
         let output = directory.path().join("local-output");
@@ -992,6 +1032,104 @@ mod tests {
                 assert!(connected < accessed);
             }
         }
+    }
+
+    fn check_child_stop_before_creator_resolution(binary: std::path::PathBuf, creator_dies: bool) {
+        std::thread::spawn(move || {
+            let mut session = Session::spawn(
+                CommandCaptureOptions {
+                    command: vec![binary.into_os_string(), "fork_lifecycle".into()],
+                    session_id: "early-exit".into(),
+                    duration: Duration::from_secs(5),
+                    max_tasks: 8,
+                    cancelled: Arc::new(AtomicBool::new(false)),
+                },
+                Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap();
+            let mut early_child = None;
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                assert!(Instant::now() < deadline, "fork timed out");
+                let Some((tid, status)) = system::wait_owned().unwrap() else {
+                    std::thread::sleep(Duration::from_micros(50));
+                    continue;
+                };
+                if !session.tasks.contains_key(&tid) {
+                    early_child = Some((tid, status));
+                    continue;
+                }
+                if status >> 16 != libc::PTRACE_EVENT_FORK {
+                    session.handle(tid, status).unwrap();
+                    continue;
+                }
+                let child = system::event_message(tid).unwrap() as i32;
+                let child_status = match early_child {
+                    Some((observed, status)) => {
+                        assert_eq!(observed, child);
+                        status
+                    }
+                    None => initial_stop(child).unwrap(),
+                };
+                session.handle(child, child_status).unwrap();
+                if creator_dies {
+                    // Model a creator killed before its notification can be
+                    // handled. The stopped child must still be drained after
+                    // the last known creator disappears, with an explicit gap.
+                    system::kill_process(&session.tasks[&tid].owner);
+                    break;
+                }
+                // Hold the real parent notification while allowing any resumed
+                // child to exit. A newborn must stay stopped until its creator
+                // is registered; otherwise the later notification reads a
+                // zombie's missing /proc/PID/exe and aborts the entire capture.
+                let child_deadline = Instant::now() + Duration::from_millis(100);
+                while Instant::now() < child_deadline {
+                    let Some(child_status) = system::wait(child).unwrap() else {
+                        std::thread::sleep(Duration::from_micros(100));
+                        continue;
+                    };
+                    session.handle(child, child_status).unwrap();
+                    if libc::WIFEXITED(child_status) || libc::WIFSIGNALED(child_status) {
+                        break;
+                    }
+                }
+                session.handle(tid, status).unwrap();
+                break;
+            }
+            let mut events = Vec::new();
+            while let Some(event) = session.next_event().unwrap() {
+                events.push(event);
+            }
+            flowveil_events::batch::validate_batch(&events).unwrap();
+            assert_eq!(session.summary.tasks_observed, 2);
+            assert_eq!(session.summary.stop_reason, StopReason::Exited);
+            assert!(session.summary.elapsed_milliseconds < 3000);
+            assert_eq!(session.summary.metadata_failures, u64::from(creator_dies));
+            let fork = events
+                .iter()
+                .find(|e| e.event_type == EventType::ProcessFork)
+                .unwrap();
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| e.event_type == EventType::ProcessExit)
+                    .count(),
+                2
+            );
+            if creator_dies {
+                assert_eq!(session.summary.root_exit_signal, Some(libc::SIGKILL));
+                assert!(fork.process.as_ref().unwrap().parent_instance_id.is_none());
+                return;
+            }
+            assert_eq!(session.summary.root_exit_code, Some(0));
+            assert_eq!(
+                fork.process.as_ref().unwrap().parent_instance_id.as_deref(),
+                Some(events[0].process_instance_id.as_str())
+            );
+        })
+        .join()
+        .unwrap();
     }
 
     fn check_thread_stop_before_parent_notification(binary: std::path::PathBuf) {

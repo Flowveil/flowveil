@@ -9,6 +9,9 @@ use std::os::unix::process::CommandExt;
 use std::ffi::{c_char, c_int, c_void};
 
 extern "C" {
+    fn fork() -> c_int;
+    fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
+    fn _exit(status: c_int) -> !;
     fn getpagesize() -> c_int;
     fn mmap(
         address: *mut c_void,
@@ -175,6 +178,19 @@ fn transfer(mode: &str, path: &str, endpoint: &str, output: &str) {
 fn main() {
     let args: Vec<_> = std::env::args().collect();
     let mode = &args[1];
+    if mode == "fork_lifecycle" {
+        // SAFETY: the single-threaded fixture child only calls _exit. The
+        // parent waits for precisely its own returned child PID.
+        let child = unsafe { fork() };
+        assert!(child >= 0);
+        if child == 0 {
+            unsafe { _exit(0) };
+        }
+        let mut status = 0;
+        assert_eq!(unsafe { waitpid(child, &mut status, 0) }, child);
+        assert_eq!(status, 0);
+        return;
+    }
     if mode == "thread_lifecycle" {
         std::thread::spawn(|| {}).join().unwrap();
         return;
