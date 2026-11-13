@@ -1,7 +1,7 @@
-__pycache__/
-*.py[cod]
-.pytest_cache/
-*.egg-info/
-.venv/
-dist/
-build/
+/target/
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+/captures/
+.DS_Store

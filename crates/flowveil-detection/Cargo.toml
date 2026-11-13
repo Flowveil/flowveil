@@ -3,6 +3,8 @@ name = "flowveil-detection"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Deterministic evidence-referenced behavior correlation for Flowveil"
 
 [dependencies]
 flowveil-events = { path = "../flowveil-events" }
@@ -10,5 +12,4 @@ chrono.workspace = true
 serde.workspace = true
 sha2 = "0.10"
 
-[dev-dependencies]
 serde_json.workspace = true

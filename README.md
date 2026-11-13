@@ -1,149 +1,148 @@
 # Flowveil
 
-**Open-source runtime security auditing, with evidence you can inspect.**
+**Local-first runtime security auditing in Rust, with evidence you can inspect.**
 
 *Unveil the Unseen.*
 
-Flowveil is a CLI-first, local-first framework for investigating what applications
-and processes do at runtime. It is designed to correlate security-relevant
-activity—such as access to sensitive files followed by outbound network
-connections—and produce reproducible findings backed by observed events.
+Flowveil helps investigate what applications and processes do at runtime. It
+connects process identities, sensitive file activity, and outbound network
+observations into reproducible candidate findings with event references.
 
-The long-term goal is a cross-platform security auditing engine with native
-collectors for macOS and Linux, deterministic detection rules, verifiable
-evidence, and **optional** AI-assisted investigation. An AI model is not required
-to collect events or run detection rules.
+The implementation is a Rust workspace: a CLI, typed events, collector adapters,
+local SQLite storage, and deterministic detection. Collection and detection do
+not require an AI model. Optional AI investigation is a future capability.
 
-> **Development status:** Flowveil is early-stage software, not a complete
-> endpoint security product. The Rust implementation currently analyzes
-> **imported JSONL events**; it does not yet collect live process, file, or
-> network activity. The Python compatibility prototype additionally provides
-> basic application inventory and SQLite event storage.
+> **Early-stage software:** Flowveil currently audits imported observations.
+> It can normalize offline macOS `eslogger` captures, but does not yet install a
+> native collector or monitor live process, file, or network activity. A candidate
+> finding is not proof that a file was uploaded.
 
-## Why Flowveil?
+## Start here
 
-**Flowveil** combines *flow*—the movement of data, execution, and information
-through a system—with *veil*, a metaphor for activity hidden behind application
-and operating-system boundaries. The name reflects our goal: **make runtime
-behavior observable, understandable, and verifiable.**
+Install a [Rust toolchain](https://www.rust-lang.org/tools/install), then:
 
-Flowveil is not intended to be another general-purpose performance monitor or
-antivirus product. It focuses on security investigation: understanding how
-processes interact with sensitive resources, connecting related observations,
-and separating suspicious patterns from validated security conclusions.
+```bash
+cargo build --workspace --locked
+cargo run -p flowveil -- doctor
+cargo run -p flowveil -- demo --format json
+cargo run -p flowveil -- ingest --events samples/synthetic-events.jsonl --db events.sqlite
+cargo run -p flowveil -- timeline --db events.sqlite
+cargo run -p flowveil -- audit --db events.sqlite --format json
+```
 
-## What Flowveil does
+For a local binary:
 
-- **Runtime behavior auditing:** inspect process, file, and network activity
-  using a common event model, regardless of the platform supplying the data.
-- **Behavior correlation:** identify related events sharing a process lifetime
-  and bounded time window.
-- **Evidence-backed findings:** cite observations, rule IDs, and limitations
-  instead of treating suspicion as proof.
-- **Automation-friendly investigation:** export structured JSON for scripts
-  and security workflows.
-- **Extensible collection:** add platform collectors behind a capability
-  interface as native integrations become available.
-- **Optional AI investigation (planned):** explain and explore findings without
-  letting model output replace evidence.
+```bash
+cargo install --path apps/flowveil-cli --locked
+flowveil --help
+```
 
-### Current capabilities
+The bundled samples are synthetic. No privileged access is needed for these
+commands. Importing the same events again is idempotent; reusing an event ID
+with different evidence rejects and rolls back the entire import.
+
+## What works today
 
 | Capability | Status |
 | --- | --- |
-| Typed, versioned file and network events | Implemented in Rust |
-| Deterministic file-to-network correlation | Implemented in Rust and Python |
-| Candidate findings with evidence references | Implemented |
-| JSONL auditing and CLI JSON output | Implemented in Rust and Python |
-| SQLite ingestion and query | Python prototype only |
-| Basic application directory inventory | Python prototype only |
-| Live macOS/Linux security-event collection | Planned |
-| Continuous background monitoring | Planned |
-| Independent evidence verification | Planned |
-| Optional AI investigation | Planned |
+| Versioned events with process context, provenance, and outcomes | Implemented; reads schema 1.0 and 1.1 |
+| JSONL import and local SQLite storage | Implemented in Rust |
+| Application directory inventory | Implemented; does not assess trust |
+| Process, file, and network event timeline | Implemented for imported events |
+| Offline macOS `eslogger` normalization | Experimental; exec, fork, exit, open |
+| Sensitive-file → outbound-connection correlation | Implemented |
+| Sensitive-file → outbound-byte observation correlation | Implemented; accepts events on existing connections |
+| Explicit capability gaps and candidate evidence references | Implemented |
+| Native macOS Endpoint Security / Network Extension collectors | Planned |
+| Linux native collection | Planned |
+| Independent evidence verification and optional AI investigation | Planned |
 
-## Quick example
+The eslogger adapter does not generate network events, infer actual reads from
+file opens, or assign bundle ownership to helper processes. It uses executable
+paths as application identifiers and records parent relationships separately.
 
-With a [Rust toolchain](https://www.rust-lang.org/tools/install):
+## Work with macOS observations
+
+The [macOS collection guide](docs/macos-collection.md) describes how a developer
+can capture events manually on a Mac and import them. The adapter is useful for
+validating the model before building native integrations; Apple's eslogger
+output is not a stable production protocol.
+
+Try the synthetic capture on macOS or Linux:
 
 ```bash
-cargo run -p flowveil -- demo
-cargo run -p flowveil -- audit --events samples/synthetic-events.jsonl
-cargo run -p flowveil -- audit --events samples/synthetic-events.jsonl --format json
+cargo run -p flowveil -- normalize \
+  --input samples/synthetic-eslogger.json \
+  --output normalized.jsonl --session synthetic-example --synthetic
+cargo run -p flowveil -- timeline --events normalized.jsonl --format json
 ```
 
-The bundled events are **synthetic**. The sample contains sensitive file access
-followed by an outbound network connection from the same process instance.
-Flowveil reports a **candidate finding**, not proof that the file was uploaded.
+`normalize` creates a new file and never overwrites an existing one. It removes
+command arguments and environment variables and preserves the selected metadata.
+Existing files in the source capture are not modified.
 
-Example report (abridged):
+For user-defined sensitive resources:
 
-```json
-{
-  "schema_version": "1.0",
-  "events_examined": 3,
-  "findings": [{
-    "rule_id": "FV-PRIV-001",
-    "severity": "medium",
-    "confidence": "low",
-    "status": "candidate",
-    "evidence_event_ids": ["evt-01", "evt-02"],
-    "limitation": "Temporal correlation only. No file content or data exfiltration has been verified."
-  }]
-}
+```bash
+flowveil audit --db events.sqlite --sensitive-path /Users/example/.ssh --format json
 ```
 
-## How it works
+Path policy is evaluated separately from stored events. Rules correlate within
+the same application, process instance, capture session, and time window.
+Explicitly failed or attempted operations are excluded. Unknown outcomes remain
+visible as uncertain observations; no finding implies that transfer was verified.
 
-1. **Collect or import** normalized events from trusted sources.
-2. **Validate** structure and process-instance identity.
-3. **Correlate** events with deterministic, bounded rules.
-4. **Report** findings with evidence references and explicit limits.
-5. **Investigate** further using authorized platform tools and optional AI.
+## Architecture
 
-Collectors must disclose what they can observe. **No finding** must never be
-interpreted as **no risk** when coverage is incomplete.
+![Flowveil architecture](docs/assets/architecture.svg)
 
-## Architecture at a glance
+```text
+JSONL / offline platform logs
+          ↓
+Rust event validation and normalization
+          ↓
+Local SQLite store / chronological timeline
+          ↓
+Deterministic rules + explicit path policy
+          ↓
+Candidate findings, event references, coverage limitations
+```
 
-![Flowveil runtime security auditing architecture](docs/assets/architecture.svg)
-
-The architecture keeps operating-system collectors separate from the Rust
-auditing core. Collectors report **what was observed**; rules identify candidate
-patterns; evidence validation determines what can actually be concluded. AI
-is an optional investigation layer, never a prerequisite for collection or
-deterministic detection. The current Rust implementation supports JSONL input
-and candidate detection; native collectors and independent evidence validation
-remain planned. See the [architecture guide](docs/architecture.md) and
-[ADR-0001](docs/adr/0001-rust-runtime-auditing-architecture.md) for details.
+The common event model and detection engine are independent of OS APIs. Native
+collectors will plug into the event stream interface. Future AI investigation
+will consume bounded, read-only evidence rather than modify observations.
 
 ## Documentation
 
 | Guide | Contents |
 | --- | --- |
-| [Architecture](docs/architecture.md) | Components, boundaries, and data flow |
-| [Build and development](docs/development.md) | Prerequisites, builds, tests, repository layout |
-| [CLI reference](docs/cli.md) | Rust CLI and Python compatibility commands |
-| [Security and evidence model](docs/security-model.md) | Trust assumptions, findings, and privacy guarantees |
-| [ADR-0001](docs/adr/0001-rust-runtime-auditing-architecture.md) | Accepted architecture decisions |
-| [Contributing](CONTRIBUTING.md) | Contribution guidelines |
-| [Security policy](SECURITY.md) | Vulnerability reporting |
+| [Architecture](docs/architecture.md) | Crate boundaries and data flow |
+| [Development](docs/development.md) | Build, test, and repository layout |
+| [CLI](docs/cli.md) | Commands and examples |
+| [Event schema](docs/events.md) | Identity, provenance, outcomes, and compatibility |
+| [macOS collection](docs/macos-collection.md) | Manual captures and native collector acceptance criteria |
+| [Security model](docs/security-model.md) | Evidence limits and data handling |
+| [Architecture decision](docs/adr/0001-rust-runtime-auditing-architecture.md) | Rust architecture decisions |
 
-## Principles
+## Why Flowveil?
+
+*Flow* is the movement of execution and information; *veil* is the activity hidden
+behind application boundaries. The goal is to make that behavior observable,
+understandable, and verifiable.
 
 **CLI-first · Local-first · Cross-platform core · Evidence-first · AI optional**
 
-Current audit logic runs locally and makes no outbound requests. Imported
-security logs can contain sensitive metadata and should be protected.
+Current audit commands make no outbound requests. Logs can contain sensitive
+paths and identities. Incomplete coverage must never be interpreted as proof of
+safety.
 
 ## Roadmap
 
-The Rust core is under active development. Next are local event storage,
-independent evidence validation, authorized macOS collection, Linux support,
-and optional AI investigation. Platform-specific monitoring will require
-appropriate permissions and validation before it is described as available.
+Next: validate real macOS captures, implement entitled native process/file and
+network collectors, correlate helper processes with explicit attribution, and
+add evidence integrity and retention controls. Linux collectors and optional AI
+investigation follow the common event model.
 
 ## License
 
-Licensed under the [Apache License, Version 2.0](LICENSE).
-See [NOTICE](NOTICE) for project attribution.
+[Apache License 2.0](LICENSE). See [NOTICE](NOTICE) and [CONTRIBUTING](CONTRIBUTING.md).

@@ -1,102 +1,380 @@
 // Licensed under the Apache License, Version 2.0.
 
-use flowveil_detection::audit;
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use flowveil_collectors::{
+    capabilities, eslogger::EsloggerCollector, inventory, read_events, Collector,
+};
+use flowveil_detection::audit_with_paths;
 use flowveil_events::SecurityEvent;
-use std::collections::HashSet;
-use std::env;
-use std::fs;
-use std::process;
+use flowveil_storage::EventStore;
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
+use std::fs::File;
+use std::io::{BufReader, BufWriter, Write};
+use std::path::PathBuf;
 
-fn usage() -> &'static str {
-    "Flowveil (experimental Rust CLI)\n\nUsage:\n  flowveil demo [--format json|text]\n  flowveil audit --events PATH [--app APP_ID] [--window SECONDS] [--format json|text]\n  flowveil --version"
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+#[derive(Parser)]
+#[command(
+    version,
+    about = "Local-first runtime security auditing with inspectable evidence"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
 }
 
-fn read_events(input: &str) -> Result<Vec<SecurityEvent>, String> {
-    let mut events = Vec::new();
-    let mut ids = HashSet::new();
-    for (line_index, line) in input.lines().enumerate() {
-        if line.trim().is_empty() { continue; }
-        let event: SecurityEvent = serde_json::from_str(line)
-            .map_err(|error| format!("line {}: {error}", line_index + 1))?;
-        event.validate().map_err(|error| format!("line {}: {error}", line_index + 1))?;
-        if !ids.insert(event.event_id.clone()) {
-            return Err(format!("line {}: duplicate event_id", line_index + 1));
-        }
-        events.push(event);
+#[derive(Clone, Copy, Default, ValueEnum)]
+enum Format {
+    #[default]
+    Text,
+    Json,
+}
+
+#[derive(Args)]
+struct Output {
+    #[arg(long, value_enum, default_value = "text")]
+    format: Format,
+}
+
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+struct Input {
+    #[arg(long, help = "Normalized JSONL event file")]
+    events: Option<PathBuf>,
+    #[arg(long, help = "Existing local SQLite event store")]
+    db: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Audit the bundled synthetic example.
+    Demo {
+        #[command(flatten)]
+        output: Output,
+    },
+    /// Audit imported observations; findings are candidates, not verified exfiltration.
+    Audit {
+        #[command(flatten)]
+        input: Input,
+        #[arg(long)]
+        app: Option<String>,
+        #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(i64).range(1..=3600))]
+        window: i64,
+        #[arg(
+            long,
+            help = "Sensitive absolute file or directory path; repeatable; does not alter evidence"
+        )]
+        sensitive_path: Vec<String>,
+        #[command(flatten)]
+        output: Output,
+    },
+    /// Import normalized JSONL into SQLite atomically.
+    Ingest {
+        #[arg(long)]
+        events: PathBuf,
+        #[arg(long)]
+        db: PathBuf,
+        #[command(flatten)]
+        output: Output,
+    },
+    /// Show a chronological, evidence-referenced event timeline.
+    Timeline {
+        #[command(flatten)]
+        input: Input,
+        #[arg(long)]
+        app: Option<String>,
+        #[arg(long, help = "Exact process instance ID, not a PID")]
+        process: Option<String>,
+        #[arg(long, help = "Explicit display limit; truncation is reported")]
+        limit: Option<usize>,
+        #[command(flatten)]
+        output: Output,
+    },
+    /// Read application directory entries without running applications.
+    Scan {
+        #[arg(
+            long,
+            help = "Directory to inventory; repeatable; defaults to platform application roots"
+        )]
+        root: Vec<PathBuf>,
+        #[command(flatten)]
+        output: Output,
+    },
+    /// Report implemented capabilities and unavailable native collectors.
+    Doctor {
+        #[command(flatten)]
+        output: Output,
+    },
+    /// Normalize an offline macOS eslogger capture (exec, fork, exit, open).
+    Normalize {
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long, help = "New JSONL file; existing files are never overwritten")]
+        output: PathBuf,
+        #[arg(
+            long,
+            help = "Unique capture ID; reuse only for replay of the same capture"
+        )]
+        session: String,
+        #[arg(long, help = "Mark all output events as synthetic test evidence")]
+        synthetic: bool,
+        #[arg(long, value_enum, default_value = "text")]
+        format: Format,
+    },
+}
+
+fn load(input: &Input, app: Option<&str>) -> Result<Vec<SecurityEvent>> {
+    if let Some(path) = &input.db {
+        return Ok(EventStore::open_read_only(path)?.query(app)?);
     }
+    let path = input.events.as_ref().ok_or("missing event source")?;
+    let mut events = read_events(BufReader::new(File::open(path)?))?;
+    if let Some(app) = app {
+        events.retain(|event| event.application_id == app);
+    }
+    events.sort_by(|a, b| (a.timestamp, &a.event_id).cmp(&(b.timestamp, &b.event_id)));
     Ok(events)
 }
 
-fn run(args: &[String]) -> Result<(), String> {
-    let Some(command) = args.first().map(String::as_str) else {
-        return Err(usage().into());
-    };
-    if command == "--help" || command == "-h" { println!("{}", usage()); return Ok(()); }
-    if command == "--version" { println!("flowveil {}", env!("CARGO_PKG_VERSION")); return Ok(()); }
-    if !matches!(command, "demo" | "audit") { return Err(usage().into()); }
+fn coverage(events: &[SecurityEvent]) -> Value {
+    let event_types: BTreeSet<_> = events
+        .iter()
+        .map(|event| {
+            serde_json::to_value(&event.event_type)
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    let sessions: BTreeSet<_> = events
+        .iter()
+        .filter_map(|e| e.source.as_ref().map(|s| &s.session_id))
+        .collect();
+    let gaps: u64 = events
+        .iter()
+        .filter_map(|e| {
+            e.attributes
+                .get("source_sequence_gap")
+                .and_then(Value::as_u64)
+        })
+        .fold(0, u64::saturating_add);
+    json!({
+        "mode": "imported", "live_collection": false,
+        "event_types_present": event_types, "capture_sessions": sessions,
+        "events_without_provenance": events.iter().filter(|e| e.source.is_none()).count(),
+        "synthetic_events": events.iter().filter(|e| e.source.as_ref().is_some_and(|s| s.synthetic)).count(),
+        "observed_sequence_gaps": gaps, "total_dropped_events": null,
+        "limitations": [
+            "Imported observations are not independently authenticated and may be incomplete.",
+            "Sequence gaps cover only observed records; zero does not establish lossless collection.",
+            "No findings does not imply no risk. File opens, connection observations and byte counts do not prove content transfer."
+        ]
+    })
+}
 
-    let mut path: Option<&str> = None;
-    let mut app: Option<&str> = None;
-    let mut output = "text";
-    let mut window = 30;
-    let mut index = 1;
-    while index < args.len() {
-        let option = args[index].as_str();
-        let value = args.get(index + 1).ok_or_else(|| format!("missing value for {option}"))?;
-        match option {
-            "--events" => path = Some(value),
-            "--app" => app = Some(value),
-            "--format" if matches!(value.as_str(), "json" | "text") => output = value,
-            "--window" => window = value.parse().map_err(|_| "invalid --window value")?,
-            _ => return Err(format!("unknown option or invalid value: {option}")),
-        }
-        index += 2;
-    }
-    if command == "audit" && path.is_none() {
-        return Err("audit requires --events PATH".into());
-    }
-    let data = if command == "demo" {
-        include_str!("../../../samples/synthetic-events.jsonl").to_string()
-    } else {
-        fs::read_to_string(path.unwrap()).map_err(|error| format!("cannot read events: {error}"))?
-    };
-    let mut events = read_events(&data)?;
-    if let Some(application_id) = app {
-        events.retain(|event| event.application_id == application_id);
-    }
-    let findings = audit(&events, window)?;
-    if output == "json" {
-        let report = serde_json::json!({
-            "schema_version": "1.0",
-            "events_examined": events.len(),
-            "findings": findings,
-        });
-        println!("{}", serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?);
-    } else {
-        println!("Examined {} events; {} candidate finding(s).", events.len(), findings.len());
-        for finding in findings {
-            println!("[{}] {} {}\n  {}\n  Evidence: {}\n  Limitation: {}",
-                finding.severity, finding.finding_id, finding.application_id, finding.summary,
-                finding.evidence_event_ids.join(", "), finding.limitation);
-        }
-    }
+fn print_json(value: &impl serde::Serialize) -> Result<()> {
+    let stdout = std::io::stdout();
+    let mut writer = stdout.lock();
+    serde_json::to_writer_pretty(&mut writer, value)?;
+    writeln!(writer)?;
     Ok(())
 }
 
-fn main() {
-    if let Err(error) = run(&env::args().skip(1).collect::<Vec<_>>()) {
-        eprintln!("flowveil: {error}");
-        process::exit(2);
+fn report(events: Vec<SecurityEvent>, window: i64, paths: &[String], format: Format) -> Result<()> {
+    let findings = audit_with_paths(&events, window, paths)?;
+    if matches!(format, Format::Json) {
+        return print_json(
+            &json!({"schema_version": "1.1", "events_examined": events.len(),
+            "policy": {"window_seconds": window, "sensitive_paths": paths},
+            "coverage": coverage(&events), "findings": findings}),
+        );
+    }
+    println!(
+        "Examined {} events; {} candidate finding(s).",
+        events.len(),
+        findings.len()
+    );
+    for finding in findings {
+        println!(
+            "[{}] {} {}\n  {}\n  Evidence: {}\n  Sensitivity: {}\n  Limitation: {}",
+            finding.severity,
+            finding.finding_id,
+            finding.application_id,
+            finding.summary,
+            finding.evidence_event_ids.join(", "),
+            finding.sensitivity_basis,
+            finding.limitation
+        );
+    }
+    println!("Coverage: imported observations; completeness is unknown. No findings does not imply no risk.");
+    Ok(())
+}
+
+fn run(cli: Cli) -> Result<()> {
+    match cli.command {
+        Command::Demo { output } => {
+            let events =
+                read_events(include_bytes!("../../../samples/synthetic-events.jsonl").as_slice())?;
+            report(events, 30, &[], output.format)
+        }
+        Command::Audit {
+            input,
+            app,
+            window,
+            sensitive_path,
+            output,
+        } => report(
+            load(&input, app.as_deref())?,
+            window,
+            &sensitive_path,
+            output.format,
+        ),
+        Command::Ingest { events, db, output } => {
+            let events = read_events(BufReader::new(File::open(events)?))?;
+            let inserted = EventStore::open(&db)?.ingest(&events)?;
+            if matches!(output.format, Format::Json) {
+                return print_json(
+                    &json!({"events_read": events.len(), "events_inserted": inserted}),
+                );
+            }
+            println!(
+                "Imported {inserted} new event(s) from {} input event(s).",
+                events.len()
+            );
+            Ok(())
+        }
+        Command::Timeline {
+            input,
+            app,
+            process,
+            limit,
+            output,
+        } => {
+            if limit == Some(0) {
+                return Err("--limit must be positive".into());
+            }
+            let mut events = load(&input, app.as_deref())?;
+            if let Some(process) = process {
+                events.retain(|event| event.process_instance_id == process);
+            }
+            let total = events.len();
+            let event_coverage = coverage(&events);
+            if let Some(limit) = limit {
+                events.truncate(limit);
+            }
+            if matches!(output.format, Format::Json) {
+                return print_json(
+                    &json!({"schema_version": "1.1", "total_events": total, "truncated": events.len() < total,
+                    "coverage": event_coverage, "events": events}),
+                );
+            }
+            println!(
+                "Showing {} of {total} event(s); imported observations.",
+                events.len()
+            );
+            for event in events {
+                println!(
+                    "{} {} {} {} {}",
+                    event.timestamp,
+                    event.event_id,
+                    serde_json::to_value(&event.event_type)?.as_str().unwrap(),
+                    event.process_instance_id,
+                    event.resource
+                );
+            }
+            Ok(())
+        }
+        Command::Scan { root, output } => {
+            let roots = if root.is_empty() {
+                inventory::default_roots()
+            } else {
+                root
+            };
+            let result = inventory::inventory(&roots);
+            if matches!(output.format, Format::Json) {
+                return print_json(
+                    &json!({"schema_version": "1.1", "type": "inventory", "platform": std::env::consts::OS,
+                    "applications": result.applications, "warnings": result.warnings, "capabilities": capabilities()}),
+                );
+            }
+            println!(
+                "Found {} application entries; directory inventory only.",
+                result.applications.len()
+            );
+            for application in result.applications {
+                println!("  {}: {}", application.name, application.path.display());
+            }
+            for warning in result.warnings {
+                println!("  Note: {warning}");
+            }
+            Ok(())
+        }
+        Command::Doctor { output } => {
+            if matches!(output.format, Format::Json) {
+                return print_json(
+                    &json!({"platform": std::env::consts::OS, "version": env!("CARGO_PKG_VERSION"),
+                    "capabilities": capabilities(), "native_permissions": "not_checked_no_native_collector"}),
+                );
+            }
+            println!(
+                "Flowveil {} on {}",
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS
+            );
+            for capability in capabilities() {
+                let state = if capability.supported {
+                    "AVAILABLE"
+                } else {
+                    "UNAVAILABLE"
+                };
+                println!("{state}: {} — {}", capability.name, capability.limitations);
+            }
+            Ok(())
+        }
+        Command::Normalize {
+            input,
+            output,
+            session,
+            synthetic,
+            format,
+        } => {
+            let mut collector =
+                EsloggerCollector::new(BufReader::new(File::open(&input)?), &session, synthetic)?;
+            let parent = output
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| std::path::Path::new("."));
+            let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+            let mut count = 0;
+            {
+                let mut writer = BufWriter::new(temporary.as_file_mut());
+                while let Some(event) = collector.next_event()? {
+                    serde_json::to_writer(&mut writer, &event)?;
+                    writeln!(writer)?;
+                    count += 1;
+                }
+                writer.flush()?;
+            }
+            temporary.as_file().sync_all()?;
+            temporary.persist_noclobber(&output)?;
+            if matches!(format, Format::Json) {
+                return print_json(
+                    &json!({"events_written": count, "observed_sequence_gaps": collector.observed_sequence_gaps,
+                    "output": output, "network_events_available": false, "total_dropped_events": null}),
+                );
+            }
+            println!("Normalized {count} event(s); {} observed sequence gap(s). No network coverage; total loss is unknown.", collector.observed_sequence_gaps);
+            Ok(())
+        }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rejects_duplicate_event_id() {
-        let event = include_str!("../../../samples/synthetic-events.jsonl").lines().next().unwrap();
-        assert!(read_events(&format!("{event}\n{event}\n")).unwrap_err().contains("duplicate"));
+fn main() {
+    if let Err(error) = run(Cli::parse()) {
+        eprintln!("flowveil: {error}");
+        std::process::exit(2);
     }
 }

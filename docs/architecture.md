@@ -1,57 +1,86 @@
 # Architecture
 
-Flowveil is a modular, CLI-first runtime security auditing framework. Its
-platform-independent Rust core processes normalized security events; platform
-collectors and optional AI tooling remain outside deterministic detection.
-
-## Intended data flow
+Flowveil is a Rust workspace. The CLI imports observations, validates event
+identities, optionally persists them in SQLite, and produces timelines or
+candidate findings. Native live collectors and AI investigation remain planned.
 
 ```mermaid
 flowchart TD
-    A["Native collectors or JSONL import"] --> B["Event validation"]
-    B --> C["Local event store"]
-    C --> D["Correlation and detection"]
-    D --> E["Evidence-backed findings"]
-    E --> F["CLI and JSON reports"]
-    E --> G["Optional AI investigation"]
+    A[JSONL events] --> C[flowveil-events: validation]
+    B[Offline macOS eslogger capture] --> N[flowveil-collectors: normalization]
+    N --> C
+    C --> D[flowveil-storage: local SQLite]
+    C --> E[flowveil-detection: deterministic rules]
+    D --> E
+    D --> T[CLI timeline]
+    E --> F[CLI text / JSON findings and coverage]
+    P[Explicit sensitive-path policy] --> E
 ```
 
-This is the target architecture, not the currently implemented pipeline. The
-Rust CLI imports JSONL into memory and runs the first deterministic rule.
-Rust storage, live collectors, independent evidence validation, and AI
-investigation are not implemented yet.
+## Crate boundaries
 
-## Rust workspace
-
-| Component | Responsibility | Current state |
+| Crate | Responsibility | Excluded responsibilities |
 | --- | --- | --- |
-| `crates/flowveil-events` | Typed events, schema validation, event identities | Initial implementation |
-| `crates/flowveil-collectors` | Collector interface and capability declarations | Interface only |
-| `crates/flowveil-detection` | Deterministic candidate detection | Initial rule implemented |
-| `apps/flowveil-cli` | Import, audit, text and JSON output | Initial commands implemented |
+| `flowveil-events` | Versioned observations, process context, source, outcome, validation | OS access, storage, risk decisions |
+| `flowveil-collectors` | Pull-based event interface, JSONL and eslogger adapters, directory inventory, capability disclosure | Privilege escalation, blocking actions, risk scoring |
+| `flowveil-storage` | Transactional SQLite import, replay detection, chronological queries | Evidence attestation, classification |
+| `flowveil-detection` | Session-scoped correlation and explicit path policy | Collecting payloads, declaring verified exfiltration |
+| `flowveil` | CLI orchestration, timelines, reports | Privileged OS monitoring |
 
-The Python prototype remains in `src/flowveil/` as a behavior compatibility
-reference. It has SQLite storage and basic application directory inventory,
-which have not yet been ported to the Rust CLI.
+The `Collector::next_event` contract replaces the original snapshot-only
+interface. JSONL parsing and eslogger normalization consume records incrementally.
+Audits and transactional imports currently materialize their selected input in
+memory; this is not yet a bounded continuous-monitoring agent.
 
-## Module boundaries
+## Observation and identity
 
-- **Events:** no OS API, database, UI, or AI dependency.
-- **Collectors:** report observations and coverage; never assess risk.
-- **Detection:** evaluates normalized events and emits candidate findings.
-- **Evidence:** will validate references, provenance, and missing evidence.
-- **AI:** will be an optional, read-only investigator using bounded tools.
+Schema 1.1 includes typed process context and event provenance. Schema 1.0 is
+readable for existing fixtures and stores, but reports disclose missing
+provenance. See [event schema](events.md).
 
-Platform adapters must map native process and resource identities into the
-common model and disclose unsupported capabilities. PID alone is not a safe
-process-instance identifier. On macOS, future Network Extension and Endpoint
-Security integration will require code signing, entitlements, and user consent.
+Each capture session identifies one source capture on one host and boot. The
+eslogger adapter uses PID plus audit-token generation, scoped to that session,
+so PID reuse and execution-image changes cannot silently join unrelated events.
+`exec.target` identifies the new executable; `fork.child` identifies the child.
+Parent relationships are recorded, not treated as proof of interprocess data flow.
 
-## Deployment evolution
+The current application ID in eslogger imports is the executable path, not a
+verified bundle identity. Signing metadata is retained as reported, without an
+independent trust assessment. Native bundle/helper attribution remains future work.
 
-1. On-demand CLI audits of imported data or authorized snapshots.
-2. Optional local agent with bounded collection queues and local IPC.
-3. Optional integrations and AI investigation.
+## Storage and evidence
 
-The default deployment does not require a server, message queue, or external
-model provider. See [ADR-0001](adr/0001-rust-runtime-auditing-architecture.md).
+Imports are atomic. An identical replay adds no rows. A different observation
+with an existing ID rejects the whole batch. The payload stores the normalized
+event; formatting and omitted eslogger fields are not archived. Keep source
+captures separately when they are needed as evidence.
+
+New database and normalized-output files use owner-only permissions on Unix.
+Existing database permissions are not changed. Databases are not encrypted or
+cryptographically authenticated. The application provides no update/delete
+operation for events, but this is not protection against external file tampering.
+Queries do not create missing stores. Prototype databases with the original
+`events` table are readable, including schema 1.0 payloads.
+
+## Detection
+
+Events are ordered by timestamp and event ID. Rules keep the most recent eligible
+sensitive-file observation per application, process instance, and session. They
+then match an outbound connection observation (`FV-PRIV-001`) or positive outbound
+byte observation (`FV-PRIV-002`) within the configured window. Equal timestamps
+are ordered deterministically, not proof of causal order.
+
+Path classification is separate from stored observations. It matches absolute
+path components without resolving paths on the analyst's machine. Imported
+`sensitivity=high` remains supported and is labeled as an imported annotation.
+Failed/attempted operations and truncated file paths do not trigger these rules.
+Byte observations can describe existing connections, but neither rule proves
+which content was transmitted. Cross-process causality is not inferred.
+
+## Native collection boundary
+
+macOS Endpoint Security and Network Extension will provide native events after
+signing, entitlements, deployment, and permission validation. The current
+eslogger importer is a developer tool for offline evidence, not a production
+collector. Linux native adapters will use the same event contract. A future
+agent must add bounded queues, cancellation, event-loss accounting, and local IPC.

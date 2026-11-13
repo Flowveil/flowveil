@@ -1,0 +1,154 @@
+{
+  "schema_version": 1,
+  "action_type": 1,
+  "global_seq_num": 0,
+  "time": "2026-11-12T10:00:00Z",
+  "process": {
+    "audit_token": {
+      "pid": 101,
+      "pidversion": 1,
+      "euid": 501
+    },
+    "executable": {
+      "path": "/usr/bin/open"
+    },
+    "start_time": "2026-11-12T09:59:00Z"
+  },
+  "event": {
+    "exec": {
+      "target": {
+        "audit_token": {
+          "pid": 101,
+          "pidversion": 2,
+          "euid": 501
+        },
+        "parent_audit_token": {
+          "pid": 100,
+          "pidversion": 1,
+          "euid": 501
+        },
+        "executable": {
+          "path": "/Applications/Example.app/Contents/MacOS/Example"
+        },
+        "start_time": "2026-11-12T10:00:00Z",
+        "signing_id": "com.example.app",
+        "team_id": "SYNTHETIC"
+      },
+      "args": [
+        "example",
+        "SECRET_TEST_VALUE"
+      ],
+      "env": [
+        "TOKEN=SECRET_TEST_VALUE"
+      ]
+    }
+  }
+}
+{
+  "schema_version": 1,
+  "action_type": 1,
+  "global_seq_num": 1,
+  "time": "2026-11-12T10:00:01Z",
+  "process": {
+    "audit_token": {
+      "pid": 101,
+      "pidversion": 2,
+      "euid": 501
+    },
+    "parent_audit_token": {
+      "pid": 100,
+      "pidversion": 1,
+      "euid": 501
+    },
+    "executable": {
+      "path": "/Applications/Example.app/Contents/MacOS/Example"
+    },
+    "start_time": "2026-11-12T10:00:00Z",
+    "signing_id": "com.example.app",
+    "team_id": "SYNTHETIC"
+  },
+  "event": {
+    "open": {
+      "fflag": 1,
+      "file": {
+        "path": "/Users/example/.ssh/id_ed25519",
+        "path_truncated": false,
+        "stat": {
+          "st_dev": 1,
+          "st_ino": 42
+        }
+      }
+    }
+  }
+}
+{
+  "schema_version": 1,
+  "action_type": 1,
+  "global_seq_num": 2,
+  "time": "2026-11-12T10:00:02Z",
+  "process": {
+    "audit_token": {
+      "pid": 101,
+      "pidversion": 2,
+      "euid": 501
+    },
+    "parent_audit_token": {
+      "pid": 100,
+      "pidversion": 1,
+      "euid": 501
+    },
+    "executable": {
+      "path": "/Applications/Example.app/Contents/MacOS/Example"
+    },
+    "start_time": "2026-11-12T10:00:00Z",
+    "signing_id": "com.example.app",
+    "team_id": "SYNTHETIC"
+  },
+  "event": {
+    "fork": {
+      "child": {
+        "audit_token": {
+          "pid": 102,
+          "pidversion": 3,
+          "euid": 501
+        },
+        "parent_audit_token": {
+          "pid": 101,
+          "pidversion": 2,
+          "euid": 501
+        },
+        "executable": {
+          "path": "/Applications/Example.app/Contents/MacOS/Example"
+        },
+        "start_time": "2026-11-12T10:00:02Z"
+      }
+    }
+  }
+}
+{
+  "schema_version": 1,
+  "action_type": 1,
+  "global_seq_num": 3,
+  "time": "2026-11-12T10:00:03Z",
+  "process": {
+    "audit_token": {
+      "pid": 102,
+      "pidversion": 3,
+      "euid": 501
+    },
+    "parent_audit_token": {
+      "pid": 101,
+      "pidversion": 2,
+      "euid": 501
+    },
+    "executable": {
+      "path": "/Applications/Example.app/Contents/MacOS/Example"
+    },
+    "start_time": "2026-11-12T10:00:02Z"
+  },
+  "event": {
+    "exit": {
+      "stat": 0
+    }
+  }
+}

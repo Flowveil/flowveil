@@ -3,6 +3,8 @@ name = "flowveil-events"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Versioned runtime observations for Flowveil"
 
 [dependencies]
 chrono.workspace = true

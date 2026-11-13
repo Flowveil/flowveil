@@ -20,7 +20,8 @@ an event schema and a candidate correlation rule, but is not a live collector.
 5. Use deterministic rules for candidate detection and evidence references.
 6. Treat AI as an optional, read-only investigator through a controlled API.
 7. Start on macOS and add Linux collectors after core semantics stabilize.
-8. Keep the Python prototype as a temporary behavior compatibility reference.
+8. Use Rust for the complete runtime and CLI. The Python prototype was removed on
+   2026-11-13 after its inventory, SQLite storage, and regression coverage were ported.
 
 ## Boundaries
 
@@ -29,10 +30,13 @@ an event schema and a candidate correlation rule, but is not a live collector.
 | `flowveil-events` | Typed events and validation | OS access, databases, AI |
 | `flowveil-collectors` | Collector interface and capability declarations | Risk assessment |
 | `flowveil-detection` | Deterministic rules and candidate findings | Confirming exfiltration |
-| `flowveil` | CLI and report serialization | Privileged OS monitoring |
+| `flowveil-storage` | Transactional local SQLite evidence storage | Evidence attestation |
+| `flowveil` | CLI, timelines, and report serialization | Privileged OS monitoring |
 
-Future crates may provide correlation, evidence verification, storage, and AI
-investigation once real collector requirements justify these boundaries.
+Future crates may provide independent evidence verification and AI investigation
+once real collector requirements justify these boundaries. The collector contract
+now consumes events incrementally; offline eslogger import is a development aid,
+not a native runtime collector.
 
 ## Security invariants
 

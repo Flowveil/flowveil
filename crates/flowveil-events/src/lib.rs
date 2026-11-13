@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use thiserror::Error;
 
-pub const SCHEMA_VERSION: &str = "1.0";
+pub const SCHEMA_VERSION: &str = "1.1";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -14,9 +14,48 @@ pub enum EventType {
     FileAccess,
     #[serde(rename = "network.connect")]
     NetworkConnect,
+    #[serde(rename = "process.exec")]
+    ProcessExec,
+    #[serde(rename = "process.fork")]
+    ProcessFork,
+    #[serde(rename = "process.exit")]
+    ProcessExit,
+    #[serde(rename = "network.transfer")]
+    NetworkTransfer,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    #[default]
+    Unknown,
+    Attempt,
+    Success,
+    Failure,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct EventSource {
+    pub collector: String,
+    /// Identifies one capture on one host and boot. Never reuse across captures.
+    pub session_id: String,
+    pub sequence: Option<u64>,
+    #[serde(default)]
+    pub synthetic: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProcessContext {
+    pub pid: u32,
+    pub executable: String,
+    pub parent_instance_id: Option<String>,
+    pub user_id: Option<u32>,
+    pub started_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SecurityEvent {
     pub schema_version: String,
@@ -27,6 +66,12 @@ pub struct SecurityEvent {
     /// Must uniquely identify a process lifetime, not merely an OS PID.
     pub process_instance_id: String,
     pub resource: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<EventSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<ProcessContext>,
+    #[serde(default)]
+    pub outcome: Outcome,
     #[serde(default)]
     pub attributes: BTreeMap<String, serde_json::Value>,
 }
@@ -37,12 +82,34 @@ pub enum EventError {
     UnsupportedSchema(String),
     #[error("event field {0} must not be empty")]
     EmptyField(&'static str),
+    #[error("schema 1.1 requires event source and process context")]
+    MissingContext,
 }
 
 impl SecurityEvent {
     pub fn validate(&self) -> Result<(), EventError> {
-        if self.schema_version != SCHEMA_VERSION {
+        if !matches!(self.schema_version.as_str(), "1.0" | SCHEMA_VERSION) {
             return Err(EventError::UnsupportedSchema(self.schema_version.clone()));
+        }
+        if self.schema_version == SCHEMA_VERSION
+            && (self.source.is_none() || self.process.is_none())
+        {
+            return Err(EventError::MissingContext);
+        }
+        if let Some(source) = &self.source {
+            for (name, value) in [
+                ("source.collector", &source.collector),
+                ("source.session_id", &source.session_id),
+            ] {
+                if value.trim().is_empty() {
+                    return Err(EventError::EmptyField(name));
+                }
+            }
+        }
+        if let Some(process) = &self.process {
+            if process.executable.trim().is_empty() {
+                return Err(EventError::EmptyField("process.executable"));
+            }
         }
         for (name, value) in [
             ("event_id", &self.event_id),
@@ -78,9 +145,36 @@ mod tests {
 
     #[test]
     fn rejects_blank_identity() {
-        let mut event: SecurityEvent = serde_json::from_str(include_str!("../../../samples/synthetic-events.jsonl")
-            .lines().next().unwrap()).unwrap();
+        let mut event: SecurityEvent = serde_json::from_str(
+            include_str!("../../../samples/synthetic-events.jsonl")
+                .lines()
+                .next()
+                .unwrap(),
+        )
+        .unwrap();
         event.process_instance_id.clear();
         assert!(event.validate().is_err());
+    }
+
+    #[test]
+    fn version_1_1_requires_provenance_and_process_context() {
+        let mut event: SecurityEvent = serde_json::from_str(
+            include_str!("../../../samples/synthetic-events.jsonl")
+                .lines()
+                .next()
+                .unwrap(),
+        )
+        .unwrap();
+        event.validate().unwrap();
+        event.source = None;
+        assert!(matches!(event.validate(), Err(EventError::MissingContext)));
+        event.schema_version = "1.0".into();
+        event.process = None;
+        event.validate().unwrap();
+        event.schema_version = "9.0".into();
+        assert!(matches!(
+            event.validate(),
+            Err(EventError::UnsupportedSchema(_))
+        ));
     }
 }

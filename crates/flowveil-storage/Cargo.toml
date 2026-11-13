@@ -1,0 +1,17 @@
+[package]
+name = "flowveil-storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Local SQLite event storage for Flowveil"
+
+[dependencies]
+flowveil-events = { path = "../flowveil-events" }
+rusqlite.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

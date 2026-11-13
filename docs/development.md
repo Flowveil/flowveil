@@ -2,55 +2,52 @@
 
 ## Prerequisites
 
-- A stable Rust toolchain and Cargo for the long-term implementation.
-- Python 3.10+ only if working with the compatibility prototype.
-- macOS will be required for future native collector tests.
-
-## Rust workspace
-
-From the repository root:
+- Stable Rust and Cargo (locally validated with Rust 1.91).
+- A C compiler for the bundled SQLite library.
+- macOS for real Endpoint Security captures and future native collector tests.
 
 ```bash
-cargo build --workspace
-cargo test --workspace --all-targets
-cargo run -p flowveil -- --help
+rustup component add rustfmt clippy
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --all-targets --locked
+cargo run -p flowveil -- doctor
 cargo run -p flowveil -- demo --format json
 ```
 
-The current Rust milestone requires no privileged access because it only reads
-imported data. It does not yet implement the Python prototype's `scan` or
-`ingest` commands.
-
-## Python compatibility prototype
-
-```bash
-python3 -m pip install -e .
-python3 -m unittest discover -s tests -v
-python3 -m flowveil.cli demo
-python3 -m flowveil.cli scan --format json
-python3 -m flowveil.cli ingest --events samples/synthetic-events.jsonl --db events.sqlite
-python3 -m flowveil.cli audit --db events.sqlite --format json
-```
-
-The Python code is not the target long-term runtime. Its tests and fixtures
-serve as compatibility checks during the Rust migration.
+`Cargo.lock` is committed for reproducible CLI dependency resolution. Ordinary
+commands process local files without privileged access. The Python prototype has
+been removed after migrating its inventory, storage, CLI, and regression coverage
+to Rust. Existing schema 1.0 events and prototype SQLite stores remain readable.
 
 ## Repository map
 
 ```text
-apps/flowveil-cli/     Rust CLI
-crates/flowveil-*/    Rust core crates
-src/flowveil/         Python compatibility prototype
-samples/              Synthetic security events
-tests/                Python regression tests
-docs/                 Architecture and development documentation
-.github/workflows/    CI configuration
+apps/flowveil-cli/       CLI and end-to-end tests
+crates/flowveil-events/  Typed observations and validation
+crates/flowveil-collectors/ Import adapters and application inventory
+crates/flowveil-storage/ SQLite store
+crates/flowveil-detection/ Correlation rules
+samples/                Synthetic JSONL and eslogger fixtures
+.github/workflows/      Linux and macOS Rust CI
+docs/                   Architecture, schema, CLI, and collection guides
 ```
 
-## CI and releases
+## Validation scope
 
-GitHub Actions is configured for Rust and Python tests on Ubuntu and macOS.
-Check actual job results; configuration alone does not guarantee a passing
-build. Flowveil is pre-release software. Event schema compatibility, artifact
-signing, native collector permissions, and reproducible releases need further
-work before a stable release.
+Unit tests cover process identity, source-session separation, event sequence
+resets/gaps, metadata minimization, failure outcomes, path boundaries, existing
+connection traffic, transactional rollback, idempotent replay, and inventory.
+CLI tests exercise JSONL → SQLite → audit/timeline, invalid arguments, missing
+databases, and atomic normalization without overwriting files.
+
+Synthetic eslogger fixtures test the adapter contract; they are not a claim of
+successful live macOS collection. CI on macOS validates portable Rust code and
+fixtures without installing a privileged system extension. Follow the
+[macOS guide](macos-collection.md) for the remaining real-host acceptance work.
+
+## Release status
+
+Flowveil is pre-release. Signing, native collector permissions, event coverage,
+retention, evidence integrity, and reproducible release artifacts need further
+work before deployment as an endpoint product.

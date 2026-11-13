@@ -3,8 +3,15 @@ name = "flowveil"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Local-first runtime security auditing with inspectable evidence"
 
 [dependencies]
 flowveil-events = { path = "../../crates/flowveil-events" }
 flowveil-detection = { path = "../../crates/flowveil-detection" }
+flowveil-collectors = { path = "../../crates/flowveil-collectors" }
+flowveil-storage = { path = "../../crates/flowveil-storage" }
+clap.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
