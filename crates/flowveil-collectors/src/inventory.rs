@@ -289,7 +289,9 @@ mod tests {
         assert!(error.to_string().contains("metadata bytes"));
     }
 
-    #[cfg(unix)]
+    // This fixture needs a filesystem that permits non-UTF8 filenames.
+    // The macOS CI filesystem rejects creation with EILSEQ.
+    #[cfg(target_os = "linux")]
     #[test]
     fn non_utf8_application_paths_are_disclosed_without_breaking_json_output() {
         use std::ffi::OsString;
