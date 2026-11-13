@@ -17,8 +17,10 @@ are not implemented. Recording bundles can still be analyzed on other platforms.
 
 Only the requested command and descendants created while tracing are included.
 Existing applications, unrelated processes, system-wide activity and remote
-services are outside scope. The command keeps its normal permissions: recording
-is not a sandbox or a policy-enforcement boundary.
+services are outside scope. Recording is not a sandbox or a policy-enforcement
+boundary. Tracing changes execution behavior, including privilege transitions;
+set-user-ID, set-group-ID and file-capability commands are outside the supported
+scope. Use ordinary commands running under your current account.
 
 ```bash
 flowveil record --output my-capture --duration 30 -- /path/to/command --its-option
@@ -98,6 +100,10 @@ bounded channel prevents an unresponsive consumer from holding a command forever
 Stable pidfds address owned process groups during termination, and the worker
 waits only for its own children. `PTRACE_O_EXITKILL` also terminates tracees if the
 worker exits. The collector does not send cleanup signals to unrelated PIDs.
+A parent-thread death signal covers ordinary command startup before EXITKILL is
+armed; the child also checks that its original parent is still present before
+exec. Linux can clear that signal during privilege-changing exec or credential
+changes, another reason those targets are outside the supported scope.
 
 ## Recording format and analysis
 
@@ -128,11 +134,12 @@ service.
 
 Native tests use temporary files and loopback TCP/UDP traffic. They check new
 and existing connections, duplicated descriptors, FD reuse, failed operations,
-threads/non-leader exec, forks, deadlines, cancellation, task limits, stalled
+threads/non-leader exec, forks, startup worker death, deadlines, cancellation, task limits, stalled
 consumers and isolation from unrelated children. CLI tests verify real evidence
 references, output privacy, corruption detection, publication races and rollback.
 Linux CI runs these native tests. macOS CI checks portable readers and core
 behavior; it is not evidence of native macOS collection.
 
 The kernel interfaces are documented in [ptrace(2)](https://man7.org/linux/man-pages/man2/ptrace.2.html)
-and [pidfd_getfd(2)](https://man7.org/linux/man-pages/man2/pidfd_getfd.2.html).
+[pidfd_getfd(2)](https://man7.org/linux/man-pages/man2/pidfd_getfd.2.html) and
+[PR_SET_PDEATHSIG(2)](https://man7.org/linux/man-pages/man2/PR_SET_PDEATHSIG.2const.html).

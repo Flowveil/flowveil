@@ -96,10 +96,12 @@ impl Session {
             .stdout(Stdio::from(std::io::stderr().as_fd().try_clone_to_owned()?))
             .stderr(Stdio::inherit())
             .process_group(0);
-        // SAFETY: the post-fork closure invokes only the ptrace syscall and errno
-        // handling, then returns for exec. It does not allocate or acquire locks.
+        let parent = std::process::id();
+        // SAFETY: the post-fork closure invokes only the launch guard's syscalls
+        // and errno handling, then returns for exec. It does not allocate or
+        // acquire locks.
         unsafe {
-            command.pre_exec(system::trace_me);
+            command.pre_exec(move || system::trace_me(parent));
         }
         let child = command.spawn()?;
         let root = child.id() as i32;

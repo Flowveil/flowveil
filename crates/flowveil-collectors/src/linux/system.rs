@@ -13,7 +13,30 @@ pub(super) enum SyscallStop {
     Other,
 }
 
-pub(super) fn trace_me() -> io::Result<()> {
+/// Runs after fork, before exec. Keep this path allocation- and lock-free.
+pub(super) fn trace_me(parent: u32) -> io::Result<()> {
+    // SAFETY: prctl receives only scalar values. Arm the parent-thread death
+    // signal before TRACEME so ordinary launches are protected before the
+    // tracer reaches the initial stop and enables PTRACE_O_EXITKILL.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_prctl,
+            libc::PR_SET_PDEATHSIG,
+            libc::SIGKILL as libc::c_ulong,
+            0 as libc::c_ulong,
+            0 as libc::c_ulong,
+            0 as libc::c_ulong,
+        )
+    };
+    if result < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: getppid has no memory arguments and is async-signal-safe. If the
+    // recorder died before the signal was armed, fail before executing its
+    // target. The worker cannot return normally while Command::spawn waits.
+    if unsafe { libc::getppid() } as u32 != parent {
+        return Err(io::Error::from_raw_os_error(libc::ECHILD));
+    }
     ptrace(libc::PTRACE_TRACEME, 0, 0, 0).map(|_| ())
 }
 
@@ -259,4 +282,65 @@ fn ptrace(
         return Err(io::Error::last_os_error());
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn command_dies_if_its_tracing_thread_exits_before_setting_exitkill() {
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (exit_tx, exit_rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let mut command = Command::new("/bin/sleep");
+            command.arg("10").stdin(Stdio::null());
+            let parent = std::process::id();
+            // SAFETY: the child hook only calls the syscall-only launch guard.
+            unsafe { command.pre_exec(move || trace_me(parent)) };
+            let child = command.spawn().unwrap();
+            let tid = child.id() as i32;
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                if let Some(status) = wait(tid).unwrap() {
+                    assert!(libc::WIFSTOPPED(status));
+                    break;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            ready_tx.send(child).unwrap();
+            exit_rx.recv().unwrap();
+            // Deliberately omit PTRACE_SETOPTIONS, reproducing the interval
+            // between the initial exec stop and arming PTRACE_O_EXITKILL.
+        });
+        let mut child = ready_rx.recv().unwrap();
+        let process = open_process(child.id()).unwrap();
+        exit_tx.send(()).unwrap();
+        worker.join().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let mut terminated = false;
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                // Clean up by its original kernel identity even when the
+                // regression is present, before failing the test.
+                kill_process(&process);
+                terminated = true;
+            }
+            assert!(Instant::now() < deadline + Duration::from_secs(2));
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert!(
+            !terminated,
+            "command survived its tracing thread at startup"
+        );
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
+    }
 }
