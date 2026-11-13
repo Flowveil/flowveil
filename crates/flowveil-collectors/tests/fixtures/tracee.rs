@@ -6,7 +6,105 @@ use std::io::Write;
 use std::net::{TcpStream, UdpSocket};
 use std::os::unix::process::CommandExt;
 
+use std::ffi::{c_char, c_int, c_void};
+
+extern "C" {
+    fn getpagesize() -> c_int;
+    fn mmap(
+        address: *mut c_void,
+        length: usize,
+        protection: c_int,
+        flags: c_int,
+        fd: c_int,
+        offset: i64,
+    ) -> *mut c_void;
+    fn munmap(address: *mut c_void, length: usize) -> c_int;
+    fn open(path: *const c_char, flags: c_int, ...) -> c_int;
+    fn socket(domain: c_int, kind: c_int, protocol: c_int) -> c_int;
+    fn connect(fd: c_int, address: *const c_void, length: u32) -> c_int;
+}
+
+struct BoundaryMetadata {
+    mapping: *mut c_void,
+    page: usize,
+    address: *const u8,
+}
+
+impl BoundaryMetadata {
+    fn new(bytes: &[u8]) -> Self {
+        // SAFETY: own a two-page mapping, then unmap its second page. The
+        // supplied metadata ends at the final byte of the retained page.
+        // PROT_NONE is insufficient: ptrace can read through that protection.
+        unsafe {
+            let page = getpagesize() as usize;
+            assert!(!bytes.is_empty() && bytes.len() < page);
+            let mapping = mmap(std::ptr::null_mut(), 2 * page, 3, 0x22, -1, 0);
+            assert_ne!(mapping as isize, -1);
+            assert_eq!(munmap(mapping.cast::<u8>().add(page).cast(), page), 0);
+            let address = mapping.cast::<u8>().add(page - bytes.len());
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), address, bytes.len());
+            Self {
+                mapping,
+                page,
+                address,
+            }
+        }
+    }
+}
+
+impl Drop for BoundaryMetadata {
+    fn drop(&mut self) {
+        // SAFETY: only the retained, still-owned first page is unmapped.
+        assert_eq!(unsafe { munmap(self.mapping, self.page) }, 0);
+    }
+}
+
 fn transfer(mode: &str, path: &str, endpoint: &str, output: &str) {
+    if mode == "boundary_path" {
+        use std::ffi::CString;
+        use std::io::Read;
+        use std::os::fd::FromRawFd;
+        let mut requested = path.to_owned();
+        if (requested.len() + 1) % 8 == 0 {
+            requested.insert(0, '/');
+        }
+        let requested = CString::new(requested).unwrap();
+        let metadata = BoundaryMetadata::new(requested.as_bytes_with_nul());
+        // SAFETY: the complete NUL-terminated path occupies the owned mapping.
+        let fd = unsafe { open(metadata.address.cast(), 0) };
+        assert!(fd >= 0);
+        // SAFETY: open returned a new owned file descriptor.
+        let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).unwrap();
+        TcpStream::connect(endpoint)
+            .unwrap()
+            .write_all(&bytes)
+            .unwrap();
+        return;
+    }
+    if mode == "boundary_ipv6" {
+        use std::net::SocketAddrV6;
+        use std::os::fd::FromRawFd;
+        let endpoint: SocketAddrV6 = endpoint.parse().unwrap();
+        let bytes = std::fs::read(path).unwrap();
+        let mut address = [0_u8; 28];
+        address[..2].copy_from_slice(&10_u16.to_ne_bytes());
+        address[2..4].copy_from_slice(&endpoint.port().to_be_bytes());
+        address[8..24].copy_from_slice(&endpoint.ip().octets());
+        address[24..].copy_from_slice(&endpoint.scope_id().to_ne_bytes());
+        let metadata = BoundaryMetadata::new(&address);
+        // SAFETY: scalar Linux socket arguments; connect sees exactly the 28
+        // initialized sockaddr bytes before the unmapped page.
+        let fd = unsafe { socket(10, 1 | 0x80000, 0) };
+        assert!(fd >= 0);
+        assert_eq!(unsafe { connect(fd, metadata.address.cast(), 28) }, 0);
+        // SAFETY: the successful socket call allocated this owned descriptor.
+        unsafe { TcpStream::from_raw_fd(fd) }
+            .write_all(&bytes)
+            .unwrap();
+        return;
+    }
     if mode == "stream_destination" {
         use std::ffi::{c_int, c_void};
         use std::os::fd::AsRawFd;

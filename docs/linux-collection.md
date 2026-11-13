@@ -142,8 +142,9 @@ service.
 
 ## Validation
 
-Native tests use temporary files and loopback TCP/UDP traffic. They check new
+Native tests use temporary files and IPv4/IPv6 loopback TCP/UDP traffic. They check new
 and existing connections, duplicated descriptors, FD reuse, failed operations,
+paths and socket addresses ending immediately before an unmapped memory page,
 threads/non-leader exec, child stops preceding parent notifications, simulated
 PID/start-tick reuse, forks, startup worker death, deadlines, cancellation, task limits, stalled
 consumers and isolation from unrelated children. CLI tests verify real evidence

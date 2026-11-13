@@ -836,13 +836,20 @@ mod tests {
             "fresh",
             "existing",
             "stream_destination",
+            "boundary_path",
+            "boundary_ipv6",
             "thread",
             "udp",
             "failed_open",
             "failed_connect",
             "thread_exec",
         ] {
-            let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = if mode == "boundary_ipv6" {
+                "[::1]:0"
+            } else {
+                "127.0.0.1:0"
+            };
+            let tcp = TcpListener::bind(address).unwrap();
             tcp.set_nonblocking(true).unwrap();
             let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
             udp.set_read_timeout(Some(Duration::from_secs(1))).unwrap();

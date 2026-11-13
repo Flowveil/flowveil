@@ -220,10 +220,15 @@ pub(super) fn metadata(tid: i32, address: u64, length: usize) -> io::Result<Vec<
         return Err(io::Error::other("metadata field exceeds 4096 bytes"));
     }
     let mut result = Vec::with_capacity(length);
-    for offset in (0..length).step_by(size_of::<libc::c_long>()) {
-        let address = address
-            .checked_add(offset as u64)
+    let word_bytes = size_of::<libc::c_long>();
+    while result.len() < length {
+        let position = address
+            .checked_add(result.len() as u64)
             .ok_or_else(|| io::Error::other("metadata address overflow"))?;
+        let skip = (position % word_bytes as u64) as usize;
+        let aligned = position - skip as u64;
+        // PEEKDATA reads a full machine word. Align it within the containing
+        // page so a short field at the page's end does not touch the next page.
         // SAFETY: ptrace validates the remote address. Resetting this thread's
         // errno distinguishes a legitimate all-ones word from a syscall error.
         let word = unsafe {
@@ -231,7 +236,7 @@ pub(super) fn metadata(tid: i32, address: u64, length: usize) -> io::Result<Vec<
             let word = libc::ptrace(
                 libc::PTRACE_PEEKDATA,
                 tid,
-                address as *mut libc::c_void,
+                aligned as *mut libc::c_void,
                 std::ptr::null_mut::<libc::c_void>(),
             );
             if word == -1 && *libc::__errno_location() != 0 {
@@ -240,19 +245,21 @@ pub(super) fn metadata(tid: i32, address: u64, length: usize) -> io::Result<Vec<
             word
         };
         let bytes = word.to_ne_bytes();
-        let amount = bytes.len().min(length - result.len());
-        result.extend_from_slice(&bytes[..amount]);
+        let amount = (word_bytes - skip).min(length - result.len());
+        result.extend_from_slice(&bytes[skip..skip + amount]);
     }
     Ok(result)
 }
 
 pub(super) fn path(tid: i32, address: u64) -> io::Result<String> {
     let mut bytes = Vec::new();
-    for offset in (0..4096).step_by(size_of::<libc::c_long>()) {
+    let word_bytes = size_of::<libc::c_long>();
+    while bytes.len() < 4096 {
         let position = address
-            .checked_add(offset as u64)
+            .checked_add(bytes.len() as u64)
             .ok_or_else(|| io::Error::other("path address overflow"))?;
-        let word = metadata(tid, position, size_of::<libc::c_long>())?;
+        let amount = (word_bytes - (position % word_bytes as u64) as usize).min(4096 - bytes.len());
+        let word = metadata(tid, position, amount)?;
         if let Some(end) = word.iter().position(|byte| *byte == 0) {
             bytes.extend_from_slice(&word[..end]);
             return String::from_utf8(bytes).map_err(|_| io::Error::other("non-UTF8 file path"));
