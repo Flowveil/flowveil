@@ -79,9 +79,11 @@ fixtures without installing a privileged system extension. Follow the
 
 ## Release status
 
-Flowveil is pre-release. Signing, native collector permissions, event coverage,
-retention, evidence integrity, and reproducible release artifacts need further
-work before deployment as an endpoint product.
+Flowveil is pre-release. The [binary packages workflow](downloads.md) produces
+archives with checksums, source metadata, documentation and dependency notices.
+It builds and smoke-checks the extracted Linux static and native macOS packages.
+Signing/notarization, broader native permission and event-coverage validation,
+and reproducible compilation remain unfinished.
 
 ## Local resource smoke check
 

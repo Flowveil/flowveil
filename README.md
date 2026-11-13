@@ -19,6 +19,10 @@ not require an AI model. Optional AI investigation is a future capability.
 
 ## Start here
 
+Download a development binary from the [binary packages workflow](docs/downloads.md),
+or build from source below. Linux packages are static; macOS packages support
+offline analysis. No installer or database setup is needed to try a package.
+
 Install a [Rust toolchain](https://www.rust-lang.org/tools/install), then:
 
 ```bash

@@ -1,0 +1,89 @@
+name: Binary packages
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/package.yml'
+      - 'tools/package-binary.py'
+      - 'third-party/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: Binary archive on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - os: macos-latest
+            target: native
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install release toolchain
+        run: rustup toolchain install 1.100.0 --profile minimal
+      - name: Install static Linux target and C compiler
+        if: runner.os == 'Linux'
+        run: |
+          rustup target add --toolchain 1.100.0 x86_64-unknown-linux-musl
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y musl-tools
+          echo 'CC_x86_64_unknown_linux_musl=musl-gcc' >> "$GITHUB_ENV"
+      - name: Build binary, notices and source metadata
+        id: package
+        run: |
+          python3 tools/package-binary.py --toolchain 1.100.0 --target '${{ matrix.target }}' --output dist > "$RUNNER_TEMP/package-result.json"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          result = json.loads((Path(os.environ['RUNNER_TEMP']) / 'package-result.json').read_text())
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              for key in ['archive', 'checksum', 'target']:
+                  output.write(f'{key}={result[key]}\n')
+          PY
+      - name: Verify and run the extracted package
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, subprocess, tarfile
+          from pathlib import Path
+          temporary = Path(os.environ['RUNNER_TEMP'])
+          result = json.loads((temporary / 'package-result.json').read_text())
+          archive = Path(result['archive'])
+          expected = Path(result['checksum']).read_text().split()[0]
+          assert hashlib.sha256(archive.read_bytes()).hexdigest() == expected
+          extracted = temporary / 'flowveil-package-check'
+          with tarfile.open(archive) as bundle:
+              assert all(member.isfile() for member in bundle.getmembers())
+              bundle.extractall(extracted, filter='data')
+          root, = extracted.iterdir()
+          build = json.loads((root / 'BUILDINFO.json').read_text())
+          assert build['source_commit'] == os.environ['GITHUB_SHA']
+          assert build['source_dirty'] is False
+          assert build['target'] == result['target']
+          binary = root / 'flowveil'
+          assert hashlib.sha256(binary.read_bytes()).hexdigest() == build['binary_sha256']
+          subprocess.run([str(binary), '--version'], check=True)
+          subprocess.run([str(binary), 'doctor', '--format', 'json'], check=True)
+          subprocess.run([str(binary), 'report', '--events', str(root / 'samples/synthetic-events.jsonl'), '--output', str(temporary / 'packaged-example.html')], check=True)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flowveil-${{ steps.package.outputs.target }}
+          path: |
+            ${{ steps.package.outputs.archive }}
+            ${{ steps.package.outputs.checksum }}
+          retention-days: 14
+          if-no-files-found: error
