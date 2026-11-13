@@ -101,6 +101,10 @@ files are accepted only with the known table/index shape and no unrelated
 tables, views, or triggers. Unrecognized databases are rejected without changes.
 Schema initialization and marker updates run in one transaction. The marker
 identifies a file format; it is not an authenticity or tamper-resistance claim.
+Legacy reads also compare each returned row's ID, timestamp, event type,
+application and process identity against its payload before returning events.
+Conflicting columns fail explicitly rather than returning an event from a
+different application than the selected index entry.
 
 Database schema 2 stores query projections alongside the original normalized
 payload: integer timestamp seconds/nanoseconds, source identity/sequence, process

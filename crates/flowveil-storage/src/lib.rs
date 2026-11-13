@@ -212,12 +212,11 @@ impl EventStore {
     ) -> Result<Vec<SecurityEvent>, StorageError> {
         self.limit_sqlite_records(limits)?;
         let mut budget = InputBudget::new(limits);
-        let sql = if app.is_some() {
-            "SELECT payload FROM events WHERE application_id = ?1"
-        } else {
-            "SELECT payload FROM events"
-        };
-        let mut statement = self.connection.prepare(sql)?;
+        let mut sql = "SELECT payload, event_id, timestamp, event_type, application_id, process_instance_id FROM events".to_owned();
+        if app.is_some() {
+            sql.push_str(" WHERE application_id = ?1");
+        }
+        let mut statement = self.connection.prepare(&sql)?;
         let mut rows = statement.query(rusqlite::params_from_iter(app))?;
         let mut events = Vec::new();
         while let Some(row) = rows.next()? {
@@ -226,6 +225,7 @@ impl EventStore {
             budget.add_record(payload.len())?;
             let event: SecurityEvent = serde_json::from_str(payload)?;
             event.validate()?;
+            query::verify_common(row, &event)?;
             events.push(event);
         }
         // Parse before sorting to support offset timestamps from the former prototype.
@@ -444,6 +444,66 @@ mod tests {
             .unwrap();
         assert_eq!(page.events[0], events[0]);
         assert_eq!(page.next_after.as_deref(), Some("evt-01"));
+    }
+
+    #[test]
+    fn legacy_reads_reject_projection_conflicts_without_changing_the_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let event = fixture().remove(0);
+        for (column, changed) in [
+            ("event_id", "different-event"),
+            ("timestamp", "2020-01-01T00:00:00Z"),
+            ("event_type", "process.exit"),
+            ("application_id", "wrong-application"),
+            ("process_instance_id", "different-lifetime"),
+        ] {
+            let path = directory.path().join(format!("{column}.sqlite"));
+            let connection = Connection::open(&path).unwrap();
+            connection.execute_batch(schema::CREATE_EVENTS).unwrap();
+            connection
+                .execute(
+                    "INSERT INTO events VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        event.event_id,
+                        event.timestamp.to_rfc3339(),
+                        "file.access",
+                        event.application_id,
+                        event.process_instance_id,
+                        serde_json::to_string(&event).unwrap(),
+                    ],
+                )
+                .unwrap();
+            connection
+                .execute(&format!("UPDATE events SET {column} = ?1"), [changed])
+                .unwrap();
+            drop(connection);
+            let before = std::fs::read(&path).unwrap();
+            let store = EventStore::open_read_only(&path).unwrap();
+            let selected_app = if column == "application_id" {
+                changed
+            } else {
+                &event.application_id
+            };
+            assert!(
+                matches!(
+                    store.query(Some(selected_app)),
+                    Err(StorageError::Projection(_))
+                ),
+                "{column}"
+            );
+            assert!(
+                matches!(
+                    store.select_batch(
+                        &flowveil_events::query::EventQuery::default(),
+                        InputLimits::default()
+                    ),
+                    Err(StorageError::Projection(_))
+                ),
+                "{column}"
+            );
+            drop(store);
+            assert_eq!(std::fs::read(&path).unwrap(), before, "{column}");
+        }
     }
 
     #[test]
