@@ -67,7 +67,11 @@ fn a_task_exit_after_its_wait_stop_retains_evidence_and_reports_the_omission() {
             session.handle(tid, status).unwrap();
         };
         let missing_metadata = io::Error::from_raw_os_error(libc::ENOENT);
+        let missing_task = io::Error::from_raw_os_error(libc::ESRCH);
         assert!(!system::stop_disappeared(root, &missing_metadata));
+        // A child metadata lookup can return ESRCH while its creator is still
+        // stopped. The errno alone must not classify that live creator as gone.
+        assert!(!system::stop_disappeared(root, &missing_task));
         system::kill_process(&session.tasks[&root].owner);
         let terminal = loop {
             assert!(Instant::now() < deadline);
@@ -84,6 +88,7 @@ fn a_task_exit_after_its_wait_stop_retains_evidence_and_reports_the_omission() {
         // syscall metadata is consumed. Deliver that stale stop first to make
         // the ESRCH race deterministic, then consume its saved terminal status.
         assert!(system::stop_disappeared(root, &missing_metadata));
+        assert!(system::stop_disappeared(root, &missing_task));
         assert!(!system::stop_disappeared(
             root,
             &io::Error::from_raw_os_error(libc::EACCES)

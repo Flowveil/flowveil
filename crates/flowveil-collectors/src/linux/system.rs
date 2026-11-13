@@ -90,16 +90,15 @@ pub(super) fn event_message(tid: i32) -> io::Result<u64> {
 }
 
 pub(super) fn stop_disappeared(tid: i32, error: &io::Error) -> bool {
-    if error.raw_os_error() == Some(libc::ESRCH) {
-        return true;
-    }
-    if error.kind() != io::ErrorKind::NotFound {
+    if error.raw_os_error() != Some(libc::ESRCH) && error.kind() != io::ErrorKind::NotFound {
         return false;
     }
     // /proc entries can disappear during a concurrent task exit. GETEVENTMSG
     // checks tracer ownership and stopped state without reading target memory;
     // its message value is irrelevant here. Missing metadata while the task
     // remains stopped is still an error, not evidence that it has exited.
+    // Probe ESRCH too: a creator stop can involve metadata for a different
+    // task, so that errno alone does not identify which task disappeared.
     event_message(tid).is_err_and(|probe| probe.raw_os_error() == Some(libc::ESRCH))
 }
 
