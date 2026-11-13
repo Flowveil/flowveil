@@ -128,3 +128,12 @@ applications and is not a low-overhead monitoring claim. JSONL/bundle timeline
 pages still validate and retain the admitted input; indexed SQLite history has
 different page-loading behavior and currently does not import the separate
 recording manifest.
+
+The fixed per-stop wait was subsequently replaced with short adaptive polling:
+brief spins/yields for a just-resumed command, then a 1 ms sleep after sustained
+inactivity. Three runs of the same 10,000-read program took 0.714, 0.581 and 0.654
+seconds, all with 10,019 events and zero detected metadata omissions. Maximum
+RSS was 4.01–4.02 MiB. A three-second sleeping command consumed 0.01 seconds user
+CPU and under the timer's 0.01-second system-CPU resolution. These measurements
+show reduced artificial wait latency, not negligible ptrace overhead; the
+untraced baseline remains much faster.

@@ -426,6 +426,7 @@ impl Session {
 
 impl Collector for Session {
     fn next_event(&mut self) -> Result<Option<SecurityEvent>, CollectorError> {
+        let mut idle_polls = 0_u8;
         loop {
             if let Some(event) = self.events.pop_front() {
                 self.summary.events_emitted += 1;
@@ -446,8 +447,22 @@ impl Collector for Session {
                 ));
             }
             match system::wait_owned() {
-                Ok(Some((tid, status))) => self.handle(tid, status)?,
-                Ok(None) => std::thread::sleep(Duration::from_micros(100)),
+                Ok(Some((tid, status))) => {
+                    idle_polls = 0;
+                    self.handle(tid, status)?;
+                }
+                Ok(None) => {
+                    idle_polls = idle_polls.saturating_add(1);
+                    // A just-resumed command often reaches its next syscall
+                    // within microseconds. Avoid imposing a fixed sleep on each
+                    // stop, then back off for sleeping or CPU-bound commands.
+                    match idle_polls {
+                        1..=8 => std::hint::spin_loop(),
+                        9..=16 => std::thread::yield_now(),
+                        17..=32 => std::thread::sleep(Duration::from_micros(50)),
+                        _ => std::thread::sleep(Duration::from_millis(1)),
+                    }
+                }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) if error.raw_os_error() == Some(libc::ECHILD) => {
                     // No owned/traced children remain, including auto-attached
