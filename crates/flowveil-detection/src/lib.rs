@@ -132,10 +132,8 @@ pub fn audit_with_paths(
         if event.timestamp - access.timestamp > Duration::seconds(window_seconds) {
             continue;
         }
-        let value = format!("{rule_id}:{}:{}", access.event_id, event.event_id);
-        let id = format!("FV-{:x}", Sha256::digest(value.as_bytes()));
         findings.push(Finding {
-            finding_id: id[..15].to_string(),
+            finding_id: finding_id(rule_id, &access.event_id, &event.event_id),
             rule_id: rule_id.into(),
             severity: "medium".into(),
             confidence: "low".into(),
@@ -148,6 +146,21 @@ pub fn audit_with_paths(
         });
     }
     Ok(findings)
+}
+
+fn finding_id(rule: &str, access: &str, activity: &str) -> String {
+    let mut digest = Sha256::new();
+    digest.update(b"flowveil.finding.v1\0");
+    for part in [rule, access, activity] {
+        // Event IDs can themselves contain separators, including ':' and NUL.
+        // Frame their UTF-8 byte lengths so different pairs cannot concatenate
+        // into the same hash input. Retain 128 bits for the displayed identifier.
+        digest.update((part.len() as u64).to_be_bytes());
+        digest.update(part.as_bytes());
+    }
+    let mut id = format!("FV-{:x}", digest.finalize());
+    id.truncate(3 + 32);
+    id
 }
 
 #[cfg(test)]
@@ -171,6 +184,31 @@ mod tests {
         assert_eq!(findings[0].evidence_event_ids, vec!["evt-01", "evt-02"]);
         assert_eq!(findings[0].status, "candidate");
         assert!(findings[0].limitation.contains("No file content"));
+        events.reverse();
+        assert_eq!(findings, audit(&events, 30).unwrap());
+    }
+
+    #[test]
+    fn finding_identity_keeps_evidence_id_boundaries_unambiguous() {
+        let mut events = fixture();
+        events.truncate(2);
+        events[0].event_id = "a:b".into();
+        events[1].event_id = "c".into();
+        let mut next = events.clone();
+        next[0].event_id = "a".into();
+        next[1].event_id = "b:c".into();
+        for (index, event) in next.iter_mut().enumerate() {
+            event.timestamp += Duration::seconds(4);
+            event.source.as_mut().unwrap().sequence = Some(index as u64 + 3);
+        }
+        events.extend(next);
+        let findings = audit(&events, 30).unwrap();
+        assert_eq!(findings.len(), 2);
+        assert_ne!(
+            findings[0].evidence_event_ids,
+            findings[1].evidence_event_ids
+        );
+        assert_ne!(findings[0].finding_id, findings[1].finding_id);
         events.reverse();
         assert_eq!(findings, audit(&events, 30).unwrap());
     }

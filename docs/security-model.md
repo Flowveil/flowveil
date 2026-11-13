@@ -27,6 +27,13 @@ contents were transmitted.
 A high-severity hypothesis may have low confidence. AI text must never
 automatically promote a candidate finding to a validated finding.
 
+Finding IDs are deterministic references derived from the rule and its two
+evidence IDs, with explicit byte-length boundaries and 128 bits of SHA-256.
+They are identifiers, not authenticity proofs. This replaces the earlier
+colon-concatenated short IDs, which could give different evidence pairs the same
+identifier when event IDs contained colons. Previously saved reports retain
+their original IDs; re-auditing creates IDs using the current scheme.
+
 ## Trust boundaries
 
 - Collectors report observations and their capability gaps.
