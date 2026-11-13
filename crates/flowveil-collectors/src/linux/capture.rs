@@ -204,11 +204,14 @@ impl Session {
         self.sequence += 1;
         attributes.insert("thread_id".into(), json!(tid));
         attributes.insert("linux_start_ticks".into(), json!(process.start_ticks));
-        attributes.insert("timestamp_basis".into(), json!("tracer_observation"));
+        attributes.insert(
+            "timestamp_basis".into(),
+            json!("capture_start_plus_monotonic_elapsed"),
+        );
         self.events.push_back(SecurityEvent {
             schema_version: SCHEMA_VERSION.into(),
             event_id: format!("ptrace:{}:{}", self.summary.session_id, self.sequence),
-            timestamp: Utc::now(),
+            timestamp: self.summary.started_at + self.started.elapsed(),
             event_type,
             application_id: process.context.executable.clone(),
             process_instance_id: process.instance.clone(),
@@ -506,8 +509,9 @@ impl Collector for Session {
                     if self.summary.stop_reason == StopReason::Running {
                         self.summary.stop_reason = StopReason::Exited;
                     }
-                    self.summary.finished_at = Some(Utc::now());
-                    self.summary.elapsed_milliseconds = self.started.elapsed().as_millis() as u64;
+                    let elapsed = self.started.elapsed();
+                    self.summary.finished_at = Some(self.summary.started_at + elapsed);
+                    self.summary.elapsed_milliseconds = elapsed.as_millis() as u64;
                     return Ok(None);
                 }
                 Err(error) => return Err(error.into()),
@@ -666,6 +670,56 @@ mod tests {
             assert_eq!(next.start_ticks, original.start_ticks);
             assert_ne!(next.instance, original.instance);
             // Session drop terminates and reaps the still-owned test command.
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn event_and_completion_times_follow_the_capture_clock_after_a_wall_clock_step() {
+        std::thread::spawn(|| {
+            let mut session = Session::spawn(
+                CommandCaptureOptions {
+                    command: vec!["/bin/sleep".into(), "10".into()],
+                    session_id: "clock-step".into(),
+                    duration: Duration::from_secs(5),
+                    max_tasks: 1,
+                    cancelled: Arc::new(AtomicBool::new(false)),
+                },
+                Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap();
+            // Model a capture that started under a different wall clock while
+            // only two monotonic seconds elapsed. Never change the host clock.
+            let anchor = "2020-01-01T00:00:00Z"
+                .parse::<chrono::DateTime<Utc>>()
+                .unwrap();
+            session.summary.started_at = anchor;
+            session.started = Instant::now() - Duration::from_secs(2);
+            session.events.clear();
+            let tid = session.summary.root_pid as i32;
+            let process = session.tasks[&tid].process.clone();
+            session.emit(&process, tid, EventType::ProcessExec, BTreeMap::new());
+            let first = session.next_event().unwrap().unwrap();
+            assert!(first.timestamp >= anchor + Duration::from_secs(2));
+            assert!(first.timestamp < anchor + Duration::from_secs(3));
+            assert_eq!(
+                first.attribute("timestamp_basis"),
+                Some("capture_start_plus_monotonic_elapsed")
+            );
+            session.terminate(StopReason::Cancelled);
+            let mut previous = first.timestamp;
+            while let Some(event) = session.next_event().unwrap() {
+                assert!(event.timestamp >= previous);
+                previous = event.timestamp;
+            }
+            let summary = session.summary();
+            assert!(summary.finished_at.unwrap() >= previous);
+            assert_eq!(
+                (summary.finished_at.unwrap() - anchor).num_milliseconds() as u64,
+                summary.elapsed_milliseconds
+            );
+            assert!(summary.elapsed_milliseconds < 3000);
         })
         .join()
         .unwrap();

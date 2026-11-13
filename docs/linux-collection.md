@@ -63,6 +63,10 @@ start ticks remain observation metadata; `thread_id` identifies the observed
 task. Application ID is the executable path, not a verified application
 bundle. Parent relationships are metadata, not proof of cross-process data flow.
 Timestamps are tracer observations, not an atomic ordering of all target threads.
+They use the capture's initial UTC anchor plus monotonic elapsed time, including
+the manifest finish time. A wall-clock adjustment during capture therefore does
+not reverse observations or distort a detection window; the initial clock's
+accuracy is not independently established. Events declare this timestamp basis.
 
 ## Coverage boundaries
 
