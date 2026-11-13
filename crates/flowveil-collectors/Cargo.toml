@@ -14,7 +14,7 @@ serde_json.workspace = true
 chrono.workspace = true
 thiserror.workspace = true
 
-[target.'cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
 [dev-dependencies]

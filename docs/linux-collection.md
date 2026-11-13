@@ -128,6 +128,9 @@ reported with the saved path.
 
 `audit --capture` and `timeline --capture` validate the complete bounded bundle
 before filtering. They retain the manifest in coverage even for an empty result.
+Both bundle components must be regular files; pipes, devices and directories
+are rejected. Unix readers use nonblocking open before checking the actual file
+handle, so a substituted FIFO cannot make bundle admission wait for a writer.
 A changed event count, sequence, source, length or digest fails the read. This is
 internal consistency checking: someone who can rewrite both files can forge a
 consistent bundle, and zero detected omissions does not establish completeness.

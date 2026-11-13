@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use flowveil_events::{limits::InputLimits, EventType, SecurityEvent};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader, Read};
 use std::path::Path;
 
@@ -169,7 +169,7 @@ impl RecordingManifest {
 
 pub fn read_recording(directory: &Path, limits: InputLimits) -> Result<Recording, CollectorError> {
     let mut encoded_manifest = Vec::new();
-    File::open(directory.join(MANIFEST_FILE))?
+    open_regular(&directory.join(MANIFEST_FILE), "manifest")?
         .take(MANIFEST_MAX_BYTES as u64 + 1)
         .read_to_end(&mut encoded_manifest)?;
     if encoded_manifest.len() > MANIFEST_MAX_BYTES {
@@ -178,10 +178,7 @@ pub fn read_recording(directory: &Path, limits: InputLimits) -> Result<Recording
     let manifest: RecordingManifest = serde_json::from_slice(&encoded_manifest)
         .map_err(|error| invalid(&format!("invalid recording manifest: {error}")))?;
     manifest.validate()?;
-    let file = File::open(directory.join(EVENTS_FILE))?;
-    if !file.metadata()?.is_file() {
-        return Err(invalid("recording events must be a regular file"));
-    }
+    let file = open_regular(&directory.join(EVENTS_FILE), "events")?;
     let mut reader = DigestReader {
         reader: file,
         digest: Sha256::new(),
@@ -203,6 +200,31 @@ pub fn read_recording(directory: &Path, limits: InputLimits) -> Result<Recording
     }
     manifest.validate_events(&events)?;
     Ok(Recording { manifest, events })
+}
+
+fn open_regular(path: &Path, label: &str) -> Result<File, CollectorError> {
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(invalid(&format!(
+            "recording {label} must be a regular file"
+        )));
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // A FIFO swapped in after the path check must not block open waiting
+        // for a writer. Regular files ignore this flag; validate the actual
+        // opened handle before reading either bundle component.
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(invalid(&format!(
+            "recording {label} must be a regular file"
+        )));
+    }
+    Ok(file)
 }
 
 struct DigestReader<R> {
@@ -376,5 +398,46 @@ mod tests {
             .err()
             .unwrap();
         assert!(error.to_string().contains("64 KiB"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bundle_components_reject_fifos_without_waiting_for_a_writer() {
+        use std::ffi::CString;
+        use std::io::Write;
+        use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        for name in [MANIFEST_FILE, EVENTS_FILE] {
+            let directory = tempfile::tempdir().unwrap();
+            fixture(directory.path());
+            let path = directory.path().join(name);
+            let original = std::fs::read(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            let encoded = CString::new(path.as_os_str().as_bytes()).unwrap();
+            // SAFETY: this creates only a FIFO at a fresh temporary test path.
+            assert_eq!(unsafe { libc::mkfifo(encoded.as_ptr(), 0o600) }, 0);
+            let (done_tx, done_rx) = mpsc::channel();
+            let rescue = std::thread::spawn(move || {
+                if done_rx.recv_timeout(Duration::from_secs(1)).is_ok() {
+                    return false;
+                }
+                // Release a regressed blocking reader so the test can fail
+                // and clean up instead of hanging the test process indefinitely.
+                let mut fifo = OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(path)
+                    .unwrap();
+                let _ = fifo.write_all(&original);
+                true
+            });
+            let result = read_recording(directory.path(), InputLimits::default());
+            let _ = done_tx.send(());
+            assert!(!rescue.join().unwrap(), "blocked opening {name}");
+            assert!(result.err().unwrap().to_string().contains("regular file"));
+        }
     }
 }
