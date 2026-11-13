@@ -1,25 +1,40 @@
 // Licensed under the Apache License, Version 2.0.
 
 use crate::{Collector, CollectorError};
+use flowveil_events::limits::{InputBudget, InputLimits};
 use flowveil_events::{
     EventSource, EventType, Outcome, ProcessContext, SecurityEvent, SCHEMA_VERSION,
 };
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::io::{BufRead, Read};
 
 /// Offline adapter, not a privileged client or a stable Apple wire protocol.
 /// Accepts consecutive JSON objects, including eslogger's pretty-printed output.
-pub struct EsloggerCollector<R: Read> {
-    stream: serde_json::StreamDeserializer<'static, serde_json::de::IoRead<R>, Value>,
+pub struct EsloggerCollector<R: BufRead> {
+    reader: R,
+    budget: InputBudget,
     session: String,
     synthetic: bool,
     previous_sequence: Option<u64>,
     pub observed_sequence_gaps: u64,
 }
 
-impl<R: Read> EsloggerCollector<R> {
+impl<R: BufRead> EsloggerCollector<R> {
     pub fn new(reader: R, session: &str, synthetic: bool) -> Result<Self, CollectorError> {
+        Self::with_limits(reader, session, synthetic, InputLimits::default())
+    }
+
+    pub fn with_limits(
+        reader: R,
+        session: &str,
+        synthetic: bool,
+        limits: InputLimits,
+    ) -> Result<Self, CollectorError> {
+        if session.len() > 128 {
+            return Err(invalid("session must be at most 128 bytes"));
+        }
         if session.is_empty()
             || !session
                 .bytes()
@@ -30,7 +45,8 @@ impl<R: Read> EsloggerCollector<R> {
             ));
         }
         Ok(Self {
-            stream: serde_json::Deserializer::from_reader(reader).into_iter(),
+            reader,
+            budget: InputBudget::new(limits),
             session: session.into(),
             synthetic,
             previous_sequence: None,
@@ -178,12 +194,38 @@ impl<R: Read> EsloggerCollector<R> {
     }
 }
 
-impl<R: Read> Collector for EsloggerCollector<R> {
+impl<R: BufRead> Collector for EsloggerCollector<R> {
     fn next_event(&mut self) -> Result<Option<SecurityEvent>, CollectorError> {
-        let Some(raw) = self.stream.next() else {
-            return Ok(None);
-        };
-        let raw = raw.map_err(|error| invalid(&format!("invalid eslogger JSON: {error}")))?;
+        // Skip whitespace with the same total-input budget, then deserialize exactly
+        // one object through a limited reader. Never collect an unbounded raw Value.
+        loop {
+            let buffer = self.reader.fill_buf()?;
+            if buffer.is_empty() {
+                return Ok(None);
+            }
+            let whitespace = buffer
+                .iter()
+                .take_while(|byte| byte.is_ascii_whitespace())
+                .count();
+            if whitespace == 0 {
+                if buffer[0] != b'{' {
+                    return Err(invalid("eslogger input must contain JSON objects"));
+                }
+                break;
+            }
+            self.budget.add_bytes(whitespace)?;
+            self.reader.consume(whitespace);
+        }
+        let allowance = self
+            .budget
+            .remaining_bytes()
+            .min(self.budget.limits.max_record_bytes);
+        let mut limited = self.reader.by_ref().take(allowance as u64 + 1);
+        let parsed = Value::deserialize(&mut serde_json::Deserializer::from_reader(&mut limited));
+        let consumed = (allowance as u64 + 1 - limited.limit()) as usize;
+        self.budget.add_bytes(consumed)?;
+        self.budget.add_record(consumed)?;
+        let raw = parsed.map_err(|error| invalid(&format!("invalid eslogger JSON: {error}")))?;
         self.normalize(raw).map(Some)
     }
 }
@@ -291,5 +333,61 @@ mod tests {
             .unwrap()
             .next_event()
             .is_err());
+    }
+    #[test]
+    fn parses_adjacent_objects_and_escaped_braces_with_exact_record_budget() {
+        let mut first = record();
+        first["event"]["open"]["file"]["path"] = json!("/tmp/a}\\\"{b");
+        let mut second = first.clone();
+        second["global_seq_num"] = json!(9);
+        let input = format!("{first}{second}");
+        let limits = InputLimits {
+            max_bytes: input.len(),
+            max_record_bytes: first.to_string().len(),
+            max_events: 2,
+        };
+        let mut reader =
+            EsloggerCollector::with_limits(input.as_bytes(), "test", true, limits).unwrap();
+        assert!(reader.next_event().unwrap().is_some());
+        assert!(reader.next_event().unwrap().is_some());
+        assert!(reader.next_event().unwrap().is_none());
+        let mut reader = EsloggerCollector::with_limits(
+            input.as_bytes(),
+            "test",
+            true,
+            InputLimits {
+                max_record_bytes: limits.max_record_bytes - 1,
+                ..limits
+            },
+        )
+        .unwrap();
+        assert!(matches!(reader.next_event(), Err(CollectorError::Limit(_))));
+    }
+
+    #[test]
+    fn bounds_large_raw_metadata_and_trailing_whitespace() {
+        let mut raw = record();
+        raw["event"]["open"]["ignored"] = json!("x".repeat(4096));
+        let data = raw.to_string();
+        let limits = InputLimits {
+            max_record_bytes: 1024,
+            ..InputLimits::default()
+        };
+        let mut reader =
+            EsloggerCollector::with_limits(data.as_bytes(), "test", true, limits).unwrap();
+        assert!(matches!(reader.next_event(), Err(CollectorError::Limit(_))));
+        let data = format!("{}{}", record(), " ".repeat(4096));
+        let mut reader = EsloggerCollector::with_limits(
+            data.as_bytes(),
+            "test",
+            true,
+            InputLimits {
+                max_bytes: 1024,
+                ..limits
+            },
+        )
+        .unwrap();
+        reader.next_event().unwrap();
+        assert!(matches!(reader.next_event(), Err(CollectorError::Limit(_))));
     }
 }

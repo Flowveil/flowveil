@@ -22,9 +22,11 @@ use case and evidence that the current approach is insufficient.
 The common layer's next priorities are event-specific validation, unambiguous
 identity, and bounded memory and disk use. These can be developed on Linux.
 Native macOS permission and event-coverage checks remain a separate requirement.
-Batch input currently loads into memory, and automatic history size/retention
-limits are not implemented. Synthetic correctness tests do not establish runtime
-resource budgets; measure those before claiming lightweight continuous use.
+Batch input is admitted under explicit encoded-byte, event-count, and per-record
+budgets before deserialization or retention. SQLite writers cap database growth;
+older evidence is never deleted automatically. These bounds limit input-driven
+memory growth but are not an exact RSS quota. Native collection still requires
+separate measurements and cancellation support.
 
 ```mermaid
 flowchart TD
@@ -51,8 +53,11 @@ flowchart TD
 
 The `Collector::next_event` contract replaces the original snapshot-only
 interface. JSONL parsing and eslogger normalization consume records incrementally.
-Audits and transactional imports currently materialize their selected input in
-memory; this is not yet a bounded continuous-monitoring agent.
+Audits and transactional imports materialize only inputs admitted by the configured
+budget. Oversized records fail before unbounded parsing, and a budget violation
+never returns a partial audit input. Timeline and finding JSON are serialized
+from borrowed records, without building a second JSON copy of the full report.
+This remains a batch tool rather than a continuous-monitoring agent.
 
 ## Observation and identity
 

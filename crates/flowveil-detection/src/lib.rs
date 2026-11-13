@@ -208,7 +208,7 @@ mod tests {
     fn handles_outbound_bytes_on_an_existing_connection() {
         let mut events = fixture();
         events[1].event_type = EventType::NetworkTransfer;
-        assert!(audit(&events, 30).unwrap().is_empty());
+        assert!(audit(&events, 30).is_err());
         events[1].attributes.insert("bytes_sent".into(), json!(512));
         let findings = audit(&events, 30).unwrap();
         assert_eq!(findings[0].rule_id, "FV-PRIV-002");

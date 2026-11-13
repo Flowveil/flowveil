@@ -3,10 +3,13 @@
 pub mod eslogger;
 pub mod inventory;
 
-use flowveil_events::SecurityEvent;
+use flowveil_events::{
+    limits::{InputBudget, InputLimits, LimitError},
+    SecurityEvent,
+};
 use serde::Serialize;
 use std::collections::HashSet;
-use std::io::BufRead;
+use std::io::{BufRead, Read};
 use thiserror::Error;
 
 #[derive(Debug, Clone, Serialize)]
@@ -33,6 +36,8 @@ pub enum CollectorError {
     Invalid(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Limit(#[from] LimitError),
 }
 
 /// Pull one observation at a time. Implementations must disclose coverage gaps.
@@ -45,14 +50,20 @@ pub struct JsonlCollector<R> {
     reader: R,
     line: usize,
     seen: HashSet<String>,
+    budget: InputBudget,
 }
 
 impl<R: BufRead> JsonlCollector<R> {
     pub fn new(reader: R) -> Self {
+        Self::with_limits(reader, InputLimits::default())
+    }
+
+    pub fn with_limits(reader: R, limits: InputLimits) -> Self {
         Self {
             reader,
             line: 0,
             seen: HashSet::new(),
+            budget: InputBudget::new(limits),
         }
     }
 }
@@ -61,13 +72,31 @@ impl<R: BufRead> Collector for JsonlCollector<R> {
     fn next_event(&mut self) -> Result<Option<SecurityEvent>, CollectorError> {
         loop {
             let mut input = String::new();
-            if self.reader.read_line(&mut input)? == 0 {
+            let allowance = self
+                .budget
+                .remaining_bytes()
+                .min(self.budget.limits.max_record_bytes);
+            let bytes = self
+                .reader
+                .by_ref()
+                .take(allowance as u64 + 1)
+                .read_line(&mut input)?;
+            if bytes == 0 {
                 return Ok(None);
+            }
+            self.budget.add_bytes(bytes)?;
+            if bytes > self.budget.limits.max_record_bytes {
+                return Err(LimitError {
+                    kind: "record bytes",
+                    limit: self.budget.limits.max_record_bytes,
+                }
+                .into());
             }
             self.line += 1;
             if input.trim().is_empty() {
                 continue;
             }
+            self.budget.add_record(bytes)?;
             let invalid = |error| CollectorError::Invalid(format!("line {}: {error}", self.line));
             let event: SecurityEvent =
                 serde_json::from_str(&input).map_err(|e| invalid(e.to_string()))?;
@@ -81,7 +110,14 @@ impl<R: BufRead> Collector for JsonlCollector<R> {
 }
 
 pub fn read_events(reader: impl BufRead) -> Result<Vec<SecurityEvent>, CollectorError> {
-    let mut collector = JsonlCollector::new(reader);
+    read_events_with_limits(reader, InputLimits::default())
+}
+
+pub fn read_events_with_limits(
+    reader: impl BufRead,
+    limits: InputLimits,
+) -> Result<Vec<SecurityEvent>, CollectorError> {
+    let mut collector = JsonlCollector::with_limits(reader, limits);
     let mut events = Vec::new();
     while let Some(event) = collector.next_event()? {
         events.push(event);
@@ -111,5 +147,78 @@ mod tests {
         let input = include_str!("../../../samples/synthetic-events.jsonl")
             .replace("10:00:00Z", "10:00:00");
         assert!(read_events(input.as_bytes()).is_err());
+    }
+    #[test]
+    fn enforces_exact_byte_and_count_boundaries_without_returning_a_prefix() {
+        let input = include_str!("../../../samples/synthetic-events.jsonl");
+        let limits = InputLimits {
+            max_events: 3,
+            max_bytes: input.len(),
+            ..InputLimits::default()
+        };
+        assert_eq!(
+            read_events_with_limits(input.as_bytes(), limits)
+                .unwrap()
+                .len(),
+            3
+        );
+        assert!(matches!(
+            read_events_with_limits(
+                input.as_bytes(),
+                InputLimits {
+                    max_events: 2,
+                    ..limits
+                }
+            ),
+            Err(CollectorError::Limit(_))
+        ));
+        assert!(matches!(
+            read_events_with_limits(
+                input.as_bytes(),
+                InputLimits {
+                    max_bytes: input.len() - 1,
+                    ..limits
+                }
+            ),
+            Err(CollectorError::Limit(_))
+        ));
+        let line = input.lines().next().unwrap();
+        let limits = InputLimits {
+            max_record_bytes: line.len(),
+            ..limits
+        };
+        assert_eq!(
+            read_events_with_limits(line.as_bytes(), limits)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(matches!(
+            read_events_with_limits(
+                line.as_bytes(),
+                InputLimits {
+                    max_record_bytes: line.len() - 1,
+                    ..limits
+                }
+            ),
+            Err(CollectorError::Limit(_))
+        ));
+    }
+
+    #[test]
+    fn bounds_whitespace_and_records_without_a_newline() {
+        let limits = InputLimits {
+            max_bytes: 32,
+            max_record_bytes: 16,
+            ..InputLimits::default()
+        };
+        assert!(matches!(
+            read_events_with_limits(" ".repeat(1000).as_bytes(), limits),
+            Err(CollectorError::Limit(_))
+        ));
+        assert!(matches!(
+            read_events_with_limits("\n".repeat(1000).as_bytes(), limits),
+            Err(CollectorError::Limit(_))
+        ));
     }
 }

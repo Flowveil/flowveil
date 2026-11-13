@@ -59,11 +59,14 @@ Importing the same events again is idempotent; conflicting event IDs reject the
 whole import. JSONL audits work without this step. Automatic history retention
 and continuous background collection are not enabled.
 
-Memory and disk bounds, cancellation, and measured collection overhead are
-requirements for the live-collection milestone. The current batch audit still
-loads selected events into memory; low overhead for large captures has not yet
-been established. Keep the common layer focused on these practical limits and
-event correctness as the project develops.
+Commands default to at most 20,000 events and 16 MiB of encoded input, with a
+256 KiB per-record cap. Normalized output is also capped at 16 MiB. SQLite writes
+cap the main history file at 128 MiB; temporary journal space is additional.
+Exceeding a limit fails explicitly, without publishing a partial report or
+silently deleting older evidence. See [CLI resource limits](docs/cli.md#resource-limits)
+for overrides. These are input and storage bounds, not a fixed process-memory
+quota. Batch audit still retains admitted events for chronological correlation;
+continuous-collection cancellation and overhead remain to be validated.
 
 ## What works today
 

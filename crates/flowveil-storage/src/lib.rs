@@ -1,6 +1,9 @@
 // Licensed under the Apache License, Version 2.0.
 
-use flowveil_events::{EventError, SecurityEvent};
+use flowveil_events::{
+    limits::{InputBudget, InputLimits, LimitError},
+    EventError, SecurityEvent,
+};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::path::Path;
 use thiserror::Error;
@@ -19,7 +22,13 @@ pub enum StorageError {
     Conflict(String),
     #[error("unsupported database version {0}")]
     Version(i64),
+    #[error(transparent)]
+    Limit(#[from] LimitError),
+    #[error("database size exceeds the configured limit ({0} bytes); choose another history file or explicitly increase --max-db-bytes")]
+    DatabaseSize(u64),
 }
+
+pub const DEFAULT_MAX_DB_BYTES: u64 = 128 * 1024 * 1024;
 
 pub struct EventStore {
     connection: Connection,
@@ -27,6 +36,10 @@ pub struct EventStore {
 
 impl EventStore {
     pub fn open(path: &Path) -> Result<Self, StorageError> {
+        Self::open_with_max_bytes(path, DEFAULT_MAX_DB_BYTES)
+    }
+
+    pub fn open_with_max_bytes(path: &Path, max_bytes: u64) -> Result<Self, StorageError> {
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -41,6 +54,19 @@ impl EventStore {
         }
         let connection = Connection::open(path)?;
         Self::check_version(&connection)?;
+        let page_size: u64 = connection.pragma_query_value(None, "page_size", |row| row.get(0))?;
+        let page_count: u64 =
+            connection.pragma_query_value(None, "page_count", |row| row.get(0))?;
+        let max_pages = max_bytes / page_size;
+        if max_pages < 4 || page_count > max_pages {
+            return Err(StorageError::DatabaseSize(max_bytes));
+        }
+        connection.pragma_update(None, "max_page_count", max_pages)?;
+        let effective: u64 =
+            connection.pragma_query_value(None, "max_page_count", |row| row.get(0))?;
+        if effective > max_pages {
+            return Err(StorageError::DatabaseSize(max_bytes));
+        }
         connection.execute_batch(
             "CREATE TABLE IF NOT EXISTS events (
                 event_id TEXT PRIMARY KEY,
@@ -73,10 +99,23 @@ impl EventStore {
 
     /// One transaction per import. Replays are idempotent; conflicts fail closed.
     pub fn ingest(&mut self, events: &[SecurityEvent]) -> Result<usize, StorageError> {
+        self.ingest_with_limits(events, InputLimits::default())
+    }
+
+    pub fn ingest_with_limits(
+        &mut self,
+        events: &[SecurityEvent],
+        limits: InputLimits,
+    ) -> Result<usize, StorageError> {
+        self.limit_sqlite_records(limits)?;
+        let mut budget = InputBudget::new(limits);
         let tx = self.connection.transaction()?;
         let mut inserted = 0;
         for event in events {
             event.validate()?;
+            let payload = serde_json::to_string(event)?;
+            budget.add_bytes(payload.len())?;
+            budget.add_record(payload.len())?;
             let existing: Option<String> = tx
                 .query_row(
                     "SELECT payload FROM events WHERE event_id = ?1",
@@ -99,7 +138,7 @@ impl EventStore {
                     serde_json::to_value(&event.event_type)?.as_str().unwrap(),
                     event.application_id,
                     event.process_instance_id,
-                    serde_json::to_string(event)?
+                    payload
                 ],
             )?;
             inserted += 1;
@@ -108,15 +147,42 @@ impl EventStore {
         Ok(inserted)
     }
 
-    /// No implicit row cap: an audit must never silently omit later evidence.
+    fn limit_sqlite_records(&self, limits: InputLimits) -> Result<(), StorageError> {
+        // SQLite also materializes records internally. Bound that allocation before
+        // stepping rows, including stores produced outside Flowveil. Allow room for
+        // the indexed columns in addition to the JSON payload.
+        let length = limits
+            .max_record_bytes
+            .saturating_mul(2)
+            .saturating_add(4096)
+            .min(i32::MAX as usize) as i32;
+        self.connection
+            .set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, length)?;
+        Ok(())
+    }
+
+    /// Exceeding a budget fails the query; no truncated audit input is returned.
     pub fn query(&self, app: Option<&str>) -> Result<Vec<SecurityEvent>, StorageError> {
+        self.query_with_limits(app, InputLimits::default())
+    }
+
+    pub fn query_with_limits(
+        &self,
+        app: Option<&str>,
+        limits: InputLimits,
+    ) -> Result<Vec<SecurityEvent>, StorageError> {
+        self.limit_sqlite_records(limits)?;
+        let mut budget = InputBudget::new(limits);
         let mut statement = self
             .connection
             .prepare("SELECT payload FROM events WHERE (?1 IS NULL OR application_id = ?1)")?;
-        let rows = statement.query_map([app], |row| row.get::<_, String>(0))?;
+        let mut rows = statement.query([app])?;
         let mut events = Vec::new();
-        for row in rows {
-            let event: SecurityEvent = serde_json::from_str(&row?)?;
+        while let Some(row) = rows.next()? {
+            let payload = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
+            budget.add_bytes(payload.len())?;
+            budget.add_record(payload.len())?;
+            let event: SecurityEvent = serde_json::from_str(payload)?;
             event.validate()?;
             events.push(event);
         }
@@ -224,5 +290,90 @@ mod tests {
             std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
             0o600
         );
+    }
+    #[test]
+    fn query_and_import_budgets_fail_without_partial_results_or_rows() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = EventStore::open(&directory.path().join("events.sqlite")).unwrap();
+        let limits = InputLimits {
+            max_events: 2,
+            ..InputLimits::default()
+        };
+        assert!(matches!(
+            store.ingest_with_limits(&fixture(), limits),
+            Err(StorageError::Limit(_))
+        ));
+        assert!(store.query(None).unwrap().is_empty());
+        store.ingest(&fixture()).unwrap();
+        assert!(matches!(
+            store.query_with_limits(None, limits),
+            Err(StorageError::Limit(_))
+        ));
+        assert_eq!(
+            store
+                .query_with_limits(Some("com.example.editor"), limits)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(matches!(
+            store.query_with_limits(
+                None,
+                InputLimits {
+                    max_bytes: 1,
+                    ..InputLimits::default()
+                }
+            ),
+            Err(StorageError::Limit(_))
+        ));
+    }
+
+    #[test]
+    fn database_size_cap_rolls_back_growth_and_preserves_history() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("events.sqlite");
+        let max_bytes = 20 * 1024;
+        let mut store = EventStore::open_with_max_bytes(&path, max_bytes).unwrap();
+        store.ingest(&fixture()).unwrap();
+        let mut extra = fixture()[0].clone();
+        extra.event_id = "large-extra".into();
+        extra
+            .attributes
+            .insert("padding".into(), serde_json::json!("x".repeat(32 * 1024)));
+        assert!(store.ingest(&[extra]).is_err());
+        assert_eq!(store.query(None).unwrap(), fixture());
+        assert!(std::fs::metadata(&path).unwrap().len() <= max_bytes);
+        drop(store);
+        assert!(matches!(
+            EventStore::open_with_max_bytes(&path, 4096),
+            Err(StorageError::DatabaseSize(_))
+        ));
+        assert_eq!(
+            EventStore::open_read_only(&path)
+                .unwrap()
+                .query(None)
+                .unwrap(),
+            fixture()
+        );
+    }
+
+    #[test]
+    fn rejects_oversized_rows_from_external_database() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("events.sqlite");
+        let store = EventStore::open(&path).unwrap();
+        let mut event = fixture()[0].clone();
+        event
+            .attributes
+            .insert("padding".into(), serde_json::json!("x".repeat(1024 * 1024)));
+        let payload = serde_json::to_string(&event).unwrap();
+        store
+            .connection
+            .execute(
+                "INSERT INTO events VALUES ('large', '', '', '', '', ?1)",
+                [payload],
+            )
+            .unwrap();
+        assert!(store.query(None).is_err());
     }
 }

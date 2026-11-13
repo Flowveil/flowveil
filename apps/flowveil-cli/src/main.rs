@@ -2,11 +2,15 @@
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use flowveil_collectors::{
-    capabilities, eslogger::EsloggerCollector, inventory, read_events, Collector,
+    capabilities, eslogger::EsloggerCollector, inventory, read_events_with_limits, Collector,
 };
 use flowveil_detection::audit_with_paths;
-use flowveil_events::SecurityEvent;
-use flowveil_storage::EventStore;
+use flowveil_events::{
+    limits::{InputBudget, InputLimits, DEFAULT_MAX_BYTES, DEFAULT_MAX_EVENTS},
+    SecurityEvent,
+};
+use flowveil_storage::{EventStore, DEFAULT_MAX_DB_BYTES};
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -21,6 +25,10 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
     about = "Local-first runtime security auditing with inspectable evidence"
 )]
 struct Cli {
+    #[arg(long, global = true, default_value_t = DEFAULT_MAX_EVENTS, help = "Maximum input events; exceeding this fails instead of truncating")]
+    max_events: usize,
+    #[arg(long, global = true, default_value_t = DEFAULT_MAX_BYTES, help = "Maximum input bytes and normalized output bytes")]
+    max_bytes: usize,
     #[command(subcommand)]
     command: Command,
 }
@@ -76,6 +84,8 @@ enum Command {
         events: PathBuf,
         #[arg(long)]
         db: PathBuf,
+        #[arg(long, default_value_t = DEFAULT_MAX_DB_BYTES, help = "Maximum SQLite main database size; temporary journal space is additional")]
+        max_db_bytes: u64,
         #[command(flatten)]
         output: Output,
     },
@@ -125,12 +135,12 @@ enum Command {
     },
 }
 
-fn load(input: &Input, app: Option<&str>) -> Result<Vec<SecurityEvent>> {
+fn load(input: &Input, app: Option<&str>, limits: InputLimits) -> Result<Vec<SecurityEvent>> {
     if let Some(path) = &input.db {
-        return Ok(EventStore::open_read_only(path)?.query(app)?);
+        return Ok(EventStore::open_read_only(path)?.query_with_limits(app, limits)?);
     }
     let path = input.events.as_ref().ok_or("missing event source")?;
-    let mut events = read_events(BufReader::new(File::open(path)?))?;
+    let mut events = read_events_with_limits(BufReader::new(File::open(path)?), limits)?;
     if let Some(app) = app {
         events.retain(|event| event.application_id == app);
     }
@@ -186,11 +196,21 @@ fn print_json(value: &impl serde::Serialize) -> Result<()> {
 fn report(events: Vec<SecurityEvent>, window: i64, paths: &[String], format: Format) -> Result<()> {
     let findings = audit_with_paths(&events, window, paths)?;
     if matches!(format, Format::Json) {
-        return print_json(
-            &json!({"schema_version": "1.1", "events_examined": events.len(),
-            "policy": {"window_seconds": window, "sensitive_paths": paths},
-            "coverage": coverage(&events), "findings": findings}),
-        );
+        #[derive(Serialize)]
+        struct Report<'a> {
+            schema_version: &'static str,
+            events_examined: usize,
+            policy: Value,
+            coverage: Value,
+            findings: &'a [flowveil_detection::Finding],
+        }
+        return print_json(&Report {
+            schema_version: "1.1",
+            events_examined: events.len(),
+            policy: json!({"window_seconds": window, "sensitive_paths": paths}),
+            coverage: coverage(&events),
+            findings: &findings,
+        });
     }
     println!(
         "Examined {} events; {} candidate finding(s).",
@@ -214,10 +234,20 @@ fn report(events: Vec<SecurityEvent>, window: i64, paths: &[String], format: For
 }
 
 fn run(cli: Cli) -> Result<()> {
+    if cli.max_events == 0 || cli.max_bytes == 0 {
+        return Err("--max-events and --max-bytes must be positive".into());
+    }
+    let limits = InputLimits {
+        max_events: cli.max_events,
+        max_bytes: cli.max_bytes,
+        ..InputLimits::default()
+    };
     match cli.command {
         Command::Demo { output } => {
-            let events =
-                read_events(include_bytes!("../../../samples/synthetic-events.jsonl").as_slice())?;
+            let events = read_events_with_limits(
+                include_bytes!("../../../samples/synthetic-events.jsonl").as_slice(),
+                limits,
+            )?;
             report(events, 30, &[], output.format)
         }
         Command::Audit {
@@ -227,14 +257,20 @@ fn run(cli: Cli) -> Result<()> {
             sensitive_path,
             output,
         } => report(
-            load(&input, app.as_deref())?,
+            load(&input, app.as_deref(), limits)?,
             window,
             &sensitive_path,
             output.format,
         ),
-        Command::Ingest { events, db, output } => {
-            let events = read_events(BufReader::new(File::open(events)?))?;
-            let inserted = EventStore::open(&db)?.ingest(&events)?;
+        Command::Ingest {
+            events,
+            db,
+            max_db_bytes,
+            output,
+        } => {
+            let events = read_events_with_limits(BufReader::new(File::open(events)?), limits)?;
+            let inserted = EventStore::open_with_max_bytes(&db, max_db_bytes)?
+                .ingest_with_limits(&events, limits)?;
             if matches!(output.format, Format::Json) {
                 return print_json(
                     &json!({"events_read": events.len(), "events_inserted": inserted}),
@@ -256,7 +292,7 @@ fn run(cli: Cli) -> Result<()> {
             if limit == Some(0) {
                 return Err("--limit must be positive".into());
             }
-            let mut events = load(&input, app.as_deref())?;
+            let mut events = load(&input, app.as_deref(), limits)?;
             if let Some(process) = process {
                 events.retain(|event| event.process_instance_id == process);
             }
@@ -266,10 +302,21 @@ fn run(cli: Cli) -> Result<()> {
                 events.truncate(limit);
             }
             if matches!(output.format, Format::Json) {
-                return print_json(
-                    &json!({"schema_version": "1.1", "total_events": total, "truncated": events.len() < total,
-                    "coverage": event_coverage, "events": events}),
-                );
+                #[derive(Serialize)]
+                struct Timeline<'a> {
+                    schema_version: &'static str,
+                    total_events: usize,
+                    truncated: bool,
+                    coverage: Value,
+                    events: &'a [SecurityEvent],
+                }
+                return print_json(&Timeline {
+                    schema_version: "1.1",
+                    total_events: total,
+                    truncated: events.len() < total,
+                    coverage: event_coverage,
+                    events: &events,
+                });
             }
             println!(
                 "Showing {} of {total} event(s); imported observations.",
@@ -316,7 +363,7 @@ fn run(cli: Cli) -> Result<()> {
             if matches!(output.format, Format::Json) {
                 return print_json(
                     &json!({"platform": std::env::consts::OS, "version": env!("CARGO_PKG_VERSION"),
-                    "capabilities": capabilities(), "native_permissions": "not_checked_no_native_collector"}),
+                    "capabilities": capabilities(), "input_limits": limits, "default_max_db_bytes": DEFAULT_MAX_DB_BYTES, "native_permissions": "not_checked_no_native_collector"}),
                 );
             }
             println!(
@@ -341,18 +388,26 @@ fn run(cli: Cli) -> Result<()> {
             synthetic,
             format,
         } => {
-            let mut collector =
-                EsloggerCollector::new(BufReader::new(File::open(&input)?), &session, synthetic)?;
+            let mut collector = EsloggerCollector::with_limits(
+                BufReader::new(File::open(&input)?),
+                &session,
+                synthetic,
+                limits,
+            )?;
             let parent = output
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or_else(|| std::path::Path::new("."));
             let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
             let mut count = 0;
+            let mut output_budget = InputBudget::new(limits);
             {
                 let mut writer = BufWriter::new(temporary.as_file_mut());
                 while let Some(event) = collector.next_event()? {
-                    serde_json::to_writer(&mut writer, &event)?;
+                    let encoded = serde_json::to_vec(&event)?;
+                    output_budget.add_bytes(encoded.len() + 1)?;
+                    output_budget.add_record(encoded.len() + 1)?;
+                    writer.write_all(&encoded)?;
                     writeln!(writer)?;
                     count += 1;
                 }

@@ -3,7 +3,8 @@
 The Rust event model accepts version `1.0` for existing data and produces version
 `1.1` for normalized observations. JSONL contains one event per nonempty line.
 Unknown top-level fields and duplicate event IDs are rejected. Timestamps must
-be RFC3339 with an explicit timezone.
+be RFC3339 with an explicit timezone. Readers enforce byte and record budgets
+before retaining input; oversized inputs fail without a successful partial report.
 
 ## Common fields
 
@@ -85,3 +86,18 @@ labeled `imported_event_attribute`; explicit path matches are `configured_path`.
 Storage preserves normalized observations, not original JSON byte formatting.
 It rejects conflicting IDs but does not provide signatures, hashes of original
 captures, or independent evidence validation.
+
+## Event-specific validation
+
+Schema 1.1 file events require an operation: `open`, `read`, `write`, `close`,
+`create`, `rename`, `unlink`, or `metadata`. Network events require `inbound` or
+`outbound` direction. Transfers require an unsigned integer byte delta for their
+direction (`bytes_sent` outbound, `bytes_received` inbound); zero is valid but does
+not trigger a transfer finding. Missing, negative, fractional, or string-valued
+byte counters are errors rather than silently ignored observations.
+
+If present, byte counts, sequence gaps, open flags, device IDs, and inode IDs must
+be unsigned integers, and `path_truncated` must be a boolean. Parent instance IDs
+must be nonempty and different from the process instance itself. The eslogger
+adapter caps capture session IDs at 128 ASCII bytes. Schema 1.0 keeps its older
+required-field contract, but known optional numeric/boolean fields are checked.

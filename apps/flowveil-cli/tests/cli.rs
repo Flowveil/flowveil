@@ -192,3 +192,94 @@ fn doctor_discloses_live_collection_gaps_and_demo_is_synthetic() {
     assert_eq!(result["coverage"]["synthetic_events"], 3);
     assert_eq!(result["findings"][0]["status"], "candidate");
 }
+
+#[test]
+fn budget_failures_produce_no_partial_report_or_database() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("events.sqlite");
+    let db = db.to_str().unwrap();
+    for command in ["audit", "timeline"] {
+        let result = run(&[
+            command,
+            "--events",
+            &sample(),
+            "--max-events",
+            "2",
+            "--format",
+            "json",
+        ]);
+        assert_eq!(result.status.code(), Some(2));
+        assert!(result.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("limit exceeded"));
+    }
+    let result = run(&[
+        "ingest",
+        "--events",
+        &sample(),
+        "--db",
+        db,
+        "--max-bytes",
+        "1",
+    ]);
+    assert_eq!(result.status.code(), Some(2));
+    assert!(!Path::new(db).exists());
+    success(&[
+        "ingest",
+        "--events",
+        &sample(),
+        "--db",
+        db,
+        "--format",
+        "json",
+    ]);
+    let result = run(&["audit", "--db", db, "--max-events", "2", "--format", "json"]);
+    assert_eq!(result.status.code(), Some(2));
+    assert!(result.stdout.is_empty());
+    let result = success(&["audit", "--db", db, "--max-events", "3", "--format", "json"]);
+    assert_eq!(result["events_examined"], 3);
+    assert_eq!(run(&["demo", "--max-events", "0"]).status.code(), Some(2));
+}
+
+#[test]
+fn normalization_budget_failures_remove_temporary_output() {
+    let directory = tempfile::tempdir().unwrap();
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/synthetic-eslogger.json");
+    let output = directory.path().join("events.jsonl");
+    let result = run(&[
+        "normalize",
+        "--input",
+        source.to_str().unwrap(),
+        "--output",
+        output.to_str().unwrap(),
+        "--session",
+        "budget-test",
+        "--max-events",
+        "3",
+    ]);
+    assert_eq!(result.status.code(), Some(2));
+    assert!(result.stdout.is_empty());
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+
+    // Normalization can expand a compact input: use a long capture ID to make
+    // the output exceed a budget that still admits the whole input capture.
+    let raw = serde_json::json!({"schema_version":1,"action_type":1,"global_seq_num":0,"time":"2026-11-12T10:00:00Z",
+        "process":{"audit_token":{"pid":1,"pidversion":1},"executable":{"path":"/x"}},"event":{"open":{"file":{"path":"/f"}}}});
+    let input = directory.path().join("raw.json");
+    let bytes = serde_json::to_vec(&raw).unwrap();
+    std::fs::write(&input, &bytes).unwrap();
+    let result = run(&[
+        "normalize",
+        "--input",
+        input.to_str().unwrap(),
+        "--output",
+        output.to_str().unwrap(),
+        "--session",
+        &"s".repeat(128),
+        "--max-bytes",
+        &bytes.len().to_string(),
+    ]);
+    assert_eq!(result.status.code(), Some(2));
+    assert!(!output.exists());
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+}

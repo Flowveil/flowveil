@@ -46,10 +46,11 @@ flowveil timeline --events events.jsonl --process captureA:101:2 --limit 20
 ```
 
 Sorting uses parsed timestamps and event IDs. `--process` selects an instance
-ID, not a reusable PID. There is no implicit event limit. An explicit `--limit`
-must be positive; JSON reports include the full matching count and whether the
-result was truncated. Both timeline and audit currently load matching records
-into memory.
+ID, not a reusable PID. An explicit `--limit` must be positive; JSON reports
+include the full matching count and whether the display was truncated. Resource
+limits apply to input admission before this display limit. `--limit 20` does not
+allow an oversized input to be silently truncated into a successful audit.
+Both timeline and audit retain admitted records for chronological ordering.
 
 ## Import and replay
 
@@ -79,3 +80,42 @@ The old prototype's event table and schema 1.0 payloads remain readable.
 `0` indicates success (including candidate findings). `2` indicates invalid
 arguments, malformed observations, conflicting evidence, or execution failure.
 `--help` and `--version` are supported.
+
+## Resource limits
+
+| Bound | Default | Override |
+| --- | --- | --- |
+| Input events per command | 20,000 | `--max-events N` |
+| Encoded input bytes | 16 MiB | `--max-bytes N` |
+| Single encoded record | 256 KiB | Fixed CLI limit |
+| Normalized output bytes | 16 MiB | Shares `--max-bytes N` |
+| SQLite main history file | 128 MiB | `ingest --max-db-bytes N` |
+
+All sizes in flags are bytes. The global input limits must be positive and can
+appear before or after the command. `doctor --format json` lists current input
+limits. Raising limits explicitly allows larger allocations and outputs.
+
+```bash
+flowveil audit --events events.jsonl --max-events 40000 --max-bytes 33554432
+flowveil ingest --events events.jsonl --db events.sqlite --max-db-bytes 268435456
+```
+
+JSONL budgets cover the whole input, including records excluded by `--app` and
+whitespace. SQLite query budgets cover the selected application's payloads.
+SQLite import also checks serialized payloads, which can differ in size from
+original JSON formatting. Record budgets include line endings in JSONL;
+eslogger object budgets exclude whitespace between objects, but the total input
+budget includes that whitespace.
+
+A limit violation returns exit code 2 and no successful partial report.
+Normalization discards its temporary destination. Transactional SQLite imports
+roll back on input or database-growth failures and retain existing evidence.
+SQLite may report a database/disk-full error when its page-count cap is reached;
+check `--max-db-bytes` as well as available disk space. A database already larger
+than the selected write cap is not reduced or overwritten. Reading existing
+history is governed by query budgets, not the write-size cap.
+
+The database cap covers the main file's pages. SQLite journals/WAL can temporarily
+need additional disk space; this is not a total filesystem quota. There is no
+automatic history deletion or retention service. Byte/count caps constrain inputs,
+not exact heap use; JSON decoding, sorting, and results add memory overhead.
