@@ -20,8 +20,8 @@ use does not mean a build without the SQLite dependency. Keep this implementatio
 simple; additional storage backends or service layers need a concrete personal
 use case and evidence that the current approach is insufficient.
 
-The common layer's next priorities are event-specific validation, unambiguous
-identity, and bounded memory and disk use. These can be developed on Linux.
+The common layer enforces event-specific validation, process/session identity,
+and explicit input, output and storage limits. These paths have Linux regressions.
 Native macOS permission and event-coverage checks remain a separate requirement.
 Batch input is admitted under explicit encoded-byte, event-count, and per-record
 budgets before deserialization or retention. SQLite writers cap database growth;
@@ -35,11 +35,12 @@ flowchart TD
     A[JSONL events] --> C[flowveil-events: validation]
     B[Offline macOS eslogger capture] --> N[flowveil-collectors: normalization]
     N --> C
-    C --> D[flowveil-storage: local SQLite]
+    C -->|Optional history| D[flowveil-storage: local SQLite]
     C --> E[flowveil-detection: deterministic rules]
+    C --> T[CLI timeline]
     D --> E
-    D --> T[CLI timeline]
-    E --> F[CLI text / JSON findings and coverage]
+    D --> T
+    E --> F[Local HTML / text / JSON findings and coverage]
     P[Explicit sensitive-path policy] --> E
 ```
 
@@ -147,7 +148,9 @@ validates relationships between imported claims, not their authenticity.
 Path classification is separate from stored observations. It matches absolute
 path components without resolving paths on the analyst's machine. Imported
 `sensitivity=high` remains supported and is labeled as an imported annotation.
-Failed/attempted operations and truncated file paths do not trigger these rules.
+Failed/attempted operations, truncated file paths and opens whose normalized mode
+does not permit reading do not trigger these rules. Collectors interpret OS flag
+encodings; the core consumes the optional boolean `read_capable`.
 Byte observations can describe existing connections, but neither rule proves
 which content was transmitted. Cross-process causality is not inferred.
 

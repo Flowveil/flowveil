@@ -53,7 +53,7 @@ bound. The same executable passed the offline browser checks described below.
 ```text
 apps/flowveil-cli/       CLI and end-to-end tests
 crates/flowveil-events/  Typed observations and validation
-crates/flowveil-collectors/ Import adapters and application inventory
+crates/flowveil-collectors/ Scoped native capture, import adapters, inventory
 crates/flowveil-storage/ SQLite store
 crates/flowveil-detection/ Correlation rules
 samples/                Synthetic JSONL and eslogger fixtures

@@ -61,6 +61,13 @@ initial development and FFI complexity. macOS system extensions require proper
 signing, entitlements, and user consent, and cannot be validated by Linux-only
 CI. The first Rust milestone processes imported events rather than live traffic.
 
+Implementation update (2026-11-13): a bounded Linux x86_64 command collector now
+supports the local investigation workflow and has real file/socket, process
+lifecycle and cleanup regressions on the available Linux host. This advances
+the Linux work ahead of native macOS integration without claiming macOS
+collection readiness. Portable macOS analysis continues to use offline imports;
+Endpoint Security and Network Extension still require real-host acceptance.
+
 ## Follow-up decisions
 
 - ADR for the versioned cross-platform event schema and provenance fields.

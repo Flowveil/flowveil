@@ -166,12 +166,12 @@ visible as uncertain observations; no finding implies that transfer was verified
 Owned Linux command / JSONL / offline platform logs
           ↓
 Rust event validation and normalization
-          ↓
-Local SQLite store / chronological timeline
-          ↓
-Deterministic rules + explicit path policy
-          ↓
-Candidate findings, event references, coverage limitations
+          ├── Optional local SQLite history
+          ├── Chronological timeline
+          └── Deterministic rules + explicit path policy
+                       ↓
+             Local HTML / JSON / text report
+             Candidate findings, linked events, coverage limits
 ```
 
 The common event model and detection engine are independent of OS APIs. Native
