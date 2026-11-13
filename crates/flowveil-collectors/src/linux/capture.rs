@@ -244,6 +244,23 @@ impl Session {
     }
 
     fn handle(&mut self, tid: i32, status: i32) -> Result<(), CollectorError> {
+        match self.handle_status(tid, status) {
+            Err(CollectorError::Io(error)) if system::stop_disappeared(tid, &error) => {
+                // exit_group or a fatal signal can destroy a task after waitpid
+                // returns its stop, before ptrace metadata is read. Keep its
+                // stable ownership until the terminal wait status arrives and
+                // disclose the lost observation instead of discarding evidence.
+                if let Some(task) = self.tasks.get_mut(&tid) {
+                    task.pending = None;
+                }
+                self.summary.metadata_failures += 1;
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
+    fn handle_status(&mut self, tid: i32, status: i32) -> Result<(), CollectorError> {
         if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
             if tid as u32 == self.summary.root_pid {
                 self.summary.root_exit_code =
@@ -338,7 +355,14 @@ impl Session {
             let child = i32::try_from(system::event_message(tid)?)
                 .map_err(|_| invalid("child PID exceeds supported range"))?;
             let parent = self.tasks.get(&tid).map(|task| task.process.clone());
-            let (process, owner) = self.new_process(child, parent.as_ref())?;
+            let (process, owner) = self.new_process(child, parent.as_ref()).map_err(|error| {
+                // This lookup describes a different task than the parent's
+                // current stop. Do not mistake its disappearance for a stale
+                // parent stop and leave the still-live parent suspended.
+                invalid(&format!(
+                    "cannot inspect newly created task {child}: {error}"
+                ))
+            })?;
             let initial_stop_received = self
                 .tasks
                 .get(&child)

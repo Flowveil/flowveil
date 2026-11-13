@@ -181,6 +181,18 @@ operations. Both workloads reported zero detected metadata omissions on this
 host; these controlled fixtures do not establish complete coverage of arbitrary
 programs.
 
+Another fixture leaves eight file-reading threads active while its main thread
+returns or raises SIGTERM. It reproduced stale-stop `ESRCH` failures and, after
+that case was handled, a disappearing `/proc` entry. The collector now verifies
+that a missing task stop is gone, records an omission and drains its terminal
+status. A deterministic regression kills an owned stopped process before its
+queued syscall metadata is consumed; it also checks that unavailable metadata
+for a still-stopped process is not treated as an exit. One hundred normal-exit
+and one hundred signal-exit runs then retained their earlier events and matched
+the untraced exit status. Non-leader exec may similarly disclose one omitted
+stop from the destroyed leader; the lifecycle assertions still require one
+process identity and the correct task and exit counts.
+
 ## Offline report checks
 
 The HTML viewer is plain embedded CSS and JavaScript; building or running

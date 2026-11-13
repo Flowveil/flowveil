@@ -39,6 +39,74 @@ fn observes_real_command_lifecycle_and_cleans_up_a_deadline() {
 }
 
 #[test]
+fn a_task_exit_after_its_wait_stop_retains_evidence_and_reports_the_omission() {
+    std::thread::spawn(|| {
+        let mut session = Session::spawn(
+            CommandCaptureOptions {
+                command: vec!["/bin/sleep".into(), "10".into()],
+                session_id: "stale-stop".into(),
+                duration: Duration::from_secs(5),
+                max_tasks: 1,
+                cancelled: Arc::new(AtomicBool::new(false)),
+            },
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let root = session.summary.root_pid as i32;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let stale_stop = loop {
+            assert!(Instant::now() < deadline);
+            let Some((tid, status)) = system::wait_owned().unwrap() else {
+                std::thread::sleep(Duration::from_micros(100));
+                continue;
+            };
+            assert_eq!(tid, root);
+            if libc::WIFSTOPPED(status) && libc::WSTOPSIG(status) == libc::SIGTRAP | 0x80 {
+                break status;
+            }
+            session.handle(tid, status).unwrap();
+        };
+        let missing_metadata = io::Error::from_raw_os_error(libc::ENOENT);
+        assert!(!system::stop_disappeared(root, &missing_metadata));
+        system::kill_process(&session.tasks[&root].owner);
+        let terminal = loop {
+            assert!(Instant::now() < deadline);
+            let Some(status) = system::wait(root).unwrap() else {
+                std::thread::sleep(Duration::from_micros(100));
+                continue;
+            };
+            if libc::WIFSIGNALED(status) {
+                break status;
+            }
+            system::kill_stopped(root);
+        };
+        // The kernel stop really existed, but the target can die before its
+        // syscall metadata is consumed. Deliver that stale stop first to make
+        // the ESRCH race deterministic, then consume its saved terminal status.
+        assert!(system::stop_disappeared(root, &missing_metadata));
+        assert!(!system::stop_disappeared(
+            root,
+            &io::Error::from_raw_os_error(libc::EACCES)
+        ));
+        session.handle(root, stale_stop).unwrap();
+        assert!(session.tasks.contains_key(&root));
+        assert_eq!(session.summary.metadata_failures, 1);
+        session.handle(root, terminal).unwrap();
+        let mut events = Vec::new();
+        while let Some(event) = session.next_event().unwrap() {
+            events.push(event);
+        }
+        flowveil_events::batch::validate_batch(&events).unwrap();
+        assert_eq!(session.summary.stop_reason, StopReason::Exited);
+        assert_eq!(session.summary.root_exit_signal, Some(libc::SIGKILL));
+        assert_eq!(events.first().unwrap().event_type, EventType::ProcessExec);
+        assert_eq!(events.last().unwrap().event_type, EventType::ProcessExit);
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
 fn follows_a_fork_and_exec_without_reusing_parent_identity() {
     let (events, summary) = capture(
         &["/bin/sh", "-c", "/bin/true & wait"],
@@ -304,7 +372,13 @@ fn real_file_socket_and_thread_observations_preserve_privacy_and_fd_attribution(
         );
         assert_eq!(summary.stop_reason, StopReason::Exited, "mode {mode}");
         assert_eq!(summary.root_exit_code, Some(0), "mode {mode}");
-        assert_eq!(summary.metadata_failures, 0, "mode {mode}");
+        if mode == "thread_exec" {
+            // The exec destroys its old leader; a queued stop from that leader
+            // may lose metadata before we consume it. That omission is real.
+            assert!(summary.metadata_failures <= 1, "mode {mode}");
+        } else {
+            assert_eq!(summary.metadata_failures, 0, "mode {mode}");
+        }
         if matches!(mode, "thread" | "thread_exec") {
             assert_eq!(summary.tasks_observed, 2, "mode {mode}");
             assert!(events.iter().all(|event| {

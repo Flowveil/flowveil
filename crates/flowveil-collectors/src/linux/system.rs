@@ -89,6 +89,20 @@ pub(super) fn event_message(tid: i32) -> io::Result<u64> {
     Ok(message)
 }
 
+pub(super) fn stop_disappeared(tid: i32, error: &io::Error) -> bool {
+    if error.raw_os_error() == Some(libc::ESRCH) {
+        return true;
+    }
+    if error.kind() != io::ErrorKind::NotFound {
+        return false;
+    }
+    // /proc entries can disappear during a concurrent task exit. GETEVENTMSG
+    // checks tracer ownership and stopped state without reading target memory;
+    // its message value is irrelevant here. Missing metadata while the task
+    // remains stopped is still an error, not evidence that it has exited.
+    event_message(tid).is_err_and(|probe| probe.raw_os_error() == Some(libc::ESRCH))
+}
+
 pub(super) fn syscall(tid: i32) -> io::Result<SyscallStop> {
     // Linux's fixed x86_64 UAPI layout (linux/ptrace.h): a 24-byte header
     // followed by up to 64 bytes of union data. Decode only checked prefixes,

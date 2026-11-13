@@ -83,6 +83,13 @@ FD/peer changes can omit observations and increment `metadata_failures`.
 Concurrent application activity can still race observation; this is not complete
 or tamper-resistant monitoring.
 
+A task can exit after its stop is delivered but before its metadata is read,
+for example when another thread exits the process or executes a new image.
+These vanished stops are counted as omissions while the collector drains the
+terminal status and retains earlier evidence. A missing `/proc` entry is treated
+this way only when a kernel check also confirms the owned stop is gone; other
+metadata failures are not silently reclassified as exits.
+
 A byte delta describes the kernel's return value, including sends on encrypted
 connections. It does not identify the bytes, prove remote receipt, decrypt
 traffic, or demonstrate that a previously accessed file supplied that traffic.
