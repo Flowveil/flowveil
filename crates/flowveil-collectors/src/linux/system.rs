@@ -193,9 +193,16 @@ pub(super) fn kill_stopped(tid: i32) {
     let _ = ptrace(libc::PTRACE_KILL.into(), tid, 0, 0);
 }
 
+// Linux 6.9+: pidfd_open's thread flag shares the UAPI value of O_EXCL.
+pub(super) const PIDFD_THREAD: u32 = libc::O_EXCL as u32;
+
 pub(super) fn open_process(pid: u32) -> io::Result<OwnedFd> {
-    // SAFETY: the syscall takes scalar arguments; flags are reserved zero.
-    let process = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0_u32) };
+    open_task(pid, 0)
+}
+
+pub(super) fn open_task(tid: u32, flags: u32) -> io::Result<OwnedFd> {
+    // SAFETY: the syscall takes scalar arguments and validates its flags.
+    let process = unsafe { libc::syscall(libc::SYS_pidfd_open, tid, flags) };
     if process < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -205,8 +212,16 @@ pub(super) fn open_process(pid: u32) -> io::Result<OwnedFd> {
 
 /// Duplicate only a descriptor belonging to a command-owned process. Callers
 /// use the returned handle exclusively for stat/socket metadata, never I/O.
-pub(super) fn duplicate_fd(pid: u32, descriptor: i32) -> io::Result<OwnedFd> {
-    let process = open_process(pid)?;
+pub(super) fn duplicate_fd(tid: i32, pid: u32, descriptor: i32) -> io::Result<OwnedFd> {
+    let flags = if tid as u32 == pid { 0 } else { PIDFD_THREAD };
+    let process = match open_task(tid as u32, flags) {
+        // Older kernels reject the thread flag. Their leader-based fallback
+        // is checked against the stopped thread's actual descriptor metadata.
+        Err(error) if flags != 0 && error.raw_os_error() == Some(libc::EINVAL) => {
+            open_process(pid)?
+        }
+        result => result?,
+    };
     // SAFETY: both descriptors are kernel-validated. No target state is changed.
     let copied = unsafe {
         libc::syscall(

@@ -25,6 +25,93 @@ fn capture(arguments: &[&str], duration: Duration) -> (Vec<SecurityEvent>, Captu
 }
 
 #[test]
+fn thread_descriptor_handles_preserve_private_tables_and_follow_leader_exit() {
+    let supported = match system::open_task(std::process::id(), system::PIDFD_THREAD) {
+        Ok(_) => true,
+        Err(error) if error.raw_os_error() == Some(libc::EINVAL) => false,
+        Err(error) => panic!("thread pidfd capability probe failed: {error}"),
+    };
+    eprintln!("thread descriptor handles available: {supported}");
+    let directory = tempfile::tempdir().unwrap();
+    let binary = directory.path().join("thread-fds");
+    let built = Command::new("cc")
+        .args(["-O2", "-pthread"])
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/thread_fds.c"
+        ))
+        .arg("-o")
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let input = directory.path().join("input");
+    let secret = "PRIVATE-THREAD-DATA-MUST-NOT-BE-COPIED";
+    std::fs::write(&input, secret).unwrap();
+    for mode in ["private-fds", "leader-exit"] {
+        let (events, summary) = capture(
+            &[binary.to_str().unwrap(), mode, input.to_str().unwrap()],
+            Duration::from_secs(5),
+        );
+        assert_eq!(summary.stop_reason, StopReason::Exited);
+        assert_eq!(
+            summary.root_exit_code,
+            Some(if mode == "leader-exit" { 7 } else { 0 })
+        );
+        assert_eq!(summary.tasks_observed, 2);
+        assert!(events
+            .iter()
+            .all(|event| event.process_instance_id == events[0].process_instance_id));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event.event_type == EventType::ProcessExit)
+                .count(),
+            1
+        );
+        assert!(!serde_json::to_string(&events).unwrap().contains(secret));
+        let observed: Vec<_> = events
+            .iter()
+            .filter(|event| event.resource == input.to_str().unwrap())
+            .collect();
+        if !supported {
+            assert!(
+                observed.is_empty(),
+                "wrong leader descriptor attributed in {mode}"
+            );
+            assert!(summary.metadata_failures >= 20, "mode {mode}");
+            continue;
+        }
+        assert_eq!(observed.len(), 20, "mode {mode}");
+        assert_eq!(
+            observed
+                .iter()
+                .filter(|event| event.attribute("operation") == Some("read")
+                    && event.attributes.get("bytes_read").and_then(Value::as_u64) == Some(1))
+                .count(),
+            10
+        );
+        assert!(summary.metadata_failures <= 1, "mode {mode}: {summary:?}");
+    }
+    assert_eq!(std::fs::read_to_string(&input).unwrap(), secret);
+    let (_, summary) = capture(
+        &[
+            binary.to_str().unwrap(),
+            "leader-wait",
+            input.to_str().unwrap(),
+        ],
+        Duration::from_millis(200),
+    );
+    assert_eq!(summary.stop_reason, StopReason::DurationLimit);
+    assert_eq!(summary.root_exit_signal, Some(libc::SIGKILL));
+    assert!(!std::path::Path::new(&format!("/proc/{}", summary.root_pid)).exists());
+}
+
+#[test]
 fn observes_real_command_lifecycle_and_cleans_up_a_deadline() {
     let (events, summary) = capture(&["/bin/true"], Duration::from_secs(2));
     assert_eq!(events.first().unwrap().event_type, EventType::ProcessExec);

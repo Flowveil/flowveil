@@ -249,6 +249,7 @@ pub fn command_limitations() -> &'static [&'static str] {
         "Only the launched command and descendants are traced; pre-existing processes and the rest of the system are outside scope.",
         "Supported file and IPv4/IPv6 socket syscalls are observed. mmap, io_uring, sendfile/splice, batched messages and unconnected receive endpoints are not covered.",
         "Concurrent descriptor or peer changes and unavailable metadata can omit observations; metadata_failures records detected omissions, not total loss.",
+        "On kernels without thread pidfds, private thread descriptor tables or an exited group leader can prevent file/socket metadata observation.",
         "Byte counts are syscall return values, not proof of remote receipt or file-content transfer; encrypted traffic is not decrypted.",
         "Tracing changes timing and briefly duplicates file descriptors; timestamps are tracer observations, not a globally atomic target timeline.",
         "Capture is noninteractive: stdin is closed and command stdout/stderr go to the recorder's stderr. Job-control stops are unsupported.",

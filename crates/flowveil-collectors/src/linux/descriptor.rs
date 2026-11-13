@@ -18,7 +18,7 @@ pub(super) struct Descriptor {
 
 impl Descriptor {
     pub fn snapshot(tid: i32, pid: u32, descriptor: i32) -> io::Result<Self> {
-        let handle = system::duplicate_fd(pid, descriptor)?;
+        let handle = system::duplicate_fd(tid, pid, descriptor)?;
         // SAFETY: stat is an integer-only output structure, and fstat receives a
         // valid owned descriptor. We never read the underlying file or socket.
         let mut stat: libc::stat = unsafe { zeroed() };
@@ -57,8 +57,9 @@ impl Descriptor {
     }
 
     pub fn still_matches(&self, tid: i32, descriptor: i32) -> bool {
-        // pidfd_getfd addresses the thread-group leader. Verify the actual
-        // stopped thread's descriptor too, including private fd-table changes.
+        // Older kernels address the thread-group leader; newer ones use a
+        // thread pidfd. Check the actual stopped thread in both cases, including
+        // private fd-table changes and races with other threads sharing it.
         std::fs::metadata(format!("/proc/{tid}/fd/{descriptor}"))
             .is_ok_and(|current| current.ino() == self.inode && current.dev() == self.device)
     }

@@ -122,7 +122,7 @@ impl Session {
         }
         system::options(root)?;
         let process = process::snapshot(root, &format!("{}:process:1", options.session_id), None)?;
-        system::duplicate_fd(process.context.pid, 2).map_err(|error| invalid(&format!(
+        system::duplicate_fd(root, process.context.pid, 2).map_err(|error| invalid(&format!(
             "command capture requires pidfd_getfd access (Linux 5.6+ and ptrace permission): {error}"
         )))?;
         let owner = Arc::new(system::open_process(process.context.pid)?);

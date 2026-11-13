@@ -206,6 +206,16 @@ scheduling result does not remove tracing overhead or guarantee target timing.
 The native regression also checks that a ready exec is not held behind thousands
 of unrelated file-loop observations.
 
+A separate C fixture creates a private thread descriptor table and tests reads
+after the group leader has released its file table. The native regression probes
+thread-pidfd support and prints which branch it validated. On the local Linux
+5.10 host, both cases retain process identity and exit status while explicitly
+reporting unavailable descriptor metadata; the deadline still terminates the
+remaining thread. On a supporting kernel, the same test requires all ten file
+opens and ten one-byte reads to be attributed to the actual thread. CI retains
+this capability output with successful test results so the newer-kernel branch
+cannot be confused with fallback coverage.
+
 ## Offline report checks
 
 The HTML viewer is plain embedded CSS and JavaScript; building or running

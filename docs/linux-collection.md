@@ -15,6 +15,14 @@ privileges or change system policy. `flowveil doctor --probe` runs a bounded
 macOS, ARM, 32-bit and x32 native recording
 are not implemented. Recording bundles can still be analyzed on other platforms.
 
+When the kernel supports `PIDFD_THREAD` (Linux 6.9+), descriptor copies address
+the actual stopped thread. This supports private thread descriptor tables and
+threads that outlive their group leader. Older kernels use the leader's table
+and verify it against the stopped thread; incompatible private tables or an
+exited leader can therefore omit file/socket observations. Detected omissions
+remain explicit. Termination always uses the original whole-process ownership
+handles, independently of these short-lived metadata handles.
+
 Only the requested command and descendants created while tracing are included.
 Existing applications, unrelated processes, system-wide activity and remote
 services are outside scope. Recording is not a sandbox or a policy-enforcement
@@ -171,12 +179,14 @@ and existing connections, duplicated descriptors, FD reuse, failed operations,
 paths and socket addresses ending immediately before an unmapped memory page,
 threads/non-leader exec, child stops preceding parent notifications, simulated
 PID/start-tick reuse, short-lived children, child/creator death before notification,
+private thread descriptor tables and reads after the group leader exits,
 forks, startup worker death, deadlines, cancellation, task limits, stalled
 consumers and isolation from unrelated children. CLI tests verify real evidence
 references, output privacy, corruption detection, publication races and rollback.
 Linux CI runs these native tests. macOS CI checks portable readers and core
 behavior; it is not evidence of native macOS collection.
 
-The kernel interfaces are documented in [ptrace(2)](https://man7.org/linux/man-pages/man2/ptrace.2.html)
-[pidfd_getfd(2)](https://man7.org/linux/man-pages/man2/pidfd_getfd.2.html) and
+The kernel interfaces are documented in [ptrace(2)](https://man7.org/linux/man-pages/man2/ptrace.2.html),
+[pidfd_getfd(2)](https://man7.org/linux/man-pages/man2/pidfd_getfd.2.html),
+[pidfd_open(2)](https://man7.org/linux/man-pages/man2/pidfd_open.2.html), and
 [PR_SET_PDEATHSIG(2)](https://man7.org/linux/man-pages/man2/PR_SET_PDEATHSIG.2const.html).
