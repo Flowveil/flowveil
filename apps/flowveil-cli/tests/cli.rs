@@ -518,3 +518,116 @@ fn doctor_native_probe_distinguishes_a_checked_environment_from_compiled_support
         assert_eq!(result["native_permissions"], "unsupported");
     }
 }
+
+#[test]
+fn evidence_controls_are_visible_in_text_but_unchanged_in_json() {
+    let directory = tempfile::tempdir().unwrap();
+    let input = directory.path().join("controls.jsonl");
+    let mut events: Vec<Value> = std::fs::read_to_string(sample())
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let raw = "untrusted\u{1b}[31m\nINJECTED-LINE\t\u{202e}\\u{202e}";
+    events[0]["resource"] = raw.into();
+    events[0]["event_id"] = raw.into();
+    events[0]["application_id"] = raw.into();
+    events[1]["application_id"] = raw.into();
+    std::fs::write(
+        &input,
+        events
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .unwrap();
+    for action in ["audit", "timeline"] {
+        let result = run(&[action, "--events", input.to_str().unwrap()]);
+        assert!(result.status.success());
+        let text = String::from_utf8(result.stdout).unwrap();
+        assert!(!text.contains(['\u{1b}', '\u{202e}', '\t']));
+        assert!(!text.lines().any(|line| line.starts_with("INJECTED-LINE")));
+        assert!(text.contains("\\u{1b}[31m\\u{a}INJECTED-LINE\\u{9}\\u{202e}\\\\u{202e}"));
+    }
+    let timeline = success(&[
+        "timeline",
+        "--events",
+        input.to_str().unwrap(),
+        "--limit",
+        "1",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(timeline["events"][0]["resource"], raw);
+    assert_eq!(timeline["next_after"], raw);
+    let result = run(&[
+        "timeline",
+        "--events",
+        input.to_str().unwrap(),
+        "--limit",
+        "1",
+    ]);
+    assert!(String::from_utf8(result.stdout)
+        .unwrap()
+        .contains("exact next_after cursor"));
+    let result = run(&[
+        "timeline",
+        "--events",
+        input.to_str().unwrap(),
+        "--after",
+        "missing\u{1b}\u{202e}",
+    ]);
+    assert_eq!(result.status.code(), Some(2));
+    assert!(!String::from_utf8(result.stderr)
+        .unwrap()
+        .contains(['\u{1b}', '\u{202e}']));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copied_pagination_argument_cannot_execute_cursor_text() {
+    let directory = tempfile::tempdir().unwrap();
+    let marker = directory.path().join("must-not-exist");
+    let input = directory.path().join("shell-cursor.jsonl");
+    let cursor = format!(
+        "event'$(touch {})`touch {}`\\\"; *",
+        marker.display(),
+        marker.display()
+    );
+    let mut events: Vec<Value> = std::fs::read_to_string(sample())
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    events[0]["event_id"] = cursor.clone().into();
+    std::fs::write(
+        &input,
+        events
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .unwrap();
+    let result = run(&[
+        "timeline",
+        "--events",
+        input.to_str().unwrap(),
+        "--limit",
+        "1",
+    ]);
+    assert!(result.status.success());
+    let text = String::from_utf8(result.stdout).unwrap();
+    let argument = text
+        .lines()
+        .find_map(|line| line.strip_prefix("More events: repeat the same scope with --after "))
+        .unwrap();
+    let copied = Command::new("/bin/sh")
+        .args(["-c", &format!("printf '%s' {argument}")])
+        .output()
+        .unwrap();
+    assert!(copied.status.success());
+    assert_eq!(String::from_utf8(copied.stdout).unwrap(), cursor);
+    assert!(!marker.exists());
+}

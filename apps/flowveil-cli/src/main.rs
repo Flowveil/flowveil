@@ -1,5 +1,6 @@
 // Licensed under the Apache License, Version 2.0.
 
+mod display;
 mod doctor;
 mod html_report;
 mod record;
@@ -435,12 +436,12 @@ fn report(
         println!(
             "[{}] {} {}\n  {}\n  Evidence: {}\n  Sensitivity: {}\n  Limitation: {}",
             finding.severity,
-            finding.finding_id,
-            finding.application_id,
-            finding.summary,
-            finding.evidence_event_ids.join(", "),
-            finding.sensitivity_basis,
-            finding.limitation
+            display::visible(finding.finding_id),
+            display::visible(finding.application_id),
+            display::visible(finding.summary),
+            display::visible(finding.evidence_event_ids.join(", ")),
+            display::visible(finding.sensitivity_basis),
+            display::visible(finding.limitation)
         );
     }
     println!("Coverage: {} observed sequence gap(s) across {} represented capture(s); completeness is unknown.", event_coverage["observed_sequence_gaps"], captures.len());
@@ -496,7 +497,7 @@ fn run(cli: Cli) -> Result<()> {
             }
             println!(
                 "Saved local evidence report: {} ({} events, {} candidate findings).",
-                output.display(),
+                display::visible(output.display()),
                 evidence.events_examined,
                 findings.len()
             );
@@ -581,7 +582,10 @@ fn run(cli: Cli) -> Result<()> {
             if matches!(output.format, Format::Json) {
                 return print_json(&json!({"database": db, "database_schema_version": 2}));
             }
-            println!("History schema is up to date (version 2): {}", db.display());
+            println!(
+                "History schema is up to date (version 2): {}",
+                display::visible(db.display())
+            );
             Ok(())
         }
         Command::Timeline {
@@ -632,14 +636,17 @@ fn run(cli: Cli) -> Result<()> {
                 println!(
                     "{} {} {} {} {}",
                     event.timestamp,
-                    event.event_id,
+                    display::visible(event.event_id),
                     serde_json::to_value(&event.event_type)?.as_str().unwrap(),
-                    event.process_instance_id,
-                    event.resource
+                    display::visible(event.process_instance_id),
+                    display::visible(event.resource)
                 );
             }
             if let Some(cursor) = page.next_after {
-                println!("More events: repeat the same scope with --after {cursor:?}");
+                match display::shell_argument(&cursor) {
+                    Some(argument) => println!("More events: repeat the same scope with --after {argument}"),
+                    None => println!("More events: --format json provides the exact next_after cursor; displayed controls are escaped."),
+                }
             }
             Ok(())
         }
@@ -661,10 +668,14 @@ fn run(cli: Cli) -> Result<()> {
                 result.applications.len()
             );
             for application in result.applications {
-                println!("  {}: {}", application.name, application.path.display());
+                println!(
+                    "  {}: {}",
+                    display::visible(application.name),
+                    display::visible(application.path.display())
+                );
             }
             for warning in result.warnings {
-                println!("  Note: {warning}");
+                println!("  Note: {}", display::visible(warning));
             }
             Ok(())
         }
@@ -693,7 +704,7 @@ fn run(cli: Cli) -> Result<()> {
                 println!(
                     "Command capture probe: {} — {}",
                     result["status"].as_str().unwrap_or("unknown"),
-                    result["detail"].as_str().unwrap_or("no detail")
+                    display::visible(result["detail"].as_str().unwrap_or("no detail"))
                 );
             }
             Ok(())
@@ -748,7 +759,7 @@ fn run(cli: Cli) -> Result<()> {
 
 fn main() {
     if let Err(error) = run(Cli::parse()) {
-        eprintln!("flowveil: {error}");
+        eprintln!("flowveil: {}", display::visible(error));
         std::process::exit(2);
     }
 }

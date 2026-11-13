@@ -5,6 +5,11 @@ events and deterministic rules as `flowveil audit`. Open the resulting file in a
 modern browser. It does not start a server, install a desktop application or
 load assets from the internet.
 
+Evidence labels display control and directional-formatting characters as visible
+escapes. Search accepts the original strings or their displayed escapes. Metadata
+dialogs use valid JSON escapes and preserve the original strings when parsed;
+the embedded evidence itself is unchanged.
+
 ```bash
 flowveil report --capture capture --sensitive-path /absolute/private/path --output report.html
 flowveil report --events samples/synthetic-events.jsonl --output example.html

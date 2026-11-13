@@ -31,13 +31,29 @@
     pages: { findings: 0, timeline: 0, processes: 0 },
   };
   const pageSizes = { findings: 12, timeline: 50, processes: 12 };
+  const visible = (value) =>
+    String(value ?? "").replace(
+      /[\\\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g,
+      (character) =>
+        character === "\\"
+          ? "\\\\"
+          : `\\u{${character.codePointAt(0).toString(16)}}`,
+    );
+  // JSON already escapes controls and backslashes. Escape directional/line
+  // formatting as valid JSON too, preserving readable structural newlines.
+  const jsonText = (value) =>
+    JSON.stringify(value, null, 2).replace(
+      /[\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g,
+      (character) =>
+        `\\u${character.codePointAt(0).toString(16).padStart(4, "0")}`,
+    );
   const count = (value) =>
     typeof value === "string" && /^\d+$/.test(value)
       ? BigInt(value).toLocaleString("en-US")
       : Number(value || 0).toLocaleString("en-US");
   const text = (tag, value, className) => {
     const node = document.createElement(tag);
-    node.textContent = value;
+    node.textContent = visible(value);
     if (className) node.className = className;
     return node;
   };
@@ -77,9 +93,8 @@
     data.events.map((event) => [event.event_id, event]),
   );
   const searchText = new Map(
-    data.events.map((event) => [
-      event.event_id,
-      [
+    data.events.map((event) => {
+      const raw = [
         event.event_id,
         event.resource,
         event.application_id,
@@ -88,10 +103,13 @@
         event.event_type,
         event.outcome,
         event.source?.session_id,
-      ]
-        .join(" ")
-        .toLowerCase(),
-    ]),
+      ].join(" ");
+      const shown = visible(raw);
+      return [
+        event.event_id,
+        (shown === raw ? raw : `${raw} ${shown}`).toLowerCase(),
+      ];
+    }),
   );
   const processes = new Map();
   for (const event of data.events) {
@@ -131,10 +149,12 @@
   }
   const recording = data.coverage.recording;
   $("generated-at").textContent = time(data.generated_at);
-  $("report-subtitle").textContent = recording
-    ? `${recording.capture.root_executable} · command and descendants`
-    : data.policy.scope.application_id ||
-      "Imported observations · explicit audit scope";
+  $("report-subtitle").textContent = visible(
+    recording
+      ? `${recording.capture.root_executable} · command and descendants`
+      : data.policy.scope.application_id ||
+          "Imported observations · explicit audit scope",
+  );
   $("event-count").textContent = count(data.events.length);
   $("finding-count").textContent = count(data.findings.length);
   $("findings-tab-count").textContent = count(data.findings.length);
@@ -192,10 +212,11 @@
     return items.slice(start, start + size);
   }
   function showEvent(event) {
-    $("event-dialog-title").textContent = event.event_id;
-    $("event-dialog-note").textContent =
-      `${readableType(event)} · ${time(event.timestamp)}${largeIntegers ? ". Integers beyond JavaScript's exact range are shown as decimal strings." : ""}`;
-    $("event-json").textContent = JSON.stringify(event, null, 2);
+    $("event-dialog-title").textContent = visible(event.event_id);
+    $("event-dialog-note").textContent = visible(
+      `${readableType(event)} · ${time(event.timestamp)}${largeIntegers ? ". Integers beyond JavaScript's exact range are shown as decimal strings." : ""}`,
+    );
+    $("event-json").textContent = jsonText(event);
     $("event-dialog").showModal();
   }
   function focusEvent(event) {
@@ -388,9 +409,11 @@
     $("timeline-empty").textContent =
       "No events match this view. The report contains only its admitted audit scope; collection context remains available in Coverage & policy.";
     $("timeline-focus").hidden = !state.focus;
-    $("timeline-focus").textContent = state.focus
-      ? `Referenced evidence: ${state.focus}. Surrounding rows are context, not additional proof of a causal relationship.`
-      : "";
+    $("timeline-focus").textContent = visible(
+      state.focus
+        ? `Referenced evidence: ${state.focus}. Surrounding rows are context, not additional proof of a causal relationship.`
+        : "",
+    );
     announce(`${events.length} events in this view`);
   }
   function renderProcesses() {
@@ -405,7 +428,7 @@
       const card = text("article", "", "process-card");
       const aliases = [...process.aliases];
       card.append(text("h3", aliases.map(basename).join(" → ")));
-      card.append(text("p", aliases.join("\n"), "mono"));
+      for (const alias of aliases) card.append(text("p", alias, "mono"));
       card.append(
         text(
           "p",
@@ -476,10 +499,9 @@
   }
   function rawDetails(label, value) {
     const details = document.createElement("details");
-    details.append(
-      text("summary", label),
-      text("pre", JSON.stringify(value, null, 2)),
-    );
+    const pre = document.createElement("pre");
+    pre.textContent = jsonText(value);
+    details.append(text("summary", label), pre);
     return details;
   }
   function renderCoverage() {
@@ -503,7 +525,7 @@
         ["Until (exclusive)", data.policy.scope.until || "unbounded"],
         [
           "Sensitive paths",
-          data.policy.sensitive_paths.join("\n") ||
+          data.policy.sensitive_paths.join(" · ") ||
             "none configured; imported annotations only",
         ],
       ]),
@@ -579,9 +601,11 @@
   function render() {
     $("filters").hidden = state.tab === "coverage";
     $("active-process").hidden = !state.process || state.tab === "coverage";
-    $("active-process-label").textContent = state.process
-      ? `Process: ${processes.get(state.process)?.id || "unknown"}`
-      : "";
+    $("active-process-label").textContent = visible(
+      state.process
+        ? `Process: ${processes.get(state.process)?.id || "unknown"}`
+        : "",
+    );
     if (state.tab === "findings") return renderFindings();
     if (state.tab === "timeline") return renderTimeline();
     if (state.tab === "processes") return renderProcesses();

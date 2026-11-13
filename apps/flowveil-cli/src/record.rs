@@ -148,7 +148,10 @@ mod native {
                 "limitations": command_limitations(),
             }));
         }
-        println!("Recorded {count} event(s) in {}.", options.output.display());
+        println!(
+            "Recorded {count} event(s) in {}.",
+            crate::display::visible(options.output.display())
+        );
         println!(
             "Capture ended: {:?}; root exit code: {:?}; signal: {:?}; metadata omissions: {}.",
             manifest.capture.stop_reason,
@@ -156,10 +159,17 @@ mod native {
             manifest.capture.root_exit_signal,
             manifest.capture.metadata_failures
         );
-        println!(
-            "Inspect with: flowveil audit --capture {:?} --sensitive-path /absolute/path",
-            options.output
-        );
+        if let Some(argument) = options
+            .output
+            .to_str()
+            .and_then(crate::display::shell_argument)
+        {
+            println!(
+                "Inspect with: flowveil audit --capture {argument} --sensitive-path /absolute/path"
+            );
+        } else {
+            println!("Inspect the saved directory with audit --capture and an explicit --sensitive-path; displayed controls are escaped.");
+        }
         Ok(())
     }
 

@@ -4,6 +4,12 @@ Build with `cargo build --workspace --locked`, or install with
 `cargo install --path apps/flowveil-cli --locked`. Use `cargo run -p flowveil --`
 in place of `flowveil` while developing. Python is no longer required.
 
+Text output makes control and directional-formatting characters in evidence
+visible as Unicode escapes; literal backslashes are doubled. JSON preserves the
+original values. Copyable next-page arguments use POSIX-shell quoting. For a
+cursor containing control characters, obtain the exact `next_after` from JSON
+instead of copying its escaped text display.
+
 | Command | Purpose |
 | --- | --- |
 | `record --output DIR [--duration SECONDS] -- COMMAND [ARGS...]` | Capture a new Linux command and descendants into a private bundle |

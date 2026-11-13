@@ -41,9 +41,11 @@ function fixtures(binary, root) {
   const untrusted = structuredClone(original);
   const payload =
     '</script><script>globalThis.FLOWVEIL_INJECTED=true</script><img src="https://invalid.example/secret">';
-  untrusted[0].resource = "/tmp/" + payload;
-  untrusted[0].application_id = payload;
-  untrusted[1].application_id = payload;
+  const controls = "\u001b[31m\n\u202e\\u202e";
+  untrusted[0].resource = "/tmp/" + payload + controls;
+  untrusted[0].event_id += controls;
+  untrusted[0].application_id = payload + controls;
+  untrusted[1].application_id = payload + controls;
   untrusted[1].event_type = "network.transfer";
   untrusted[1].attributes.bytes_sent = "EXACT_U64_MAX_TEST_VALUE";
   untrusted[2].attributes.source_sequence_gap = "EXACT_U64_MAX_TEST_VALUE";
@@ -251,6 +253,23 @@ async function main() {
         "18,446,744,073,709,551,615 bytes",
       ),
     );
+    const displayed = await page.locator(".evidence-card").first().innerText();
+    assert(displayed.includes("\\u{1b}[31m\\u{a}\\u{202e}\\\\u202e"));
+    assert(!/[\u001b\u202e]/.test(await page.locator("body").innerText()));
+    await page
+      .getByRole("button", { name: "Inspect metadata", exact: true })
+      .first()
+      .click();
+    const displayedJson = await page.locator("#event-json").innerText();
+    assert(!/[\u001b\u202e]/.test(displayedJson));
+    const exactEvent = JSON.parse(displayedJson);
+    assert(exactEvent.resource.endsWith("\u001b[31m\n\u202e\\u202e"));
+    assert(
+      (await page.locator("#event-dialog-title").innerText()).includes(
+        "\\u{202e}",
+      ),
+    );
+    await page.getByRole("button", { name: "Close event details" }).click();
     await page
       .getByRole("button", { name: "Inspect metadata", exact: true })
       .nth(1)
@@ -271,6 +290,11 @@ async function main() {
       (await page.locator("#coverage-content").innerText()).includes(
         "18,446,744,073,709,551,615",
       ),
+    );
+    await page.locator("#tab-timeline").click();
+    await page.locator("#search-filter").fill("\\u{202e}");
+    await page.waitForFunction(
+      () => document.querySelectorAll("#timeline-rows tr").length === 2,
     );
 
     await open("empty.html");
@@ -341,6 +365,7 @@ async function main() {
           cases: [
             "evidence links",
             "metadata dialog",
+            "visible controls and exact JSON metadata",
             "application/search/type/process filters",
             "keyboard tabs",
             "inert untrusted markup",
