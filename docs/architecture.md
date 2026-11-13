@@ -91,11 +91,18 @@ Queries do not create missing stores. Prototype databases with the original
 
 ## Detection
 
-Events are ordered by timestamp and event ID. Rules keep the most recent eligible
-sensitive-file observation per application, process instance, and session. They
+Events are ordered by timestamp and source sequence within a collector/session.
+Event IDs only break remaining display ties; they never establish which event
+preceded another. Equal timestamps can correlate only when comparable source
+sequence numbers establish the order. Rules keep the most recent eligible
+sensitive-file observation per application, process instance, and session, plus
+an earlier timestamp when a tied observation has ambiguous ordering. They
 then match an outbound connection observation (`FV-PRIV-001`) or positive outbound
-byte observation (`FV-PRIV-002`) within the configured window. Equal timestamps
-are ordered deterministically, not proof of causal order.
+byte observation (`FV-PRIV-002`) within the configured window. Temporal order is
+not proof of causality. Contradictory PIDs or known process start times within one
+session/instance and duplicate collector/session sequence numbers reject an
+input batch instead of producing findings from inconsistent identities. This
+validates relationships between imported claims, not their authenticity.
 
 Path classification is separate from stored observations. It matches absolute
 path components without resolving paths on the analyst's machine. Imported

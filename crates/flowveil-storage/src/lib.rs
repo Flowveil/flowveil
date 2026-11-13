@@ -17,6 +17,8 @@ pub enum StorageError {
     #[error(transparent)]
     Event(#[from] EventError),
     #[error(transparent)]
+    Batch(#[from] flowveil_events::batch::BatchError),
+    #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error("event_id {0} already exists with different evidence; import rolled back")]
     Conflict(String),
@@ -107,6 +109,14 @@ impl EventStore {
         events: &[SecurityEvent],
         limits: InputLimits,
     ) -> Result<usize, StorageError> {
+        if events.len() > limits.max_events {
+            return Err(LimitError {
+                kind: "event count",
+                limit: limits.max_events,
+            }
+            .into());
+        }
+        flowveil_events::batch::validate_batch(events)?;
         self.limit_sqlite_records(limits)?;
         let mut budget = InputBudget::new(limits);
         let tx = self.connection.transaction()?;
@@ -187,7 +197,8 @@ impl EventStore {
             events.push(event);
         }
         // Parse before sorting to support offset timestamps from the former prototype.
-        events.sort_by(|a, b| (a.timestamp, &a.event_id).cmp(&(b.timestamp, &b.event_id)));
+        events.sort_by(flowveil_events::batch::event_order);
+        flowveil_events::batch::validate_batch(&events)?;
         Ok(events)
     }
 }

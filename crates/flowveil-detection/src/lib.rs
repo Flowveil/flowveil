@@ -1,10 +1,13 @@
 // Licensed under the Apache License, Version 2.0.
 
 use chrono::Duration;
-use flowveil_events::{EventType, Outcome, SecurityEvent};
+use flowveil_events::{
+    batch::{event_order, precedes, validate_batch},
+    EventType, Outcome, SecurityEvent,
+};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Component, Path};
 
 pub const RULE_ID: &str = "FV-PRIV-001";
@@ -23,6 +26,14 @@ pub struct Finding {
     pub evidence_event_ids: Vec<String>,
     pub sensitivity_basis: String,
     pub limitation: String,
+}
+
+// Preserve an earlier timestamp when a same-time observation has no proven
+// ordering relative to a network event. Two observations per key keep this bounded.
+#[derive(Default)]
+struct AccessHistory<'a> {
+    latest: Option<(&'a SecurityEvent, &'static str)>,
+    earlier: Option<(&'a SecurityEvent, &'static str)>,
 }
 
 pub fn audit(events: &[SecurityEvent], window_seconds: i64) -> Result<Vec<Finding>, String> {
@@ -48,16 +59,10 @@ pub fn audit_with_paths(
             return Err("sensitive paths must be absolute and contain no '..' components".into());
         }
     }
-    let mut seen = HashSet::new();
-    for event in events {
-        event.validate().map_err(|e| e.to_string())?;
-        if !seen.insert(&event.event_id) {
-            return Err(format!("duplicate event_id: {}", event.event_id));
-        }
-    }
+    validate_batch(events).map_err(|error| error.to_string())?;
     let mut ordered: Vec<_> = events.iter().collect();
-    ordered.sort_by(|a, b| (a.timestamp, &a.event_id).cmp(&(b.timestamp, &b.event_id)));
-    let mut accesses = HashMap::new();
+    ordered.sort_by(|a, b| event_order(a, b));
+    let mut accesses: HashMap<_, AccessHistory<'_>> = HashMap::new();
     let mut findings = Vec::new();
     for event in ordered {
         if matches!(event.outcome, Outcome::Failure | Outcome::Attempt) {
@@ -91,7 +96,14 @@ pub fn audit_with_paths(
             } else {
                 "imported_event_attribute"
             };
-            accesses.insert(key, (event, basis));
+            let history = accesses.entry(key).or_default();
+            if history
+                .latest
+                .is_some_and(|(previous, _)| previous.timestamp < event.timestamp)
+            {
+                history.earlier = history.latest;
+            }
+            history.latest = Some((event, basis));
             continue;
         }
         if event.attribute("direction") != Some("outbound") {
@@ -103,7 +115,18 @@ pub fn audit_with_paths(
                 ("FV-PRIV-002", "Sensitive file access was followed by observed outbound bytes from the same process instance."),
             _ => continue,
         };
-        let Some((access, basis)) = accesses.get(&key) else {
+        let Some(history) = accesses.get(&key) else {
+            continue;
+        };
+        let Some((access, basis)) = history
+            .latest
+            .filter(|(access, _)| precedes(access, event))
+            .or_else(|| {
+                history
+                    .earlier
+                    .filter(|(access, _)| precedes(access, event))
+            })
+        else {
             continue;
         };
         if event.timestamp - access.timestamp > Duration::seconds(window_seconds) {
@@ -120,7 +143,7 @@ pub fn audit_with_paths(
             application_id: event.application_id.clone(),
             summary: summary.into(),
             evidence_event_ids: vec![access.event_id.clone(), event.event_id.clone()],
-            sensitivity_basis: (*basis).into(),
+            sensitivity_basis: basis.into(),
             limitation: LIMITATION.into(),
         });
     }
@@ -214,5 +237,45 @@ mod tests {
         assert_eq!(findings[0].rule_id, "FV-PRIV-002");
         events[1].attributes.insert("bytes_sent".into(), json!(0));
         assert!(audit(&events, 30).unwrap().is_empty());
+    }
+
+    #[test]
+    fn tied_observations_use_source_sequence_and_never_event_ids() {
+        let mut events = fixture();
+        events[1].timestamp = events[0].timestamp;
+        events[0].event_id = "z-file".into();
+        events[1].event_id = "a-network".into();
+        assert_eq!(audit(&events, 30).unwrap().len(), 1);
+        events[0].event_id = "a-file".into();
+        events[1].event_id = "z-network".into();
+        assert_eq!(audit(&events, 30).unwrap().len(), 1);
+        events[0].source.as_mut().unwrap().sequence = Some(2);
+        events[1].source.as_mut().unwrap().sequence = Some(1);
+        assert!(audit(&events, 30).unwrap().is_empty());
+        events[0].source.as_mut().unwrap().sequence = None;
+        events[1].source.as_mut().unwrap().sequence = None;
+        assert!(audit(&events, 30).unwrap().is_empty());
+    }
+
+    #[test]
+    fn incomparable_tie_preserves_an_earlier_eligible_access() {
+        let mut events = fixture();
+        let mut ambiguous = events[0].clone();
+        ambiguous.event_id = "ambiguous-access".into();
+        ambiguous.timestamp = events[1].timestamp;
+        ambiguous.source.as_mut().unwrap().collector = "a-unrelated-source".into();
+        events.push(ambiguous);
+        let findings = audit(&events, 30).unwrap();
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].evidence_event_ids, ["evt-01", "evt-02"]);
+        events.remove(0);
+        assert!(audit(&events, 30).unwrap().is_empty());
+    }
+
+    #[test]
+    fn contradictory_identity_is_an_error_instead_of_a_finding() {
+        let mut events = fixture();
+        events[1].process.as_mut().unwrap().pid += 1;
+        assert!(audit(&events, 30).unwrap_err().contains("conflicting PID"));
     }
 }

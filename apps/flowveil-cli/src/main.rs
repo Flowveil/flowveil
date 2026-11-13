@@ -144,7 +144,7 @@ fn load(input: &Input, app: Option<&str>, limits: InputLimits) -> Result<Vec<Sec
     if let Some(app) = app {
         events.retain(|event| event.application_id == app);
     }
-    events.sort_by(|a, b| (a.timestamp, &a.event_id).cmp(&(b.timestamp, &b.event_id)));
+    events.sort_by(flowveil_events::batch::event_order);
     Ok(events)
 }
 

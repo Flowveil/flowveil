@@ -122,6 +122,8 @@ pub fn read_events_with_limits(
     while let Some(event) = collector.next_event()? {
         events.push(event);
     }
+    flowveil_events::batch::validate_batch(&events)
+        .map_err(|error| CollectorError::Invalid(error.to_string()))?;
     Ok(events)
 }
 
