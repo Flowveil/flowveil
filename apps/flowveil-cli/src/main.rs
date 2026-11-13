@@ -390,11 +390,7 @@ fn coverage(
 }
 
 fn print_json(value: &impl serde::Serialize) -> Result<()> {
-    let stdout = std::io::stdout();
-    let mut writer = stdout.lock();
-    serde_json::to_writer_pretty(&mut writer, value)?;
-    writeln!(writer)?;
-    Ok(())
+    display::json(value).map_err(Into::into)
 }
 
 fn report(
@@ -427,13 +423,13 @@ fn report(
             findings: &findings,
         });
     }
-    println!(
+    display::line(format_args!(
         "Examined {} events; {} candidate finding(s).",
         events.len(),
         findings.len()
-    );
+    ))?;
     for finding in findings {
-        println!(
+        display::line(format_args!(
             "[{}] {} {}\n  {}\n  Evidence: {}\n  Sensitivity: {}\n  Limitation: {}",
             finding.severity,
             display::visible(finding.finding_id),
@@ -442,16 +438,16 @@ fn report(
             display::visible(finding.evidence_event_ids.join(", ")),
             display::visible(finding.sensitivity_basis),
             display::visible(finding.limitation)
-        );
+        ))?;
     }
-    println!("Coverage: {} observed sequence gap(s) across {} represented capture(s); completeness is unknown.", event_coverage["observed_sequence_gaps"], captures.len());
+    display::line(format_args!("Coverage: {} observed sequence gap(s) across {} represented capture(s); completeness is unknown.", event_coverage["observed_sequence_gaps"], captures.len()))?;
     if let Some(recording) = recording {
-        println!(
+        display::line(format_args!(
             "Recording ended: {:?}; detected metadata omissions: {}.",
             recording.capture.stop_reason, recording.capture.metadata_failures
-        );
+        ))?;
     }
-    println!("No findings does not imply no risk.");
+    display::line(format_args!("No findings does not imply no risk."))?;
     Ok(())
 }
 
@@ -495,15 +491,15 @@ fn run(cli: Cli) -> Result<()> {
                     &json!({"output": output, "bytes_written": bytes, "events_examined": evidence.events_examined, "candidate_findings": findings.len(), "offline": true}),
                 );
             }
-            println!(
+            display::line(format_args!(
                 "Saved local evidence report: {} ({} events, {} candidate findings).",
                 display::visible(output.display()),
                 evidence.events_examined,
                 findings.len()
-            );
-            println!(
+            ))?;
+            display::line(format_args!(
                 "Open the HTML file in a browser; no server or network connection is required."
-            );
+            ))?;
             Ok(())
         }
         Command::Record {
@@ -565,10 +561,10 @@ fn run(cli: Cli) -> Result<()> {
                     &json!({"events_read": events.len(), "events_inserted": inserted}),
                 );
             }
-            println!(
+            display::line(format_args!(
                 "Imported {inserted} new event(s) from {} input event(s).",
                 events.len()
-            );
+            ))?;
             Ok(())
         }
         Command::Migrate {
@@ -582,10 +578,10 @@ fn run(cli: Cli) -> Result<()> {
             if matches!(output.format, Format::Json) {
                 return print_json(&json!({"database": db, "database_schema_version": 2}));
             }
-            println!(
+            display::line(format_args!(
                 "History schema is up to date (version 2): {}",
                 display::visible(db.display())
-            );
+            ))?;
             Ok(())
         }
         Command::Timeline {
@@ -621,31 +617,31 @@ fn run(cli: Cli) -> Result<()> {
                     events: &page.events,
                 });
             }
-            println!(
+            display::line(format_args!(
                 "Showing {} of {} event(s) in scope; imported observations.",
                 page.events.len(),
                 page.total_events
-            );
+            ))?;
             if let Some(recording) = recording {
-                println!(
+                display::line(format_args!(
                     "Recording ended: {:?}; detected metadata omissions: {}.",
                     recording.capture.stop_reason, recording.capture.metadata_failures
-                );
+                ))?;
             }
             for event in page.events {
-                println!(
+                display::line(format_args!(
                     "{} {} {} {} {}",
                     event.timestamp,
                     display::visible(event.event_id),
                     serde_json::to_value(&event.event_type)?.as_str().unwrap(),
                     display::visible(event.process_instance_id),
                     display::visible(event.resource)
-                );
+                ))?;
             }
             if let Some(cursor) = page.next_after {
                 match display::shell_argument(&cursor) {
-                    Some(argument) => println!("More events: repeat the same scope with --after {argument}"),
-                    None => println!("More events: --format json provides the exact next_after cursor; displayed controls are escaped."),
+                    Some(argument) => display::line(format_args!("More events: repeat the same scope with --after {argument}"))?,
+                    None => display::line(format_args!("More events: --format json provides the exact next_after cursor; displayed controls are escaped."))?,
                 }
             }
             Ok(())
@@ -663,19 +659,19 @@ fn run(cli: Cli) -> Result<()> {
                     "applications": result.applications, "warnings": result.warnings, "capabilities": capabilities()}),
                 );
             }
-            println!(
+            display::line(format_args!(
                 "Found {} application entries; directory inventory only.",
                 result.applications.len()
-            );
+            ))?;
             for application in result.applications {
-                println!(
+                display::line(format_args!(
                     "  {}: {}",
                     display::visible(application.name),
                     display::visible(application.path.display())
-                );
+                ))?;
             }
             for warning in result.warnings {
-                println!("  Note: {}", display::visible(warning));
+                display::line(format_args!("  Note: {}", display::visible(warning)))?;
             }
             Ok(())
         }
@@ -687,25 +683,28 @@ fn run(cli: Cli) -> Result<()> {
                     "capabilities": capabilities(), "input_limits": limits, "default_max_db_bytes": DEFAULT_MAX_DB_BYTES, "native_permissions": native_probe.as_ref().map_or("checked_when_recording_starts", |result| result["status"].as_str().unwrap_or("unknown")), "native_probe": native_probe}),
                 );
             }
-            println!(
+            display::line(format_args!(
                 "Flowveil {} on {}",
                 env!("CARGO_PKG_VERSION"),
                 std::env::consts::OS
-            );
+            ))?;
             for capability in capabilities() {
                 let state = if capability.supported {
                     "SUPPORTED"
                 } else {
                     "UNAVAILABLE"
                 };
-                println!("{state}: {} — {}", capability.name, capability.limitations);
+                display::line(format_args!(
+                    "{state}: {} — {}",
+                    capability.name, capability.limitations
+                ))?;
             }
             if let Some(result) = native_probe {
-                println!(
+                display::line(format_args!(
                     "Command capture probe: {} — {}",
                     result["status"].as_str().unwrap_or("unknown"),
                     display::visible(result["detail"].as_str().unwrap_or("no detail"))
-                );
+                ))?;
             }
             Ok(())
         }
@@ -751,7 +750,7 @@ fn run(cli: Cli) -> Result<()> {
                     "output": output, "network_events_available": false, "total_dropped_events": null}),
                 );
             }
-            println!("Normalized {count} event(s); {} observed sequence gap(s). No network coverage; total loss is unknown.", collector.observed_sequence_gaps);
+            display::line(format_args!("Normalized {count} event(s); {} observed sequence gap(s). No network coverage; total loss is unknown.", collector.observed_sequence_gaps))?;
             Ok(())
         }
     }
@@ -759,7 +758,17 @@ fn run(cli: Cli) -> Result<()> {
 
 fn main() {
     if let Err(error) = run(Cli::parse()) {
-        eprintln!("flowveil: {}", display::visible(error));
+        if error
+            .downcast_ref::<display::OutputError>()
+            .is_some_and(|error| error.0.kind() == std::io::ErrorKind::BrokenPipe)
+        {
+            return;
+        }
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "flowveil: {}",
+            display::visible(error)
+        );
         std::process::exit(2);
     }
 }

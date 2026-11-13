@@ -631,3 +631,54 @@ fn a_copied_pagination_argument_cannot_execute_cursor_text() {
     assert_eq!(String::from_utf8(copied.stdout).unwrap(), cursor);
     assert!(!marker.exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn a_closed_stdout_pipe_ends_cleanly_without_hiding_input_errors() {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    use std::process::Stdio;
+
+    for args in [vec!["demo"], vec!["demo", "--format", "json"]] {
+        let (reader, writer) = UnixStream::pair().unwrap();
+        drop(reader);
+        let output = Command::new(env!("CARGO_BIN_EXE_flowveil"))
+            .args(args)
+            .stdout(Stdio::from(OwnedFd::from(writer)))
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!(output.stderr.is_empty());
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let (reader, writer) = UnixStream::pair().unwrap();
+    drop(reader);
+    let output = Command::new(env!("CARGO_BIN_EXE_flowveil"))
+        .args(["audit", "--events"])
+        .arg(directory.path().join("missing.jsonl"))
+        .stdout(Stdio::from(OwnedFd::from(writer)))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(!output.stderr.is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn other_stdout_failures_are_reported_without_panicking() {
+    for args in [vec!["demo"], vec!["demo", "--format", "json"]] {
+        let full = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_flowveil"))
+            .args(args)
+            .stdout(full)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.starts_with("flowveil: "));
+        assert!(!error.contains("panicked"));
+    }
+}

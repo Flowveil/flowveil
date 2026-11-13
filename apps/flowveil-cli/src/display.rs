@@ -1,6 +1,32 @@
 // Licensed under the Apache License, Version 2.0.
 
-use std::fmt::Display;
+use std::fmt::{self, Display};
+use std::io::{self, Write};
+
+#[derive(Debug)]
+pub struct OutputError(pub io::Error);
+
+impl Display for OutputError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+impl std::error::Error for OutputError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+pub fn line(arguments: fmt::Arguments<'_>) -> Result<(), OutputError> {
+    writeln!(io::stdout().lock(), "{arguments}").map_err(OutputError)
+}
+
+pub fn json(value: &impl serde::Serialize) -> Result<(), OutputError> {
+    let mut writer = io::stdout().lock();
+    serde_json::to_writer_pretty(&mut writer, value).map_err(|error| OutputError(error.into()))?;
+    writeln!(writer).map_err(OutputError)
+}
 
 fn needs_escape(character: char) -> bool {
     character.is_control()

@@ -10,6 +10,10 @@ original values. Copyable next-page arguments use POSIX-shell quoting. For a
 cursor containing control characters, obtain the exact `next_after` from JSON
 instead of copying its escaped text display.
 
+An output pipe closed by its reader (for example, `flowveil timeline ... | head`)
+ends quietly with status 0. Invalid inputs and other output failures still return
+2; a broken pipe does not suppress a validation or recording failure.
+
 | Command | Purpose |
 | --- | --- |
 | `record --output DIR [--duration SECONDS] -- COMMAND [ARGS...]` | Capture a new Linux command and descendants into a private bundle |
