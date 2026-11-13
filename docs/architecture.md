@@ -4,6 +4,28 @@ Flowveil is a Rust workspace. The CLI imports observations, validates event
 identities, optionally persists them in SQLite, and produces timelines or
 candidate findings. Native live collectors and AI investigation remain planned.
 
+## Personal-use scope
+
+Flowveil targets individuals investigating their own computers. The primary
+workflow is one on-demand audit, local event files, and an inspectable report.
+It must work without account setup, external services, mandatory AI, or a
+resident background process. Future live sessions should have an explicit
+application scope, duration, cancellation path, and resource limits.
+
+SQLite is an optional persistence path. It runs inside the CLI process and is
+opened only for explicit database operations; normal JSONL audits do not need a
+database. The SQLite library is currently bundled into the build, so optional
+use does not mean a build without the SQLite dependency. Keep this implementation
+simple; additional storage backends or service layers need a concrete personal
+use case and evidence that the current approach is insufficient.
+
+The common layer's next priorities are event-specific validation, unambiguous
+identity, and bounded memory and disk use. These can be developed on Linux.
+Native macOS permission and event-coverage checks remain a separate requirement.
+Batch input currently loads into memory, and automatic history size/retention
+limits are not implemented. Synthetic correctness tests do not establish runtime
+resource budgets; measure those before claiming lightweight continuous use.
+
 ```mermaid
 flowchart TD
     A[JSONL events] --> C[flowveil-events: validation]

@@ -4,12 +4,12 @@
 
 *Unveil the Unseen.*
 
-Flowveil helps investigate what applications and processes do at runtime. It
+Flowveil is for individuals investigating applications on their own computers. It
 connects process identities, sensitive file activity, and outbound network
 observations into reproducible candidate findings with event references.
 
 The implementation is a Rust workspace: a CLI, typed events, collector adapters,
-local SQLite storage, and deterministic detection. Collection and detection do
+optional local SQLite storage, and deterministic detection. Collection and detection do
 not require an AI model. Optional AI investigation is a future capability.
 
 > **Early-stage software:** Flowveil currently audits imported observations.
@@ -25,9 +25,8 @@ Install a [Rust toolchain](https://www.rust-lang.org/tools/install), then:
 cargo build --workspace --locked
 cargo run -p flowveil -- doctor
 cargo run -p flowveil -- demo --format json
-cargo run -p flowveil -- ingest --events samples/synthetic-events.jsonl --db events.sqlite
-cargo run -p flowveil -- timeline --db events.sqlite
-cargo run -p flowveil -- audit --db events.sqlite --format json
+cargo run -p flowveil -- timeline --events samples/synthetic-events.jsonl
+cargo run -p flowveil -- audit --events samples/synthetic-events.jsonl --format json
 ```
 
 For a local binary:
@@ -37,9 +36,34 @@ cargo install --path apps/flowveil-cli --locked
 flowveil --help
 ```
 
-The bundled samples are synthetic. No privileged access is needed for these
-commands. Importing the same events again is idempotent; reusing an event ID
-with different evidence rejects and rolls back the entire import.
+The bundled samples are synthetic. No privileged access or database setup is
+needed for these commands.
+
+## A lightweight personal tool
+
+The default workflow is an on-demand audit followed by an inspectable report.
+Future live collection should start with a selected application and a bounded
+session. Data stays local, and collection favors necessary metadata. Running an
+audit must not require an account, a server, a background daemon, or an AI model.
+
+SQLite is an optional way to retain and query local events. It is embedded in the
+binary and requires no separate database service. The current CLI opens it only
+when a database command is explicitly selected:
+
+```bash
+flowveil ingest --events samples/synthetic-events.jsonl --db events.sqlite
+flowveil timeline --db events.sqlite
+```
+
+Importing the same events again is idempotent; conflicting event IDs reject the
+whole import. JSONL audits work without this step. Automatic history retention
+and continuous background collection are not enabled.
+
+Memory and disk bounds, cancellation, and measured collection overhead are
+requirements for the live-collection milestone. The current batch audit still
+loads selected events into memory; low overhead for large captures has not yet
+been established. Keep the common layer focused on these practical limits and
+event correctness as the project develops.
 
 ## What works today
 

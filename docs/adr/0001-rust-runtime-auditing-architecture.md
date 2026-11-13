@@ -22,6 +22,12 @@ an event schema and a candidate correlation rule, but is not a live collector.
 7. Start on macOS and add Linux collectors after core semantics stabilize.
 8. Use Rust for the complete runtime and CLI. The Python prototype was removed on
    2026-11-13 after its inventory, SQLite storage, and regression coverage were ported.
+9. Target personal computers and individual users. Default to on-demand,
+   application-scoped investigation with local metadata and an inspectable report.
+10. Keep SQLite as optional local persistence; JSONL auditing does not require a
+    database. Do not require external services, accounts, or a resident daemon.
+11. Prioritize bounded resource use and event correctness. Add infrastructure or
+    abstractions only when a demonstrated personal-use scenario requires them.
 
 ## Boundaries
 
