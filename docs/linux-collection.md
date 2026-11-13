@@ -40,7 +40,7 @@ owned tasks instead of silently resuming a command meant to remain stopped.
 | Observation | Current source and interpretation |
 | --- | --- |
 | Process exec, fork, exit | ptrace lifecycle notifications and wait status; threads share their process instance |
-| File opens | `open`, `openat`, `openat2`, `creat`; a successful open is not a confirmed read |
+| File opens | `open`, `openat`, `openat2`, `creat`; open flags and normalized read capability; a successful open is not a confirmed read |
 | File read/write operations | `read`, `write`, vectored and positioned variants; byte count is the syscall return value |
 | IPv4/IPv6 connection | `connect`; success, failure and in-progress attempts are distinct |
 | Socket byte transfer | read/write variants, `sendto`, `sendmsg`, `recvfrom`, `recvmsg` on supported Internet sockets |
@@ -53,6 +53,10 @@ are used only for file/socket metadata, without reading buffers, changing file
 offsets, or consuming queued network data. Source addresses are numeric; the
 collector performs no DNS lookup. The command itself can make its usual network
 requests.
+
+Write-only and `O_PATH` opens remain in the timeline with `read_capable=false`.
+They do not trigger the sensitive-file correlation rules. A later actual read
+is evaluated separately; a read-capable open alone still does not prove a read.
 
 `source.synthetic` is false for native observations. Each session has a generated
 ID and monotonically increasing source sequence. Each observed process lifetime

@@ -71,7 +71,9 @@ describe the supplied source, not independently verified authenticity.
 `FV-PRIV-002` accepts positive outbound byte observations after sensitive-file
 activity, including on existing connections. Byte counts do not identify content.
 Both rules require the same application, process instance, and capture session,
-and skip explicitly failed or attempted operations. Path classification is
+and skip explicitly failed or attempted operations. An open whose normalized
+mode explicitly forbids reading does not trigger either rule; missing mode
+metadata remains unknown. Path classification is
 separate from stored observations; imported sensitivity labels are disclosed.
 
 Reports identify legacy events without provenance and observed sequence gaps.

@@ -57,7 +57,7 @@ do not establish a trusted application identity.
 
 | Event | Attributes |
 | --- | --- |
-| `file.access` | `operation=read` or `open`; optional legacy `sensitivity=high`; `path_truncated=true` excludes matching |
+| `file.access` | `operation=read` or `open`; optional legacy `sensitivity=high`; `path_truncated=true` excludes matching; `read_capable=false` excludes opens |
 | `network.connect` | `direction=outbound` |
 | `network.transfer` | `direction=outbound`, positive integer `bytes_sent` |
 
@@ -67,6 +67,18 @@ observed an attempted connection must not label it as successful. Transfers
 should describe a byte delta for the event interval, not a repeatedly reported
 cumulative counter. Linux command capture emits syscall-return byte deltas for
 supported IPv4/IPv6 socket operations, including existing connections.
+
+Open events may include `read_capable`, a boolean normalized from the source's
+open mode. Linux sets it false for write-only, path-only and non-read modes;
+eslogger imports check Darwin's `FREAD` bit and exclude event-only opens.
+The raw `open_flags` value remains unchanged. Linux syscall flags and Apple's
+[Endpoint Security `fflag`](https://developer.apple.com/documentation/endpointsecurity/es_event_open_t/fflag)
+use different encodings; the core rules never interpret raw platform bits.
+Darwin mode values come from Apple's [fcntl definitions](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/fcntl.h).
+Missing mode metadata stays unknown, preserving older imports. A true value
+describes the observed open mode, not a completed read. Opens explicitly marked
+false remain visible in timelines but do not start a sensitive-read correlation
+or replace earlier eligible access evidence.
 
 The eslogger adapter also retains selected open flags, device/inode, path
 truncation, signing metadata, and wait status when available. It drops command
@@ -112,7 +124,7 @@ not trigger a transfer finding. Missing, negative, fractional, or string-valued
 byte counters are errors rather than silently ignored observations.
 
 If present, byte counts, sequence gaps, open flags, device IDs, and inode IDs must
-be unsigned integers, and `path_truncated` must be a boolean. Parent instance IDs
+be unsigned integers; `path_truncated` and `read_capable` must be booleans. Parent instance IDs
 must be nonempty and different from the process instance itself. The eslogger
 adapter caps capture session IDs at 128 ASCII bytes. Schema 1.0 keeps its older
 required-field contract, but known optional numeric/boolean fields are checked.

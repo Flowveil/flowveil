@@ -195,15 +195,14 @@ impl SecurityEvent {
                 ));
             }
         }
-        if self
-            .attributes
-            .get("path_truncated")
-            .is_some_and(|value| !value.is_boolean())
-        {
-            return Err(EventError::InvalidField(
-                "path_truncated",
-                "must be a boolean",
-            ));
+        for field in ["path_truncated", "read_capable"] {
+            if self
+                .attributes
+                .get(field)
+                .is_some_and(|value| !value.is_boolean())
+            {
+                return Err(EventError::InvalidField(field, "must be a boolean"));
+            }
         }
         Ok(())
     }
@@ -291,6 +290,24 @@ mod tests {
             let mut event = base.clone();
             event.attributes.insert("operation".into(), value);
             assert!(event.validate().is_err());
+        }
+        for value in [
+            serde_json::json!(null),
+            serde_json::json!(0),
+            serde_json::json!("false"),
+        ] {
+            let mut event = base.clone();
+            event.attributes.insert("read_capable".into(), value);
+            assert!(event.validate().is_err());
+            event.schema_version = "1.0".into();
+            assert!(event.validate().is_err());
+        }
+        for value in [true, false] {
+            let mut event = base.clone();
+            event
+                .attributes
+                .insert("read_capable".into(), serde_json::json!(value));
+            event.validate().unwrap();
         }
         let mut event = base;
         event.event_type = EventType::NetworkTransfer;

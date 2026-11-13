@@ -128,6 +128,17 @@ impl<R: BufRead> EsloggerCollector<R> {
         if kind == "open" {
             resource = string(detail, "/file/path")?.to_string();
             attributes.insert("operation".into(), json!("open"));
+            if let Some(flags) = detail.get("fflag").and_then(Value::as_u64) {
+                // Endpoint Security reports kernel FREAD (1) / FWRITE (2),
+                // not the O_RDONLY (0) / O_WRONLY (1) open syscall encoding.
+                // Event-only descriptors do not grant data-read access.
+                const FREAD: u64 = 1;
+                const O_EVTONLY: u64 = 0x8000;
+                attributes.insert(
+                    "read_capable".into(),
+                    json!(flags & FREAD != 0 && flags & O_EVTONLY == 0),
+                );
+            }
             for (path, name) in [
                 ("/fflag", "open_flags"),
                 ("/file/stat/st_dev", "device"),
@@ -280,6 +291,33 @@ mod tests {
         assert_eq!(event.process_instance_id, "test:42:3");
         assert!(event.source.as_ref().unwrap().synthetic);
         assert!(!serde_json::to_string(&event).unwrap().contains("secret"));
+    }
+
+    #[test]
+    fn open_read_capability_uses_kernel_fflags_and_preserves_missing_flags() {
+        let mut raw = record();
+        for (flags, readable) in [
+            (0, false),
+            (1, true),
+            (2, false),
+            (3, true),
+            (0x102, false),
+            (0x8001, false),
+            (0x8003, false),
+            (0x40000000, false),
+        ] {
+            raw["event"]["open"]["fflag"] = json!(flags);
+            let event = parse(&raw);
+            assert_eq!(event.attributes["read_capable"], json!(readable));
+            assert_eq!(event.attributes["open_flags"], json!(flags));
+            assert_eq!(event.attribute("operation"), Some("open"));
+            assert_eq!(event.outcome, Outcome::Unknown);
+        }
+        raw["event"]["open"]
+            .as_object_mut()
+            .unwrap()
+            .remove("fflag");
+        assert!(!parse(&raw).attributes.contains_key("read_capable"));
     }
 
     #[test]

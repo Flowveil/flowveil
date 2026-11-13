@@ -77,6 +77,15 @@ pub fn audit_with_paths(
             if !matches!(event.attribute("operation"), Some("read" | "open")) {
                 continue;
             }
+            if event.attribute("operation") == Some("open")
+                && event
+                    .attributes
+                    .get("read_capable")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(false)
+            {
+                continue;
+            }
             if event
                 .attributes
                 .get("path_truncated")
@@ -275,6 +284,37 @@ mod tests {
         assert_eq!(findings[0].rule_id, "FV-PRIV-002");
         events[1].attributes.insert("bytes_sent".into(), json!(0));
         assert!(audit(&events, 30).unwrap().is_empty());
+    }
+
+    #[test]
+    fn non_readable_opens_do_not_trigger_or_replace_eligible_accesses() {
+        let mut events = fixture();
+        events.truncate(2);
+        events[0]
+            .attributes
+            .insert("operation".into(), json!("open"));
+        for readable in [None, Some(true), Some(false)] {
+            events[0].attributes.remove("read_capable");
+            if let Some(readable) = readable {
+                events[0]
+                    .attributes
+                    .insert("read_capable".into(), json!(readable));
+            }
+            assert_eq!(
+                audit(&events, 30).unwrap().len(),
+                usize::from(readable != Some(false))
+            );
+        }
+        let mut earlier = events[0].clone();
+        earlier.event_id = "earlier-read".into();
+        earlier.timestamp -= Duration::seconds(1);
+        earlier.source.as_mut().unwrap().sequence = Some(0);
+        earlier.attributes.insert("operation".into(), json!("read"));
+        earlier.attributes.remove("read_capable");
+        events.push(earlier);
+        let findings = audit(&events, 30).unwrap();
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].evidence_event_ids, ["earlier-read", "evt-02"]);
     }
 
     #[test]

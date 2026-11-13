@@ -214,6 +214,10 @@ pub(super) fn finish(tid: i32, pending: Pending, result: i64) -> io::Result<Opti
         Operation::Open { requested, flags } => {
             attributes.insert("operation".into(), json!("open"));
             attributes.insert("open_flags".into(), json!(flags));
+            let access = flags & libc::O_ACCMODE as u64;
+            let read_capable = flags & libc::O_PATH as u64 == 0
+                && (access == libc::O_RDONLY as u64 || access == libc::O_RDWR as u64);
+            attributes.insert("read_capable".into(), json!(read_capable));
             let mut resource = requested;
             if result >= 0 {
                 let descriptor =

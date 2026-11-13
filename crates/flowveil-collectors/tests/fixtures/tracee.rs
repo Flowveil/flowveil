@@ -63,6 +63,23 @@ impl Drop for BoundaryMetadata {
 }
 
 fn transfer(mode: &str, path: &str, endpoint: &str, output: &str) {
+    if matches!(mode, "write_only" | "path_only") {
+        use std::ffi::CString;
+        use std::os::fd::FromRawFd;
+        let path = CString::new(path).unwrap();
+        let flags = if mode == "write_only" { 1 } else { 0x200000 };
+        // SAFETY: a valid NUL-terminated path with Linux O_WRONLY or O_PATH.
+        let fd = unsafe { open(path.as_ptr(), flags) };
+        assert!(fd >= 0);
+        // SAFETY: the successful open returned a new owned descriptor. Neither
+        // mode reads the file; the network bytes below are unrelated constants.
+        drop(unsafe { std::fs::File::from_raw_fd(fd) });
+        TcpStream::connect(endpoint)
+            .unwrap()
+            .write_all(b"UNRELATED-NETWORK-DATA")
+            .unwrap();
+        return;
+    }
     if mode == "boundary_path" {
         use std::ffi::CString;
         use std::io::Read;

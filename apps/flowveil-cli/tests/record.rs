@@ -290,7 +290,7 @@ fn cancellation_deadline_and_nonzero_exit_are_explicit_in_published_recordings()
 }
 
 #[test]
-fn real_command_recordings_produce_evidence_for_new_and_existing_connections() {
+fn real_command_recordings_respect_open_modes_and_network_evidence() {
     use std::net::TcpListener;
     let directory = tempfile::tempdir().unwrap();
     let binary = directory.path().join("tracee");
@@ -314,7 +314,13 @@ fn real_command_recordings_produce_evidence_for_new_and_existing_connections() {
     let local_output = directory.path().join("local-output");
     let content = "LOCAL-TEST-DATA";
     std::fs::write(&input, content).unwrap();
-    for mode in ["fresh", "existing"] {
+    for mode in ["write_only", "path_only", "fresh", "existing"] {
+        let read_capable = !matches!(mode, "write_only" | "path_only");
+        let expected_body = if read_capable {
+            content
+        } else {
+            "UNRELATED-NETWORK-DATA"
+        };
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let endpoint = listener.local_addr().unwrap().to_string();
@@ -339,7 +345,7 @@ fn real_command_recordings_produce_evidence_for_new_and_existing_connections() {
             .unwrap();
         let mut body = String::new();
         received.read_to_string(&mut body).unwrap();
-        assert_eq!(body, content);
+        assert_eq!(body, expected_body);
         let audit = success(&[
             "audit",
             "--capture",
@@ -350,9 +356,13 @@ fn real_command_recordings_produce_evidence_for_new_and_existing_connections() {
             "json",
         ]);
         let findings = audit["findings"].as_array().unwrap();
-        assert!(findings
-            .iter()
-            .any(|finding| finding["rule_id"] == "FV-PRIV-002"));
+        assert_eq!(
+            findings
+                .iter()
+                .any(|finding| finding["rule_id"] == "FV-PRIV-002"),
+            read_capable,
+            "mode {mode}"
+        );
         assert_eq!(
             findings
                 .iter()
@@ -367,6 +377,15 @@ fn real_command_recordings_produce_evidence_for_new_and_existing_connections() {
             "json",
         ]);
         let events = timeline["events"].as_array().unwrap();
+        let opened = events
+            .iter()
+            .find(|event| {
+                event["resource"] == input.to_str().unwrap()
+                    && event["attributes"]["operation"] == "open"
+            })
+            .unwrap();
+        assert_eq!(opened["attributes"]["read_capable"], read_capable);
+        assert_eq!(std::fs::read_to_string(&input).unwrap(), content);
         for finding in findings {
             assert_eq!(finding["status"], "candidate");
             for id in finding["evidence_event_ids"].as_array().unwrap() {
@@ -384,6 +403,6 @@ fn real_command_recordings_produce_evidence_for_new_and_existing_connections() {
                 event["attributes"]["bytes_sent"].as_u64().unwrap()
             })
             .sum();
-        assert_eq!(sent, content.len() as u64);
+        assert_eq!(sent, expected_body.len() as u64);
     }
 }
