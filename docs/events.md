@@ -65,7 +65,8 @@ Network connect records must describe their actual phase through `outcome`;
 failed or attempted operations do not trigger current rules. A source that only
 observed an attempted connection must not label it as successful. Transfers
 should describe a byte delta for the event interval, not a repeatedly reported
-cumulative counter. Native network producers are not implemented yet.
+cumulative counter. Linux command capture emits syscall-return byte deltas for
+supported IPv4/IPv6 socket operations, including existing connections.
 
 The eslogger adapter also retains selected open flags, device/inode, path
 truncation, signing metadata, and wait status when available. It drops command

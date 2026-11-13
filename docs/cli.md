@@ -6,14 +6,51 @@ in place of `flowveil` while developing. Python is no longer required.
 
 | Command | Purpose |
 | --- | --- |
+| `record --output DIR [--duration SECONDS] -- COMMAND [ARGS...]` | Capture a new Linux command and descendants into a private bundle |
 | `demo [--format json]` | Audit bundled synthetic events |
 | `doctor [--format json]` | Report implemented capabilities; does not probe native permissions |
 | `scan [--root PATH] [--format json]` | Inventory application directory entries; `--root` is repeatable |
 | `normalize --input PATH --output PATH --session ID [--synthetic]` | Convert an offline eslogger capture to schema 1.1 JSONL |
 | `ingest --events PATH --db PATH [--format json]` | Atomically import JSONL into SQLite |
 | `migrate --db PATH [--max-db-bytes N]` | Transactionally upgrade an existing history for indexed queries |
-| `audit --events PATH` / `audit --db PATH` | Audit exactly one event source |
-| `timeline --events PATH` / `timeline --db PATH` | Display ordered observations |
+| `audit --events PATH` / `audit --db PATH` / `audit --capture DIR` | Audit exactly one event source |
+| `timeline --events PATH` / `timeline --db PATH` / `timeline --capture DIR` | Display ordered observations |
+
+## Record a command
+
+```bash
+flowveil record --output capture --duration 30 -- /path/to/program --program-option
+flowveil audit --capture capture --sensitive-path /absolute/private/path --format json
+flowveil timeline --capture capture --limit 20
+```
+
+`record` requires Linux x86_64 GNU, kernel 5.6+ and `pidfd_getfd` permission for
+its owned child. It checks permission at startup and does not change machine
+security settings. `--duration` defaults to 30 seconds (1–3600), and `--max-tasks`
+defaults to 128 (1–1024 simultaneous processes and threads). The command after
+`--` is launched without a shell unless you explicitly launch one. Stdin is
+closed; target stdout and stderr go to Flowveil's stderr, leaving JSON stdout
+parseable. This is an on-demand diagnostic session, not background monitoring.
+
+The output directory must be new and its parent must exist. It is created with
+owner-only permissions (0700), with `events.jsonl` and `session.json` files (0600).
+The bundle is published atomically without replacing an existing path. There is
+no database step. `--capture` verifies event count, provenance, sequence, byte
+length and SHA-256 before applying filters; the digest is a consistency check,
+not independent authentication. The manifest remains in coverage even when the
+selected event list is empty.
+
+The deadline, Ctrl+C/SIGINT, SIGTERM, SIGHUP or task limit kills the owned command
+tree and saves the admitted events with an explicit stop reason. `record` exits
+0 when a recording was saved, including these cutoffs and a nonzero target exit;
+inspect `recording.capture.stop_reason`, `root_exit_code`, and `root_exit_signal`
+for the target result. Event/byte budget, permission, job-control, unsupported
+architecture and I/O failures return 2 and discard the temporary bundle. An
+abrupt recorder kill can leave a hidden `.flowveil-*` temporary directory; it is
+not published as the requested output.
+
+Recorded paths and endpoints are metadata, not content evidence. See the
+[Linux guide](linux-collection.md) for covered syscalls and omissions.
 
 ## Audit
 
@@ -33,7 +70,7 @@ is an executable path, for example
 `/Applications/Example.app/Contents/MacOS/Example`. It does not automatically
 include helper executables or child processes. Rules correlate only within one
 process instance and source session. Network byte events can refer to existing
-connections, but they must be provided by another event source.
+connections; Linux command capture supplies these for supported socket syscalls.
 
 Audit and timeline share `--app`, `--process` (exact instance, not PID), `--session`,
 `--since`, and `--until`. All selected conditions must match. Time bounds require
@@ -74,7 +111,7 @@ Coverage aggregation scans the represented sessions' indexed metadata without
 loading their other event payloads. Its time and disk reads grow with capture
 size, while retained summaries grow with the number of represented sessions.
 
-JSONL still validates the whole bounded file before filtering or paging. An
+JSONL and recording bundles validate the whole bounded file before filtering or paging. An
 audit never silently truncates; narrow its explicit scope or raise its input
 budget. Without `--limit`, timeline also requires the selected input to fit.
 
@@ -124,7 +161,9 @@ arguments, malformed observations, conflicting evidence, or execution failure.
 | Input events per command | 20,000 | `--max-events N` |
 | Encoded input bytes | 16 MiB | `--max-bytes N` |
 | Single encoded record | 256 KiB | Fixed CLI limit |
-| Normalized output bytes | 16 MiB | Shares `--max-bytes N` |
+| Normalized or recorded event bytes | 16 MiB | Shares `--max-bytes N` |
+| Command capture duration | 30 seconds | `record --duration N` (maximum 3600) |
+| Simultaneous traced processes/threads | 128 | `record --max-tasks N` (maximum 1024) |
 | SQLite main history file | 128 MiB | `ingest` / `migrate --max-db-bytes N` |
 
 All sizes in flags are bytes. The global input limits must be positive and can
@@ -146,7 +185,8 @@ eslogger object budgets exclude whitespace between objects, but the total input
 budget includes that whitespace.
 
 A limit violation returns exit code 2 and no successful partial report.
-Normalization discards its temporary destination. Transactional SQLite imports
+Normalization and recording discard their temporary destinations on event/byte
+budget failure; recording also terminates the owned command tree. Transactional SQLite imports
 roll back on input or database-growth failures and retain existing evidence.
 SQLite may report a database/disk-full error when its page-count cap is reached;
 check `--max-db-bytes` as well as available disk space. A database already larger

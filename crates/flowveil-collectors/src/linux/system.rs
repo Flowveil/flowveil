@@ -139,24 +139,41 @@ pub(super) fn wait_owned() -> io::Result<Option<(i32, i32)>> {
     Ok((tid != 0).then_some((tid, status)))
 }
 
-pub(super) fn kill(tid: i32) {
-    // SAFETY: only a still-owned traced task is passed. Exited tasks must be
-    // removed before this function can be called, avoiding PID-reuse signals.
+/// Kill by a stable kernel handle rather than a potentially obsolete TID.
+pub(super) fn kill_process(process: &OwnedFd) {
+    // SAFETY: the handle was created by pidfd_open for an owned command. The
+    // kernel retains its identity across exit, exec and numeric PID reuse.
     unsafe {
-        libc::kill(tid, libc::SIGKILL);
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            process.as_raw_fd(),
+            libc::SIGKILL,
+            std::ptr::null::<libc::siginfo_t>(),
+            0_u32,
+        );
     }
+}
+
+/// Used only for a child stop returned by this worker's waitpid. ptrace itself
+/// verifies ownership, so an obsolete TID cannot signal an unrelated process.
+pub(super) fn kill_stopped(tid: i32) {
+    let _ = ptrace(libc::PTRACE_KILL, tid, 0, 0);
+}
+
+pub(super) fn open_process(pid: u32) -> io::Result<OwnedFd> {
+    // SAFETY: the syscall takes scalar arguments; flags are reserved zero.
+    let process = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0_u32) };
+    if process < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the successful syscall allocated a new owned descriptor.
+    Ok(unsafe { OwnedFd::from_raw_fd(process as i32) })
 }
 
 /// Duplicate only a descriptor belonging to a command-owned process. Callers
 /// use the returned handle exclusively for stat/socket metadata, never I/O.
 pub(super) fn duplicate_fd(pid: u32, descriptor: i32) -> io::Result<OwnedFd> {
-    // SAFETY: syscall arguments are scalar integers, flags are reserved zero.
-    let process = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0_u32) };
-    if process < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: the successful syscall created a new owned descriptor.
-    let process = unsafe { OwnedFd::from_raw_fd(process as i32) };
+    let process = open_process(pid)?;
     // SAFETY: both descriptors are kernel-validated. No target state is changed.
     let copied = unsafe {
         libc::syscall(

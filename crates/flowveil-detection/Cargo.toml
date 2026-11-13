@@ -10,6 +10,6 @@ description = "Deterministic evidence-referenced behavior correlation for Flowve
 flowveil-events = { path = "../flowveil-events" }
 chrono.workspace = true
 serde.workspace = true
-sha2 = "0.10"
+sha2.workspace = true
 
 serde_json.workspace = true

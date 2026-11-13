@@ -12,9 +12,9 @@ The implementation is a Rust workspace: a CLI, typed events, collector adapters,
 optional local SQLite storage, and deterministic detection. Collection and detection do
 not require an AI model. Optional AI investigation is a future capability.
 
-> **Early-stage software:** Flowveil currently audits imported observations.
-> It can normalize offline macOS `eslogger` captures, but does not yet install a
-> native collector or monitor live process, file, or network activity. A candidate
+> **Early-stage software:** Linux x86_64 command capture is experimental and
+> observes a command you launch and its descendants. macOS supports offline
+> `eslogger` imports; native macOS collectors are not implemented. A candidate
 > finding is not proof that a file was uploaded.
 
 ## Start here
@@ -42,8 +42,8 @@ needed for these commands.
 ## A lightweight personal tool
 
 The default workflow is an on-demand audit followed by an inspectable report.
-Future live collection should start with a selected application and a bounded
-session. Data stays local, and collection favors necessary metadata. Running an
+Linux command capture starts only the requested command and its descendants,
+with an explicit time limit. Data stays local, and collection favors necessary metadata. Running an
 audit must not require an account, a server, a background daemon, or an AI model.
 
 SQLite is an optional way to retain and query local events. It is embedded in the
@@ -66,7 +66,8 @@ Exceeding a limit fails explicitly, without publishing a partial report or
 silently deleting older evidence. See [CLI resource limits](docs/cli.md#resource-limits)
 for overrides. These are input and storage bounds, not a fixed process-memory
 quota. Batch audit still retains admitted events for chronological correlation;
-continuous-collection cancellation and overhead remain to be validated.
+native command capture has cancellation tests, but tracing adds workload-dependent
+overhead and is intended for short diagnostic sessions.
 
 ## What works today
 
@@ -75,18 +76,39 @@ continuous-collection cancellation and overhead remain to be validated.
 | Versioned events with process context, provenance, and outcomes | Implemented; reads schema 1.0 and 1.1 |
 | JSONL import and local SQLite storage | Implemented in Rust |
 | Application directory inventory | Implemented; does not assess trust |
-| Process, file, and network event timeline | Implemented for imported events |
+| Process, file, and network event timeline | Implemented for imported and recorded events |
 | Offline macOS `eslogger` normalization | Experimental; exec, fork, exit, open |
 | Sensitive-file → outbound-connection correlation | Implemented |
 | Sensitive-file → outbound-byte observation correlation | Implemented; accepts events on existing connections |
 | Explicit capability gaps and candidate evidence references | Implemented |
 | Native macOS Endpoint Security / Network Extension collectors | Planned |
-| Linux native collection | Planned |
+| Linux x86_64 command capture | Experimental; selected file/socket syscalls, bounded lifetime, private recording bundle |
 | Independent evidence verification and optional AI investigation | Planned |
 
 The eslogger adapter does not generate network events, infer actual reads from
 file opens, or assign bundle ownership to helper processes. It uses executable
 paths as application identifiers and records parent relationships separately.
+
+## Record a Linux command
+
+On Linux x86_64 GNU with kernel 5.6+ and permission to inspect an owned command:
+
+```bash
+flowveil record --output capture --duration 30 -- /path/to/your/command --its-option
+flowveil audit --capture capture --sensitive-path /absolute/private/path --format json
+flowveil timeline --capture capture --limit 20
+```
+
+This creates a private directory with `events.jsonl` and `session.json`; no
+SQLite import is required. The command is noninteractive and its output goes to
+stderr. The deadline, Ctrl+C, or a task limit terminates the launched command
+tree and records why the session ended. Event/byte budget or I/O failures discard
+the temporary recording. Existing outputs are never replaced.
+
+The collector records paths, process identities, endpoints and byte counts. It
+does not retain file contents, network payloads, arguments or environment
+variables. It traces selected syscalls, not every way a program can access data;
+see [Linux coverage and limits](docs/linux-collection.md).
 
 ## Work with macOS observations
 
@@ -124,7 +146,7 @@ visible as uncertain observations; no finding implies that transfer was verified
 ![Flowveil architecture](docs/assets/architecture.svg)
 
 ```text
-JSONL / offline platform logs
+Owned Linux command / JSONL / offline platform logs
           ↓
 Rust event validation and normalization
           ↓
@@ -136,7 +158,7 @@ Candidate findings, event references, coverage limitations
 ```
 
 The common event model and detection engine are independent of OS APIs. Native
-collectors will plug into the event stream interface. Future AI investigation
+collectors use the event stream interface. Future AI investigation
 will consume bounded, read-only evidence rather than modify observations.
 
 ## Documentation
@@ -147,6 +169,7 @@ will consume bounded, read-only evidence rather than modify observations.
 | [Development](docs/development.md) | Build, test, and repository layout |
 | [CLI](docs/cli.md) | Commands and examples |
 | [Event schema](docs/events.md) | Identity, provenance, outcomes, and compatibility |
+| [Linux command capture](docs/linux-collection.md) | Record, inspect, cancellation, privacy and coverage |
 | [macOS collection](docs/macos-collection.md) | Manual captures and native collector acceptance criteria |
 | [Security model](docs/security-model.md) | Evidence limits and data handling |
 | [Architecture decision](docs/adr/0001-rust-runtime-auditing-architecture.md) | Rust architecture decisions |
@@ -167,7 +190,7 @@ safety.
 
 Next: validate real macOS captures, implement entitled native process/file and
 network collectors, correlate helper processes with explicit attribution, and
-add evidence integrity and retention controls. Linux collectors and optional AI
+add evidence integrity and retention controls. Broader Linux coverage and optional AI
 investigation follow the common event model.
 
 ## License

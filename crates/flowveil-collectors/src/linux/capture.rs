@@ -6,14 +6,13 @@ use super::{
     system,
 };
 use crate::{Collector, CollectorError};
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use flowveil_events::{EventSource, EventType, Outcome, SecurityEvent, SCHEMA_VERSION};
-use serde::Serialize;
 use serde_json::json;
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
 use std::io;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::{
@@ -22,7 +21,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-pub const COLLECTOR: &str = "linux.ptrace.command";
+pub use crate::recording::COMMAND_COLLECTOR as COLLECTOR;
 
 pub struct CommandCaptureOptions {
     pub command: Vec<OsString>,
@@ -32,34 +31,10 @@ pub struct CommandCaptureOptions {
     pub cancelled: Arc<AtomicBool>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum StopReason {
-    Running,
-    Exited,
-    DurationLimit,
-    Cancelled,
-    TaskLimit,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct CaptureSummary {
-    pub collector: &'static str,
-    pub session_id: String,
-    pub root_pid: u32,
-    pub root_executable: String,
-    pub started_at: DateTime<Utc>,
-    pub finished_at: Option<DateTime<Utc>>,
-    pub stop_reason: StopReason,
-    pub root_exit_code: Option<i32>,
-    pub root_exit_signal: Option<i32>,
-    pub events_emitted: u64,
-    pub metadata_failures: u64,
-    pub tasks_observed: u64,
-    pub elapsed_milliseconds: u128,
-}
+pub use crate::recording::{CaptureSummary, StopReason};
 
 struct Task {
+    owner: Arc<OwnedFd>,
     process: Option<Process>,
     parent: Option<Process>,
     newborn: bool,
@@ -108,6 +83,9 @@ impl Session {
                 "session ID must contain 1–128 ASCII letters, digits, hyphens or underscores",
             ));
         }
+        if options.cancelled.load(Ordering::Relaxed) || aborted.load(Ordering::Relaxed) {
+            return Err(invalid("capture cancelled before command launch"));
+        }
         let started = Instant::now();
         let started_at = Utc::now();
         let mut command = Command::new(&options.command[0]);
@@ -139,11 +117,12 @@ impl Session {
         system::duplicate_fd(process.context.pid, 2).map_err(|error| invalid(&format!(
             "command capture requires pidfd_getfd access (Linux 5.6+ and ptrace permission): {error}"
         )))?;
+        let owner = Arc::new(system::open_process(process.context.pid)?);
         let mut capture = Self {
             tasks: BTreeMap::new(),
             events: VecDeque::new(),
             summary: CaptureSummary {
-                collector: COLLECTOR,
+                collector: COLLECTOR.into(),
                 session_id: options.session_id,
                 root_pid: process.context.pid,
                 root_executable: process.context.executable.clone(),
@@ -169,6 +148,7 @@ impl Session {
         capture.tasks.insert(
             root,
             Task {
+                owner,
                 process: Some(process),
                 parent: None,
                 newborn: false,
@@ -247,23 +227,23 @@ impl Session {
         }
         self.summary.stop_reason = reason;
         self.cleanup_deadline = Some(Instant::now() + Duration::from_secs(2));
-        for tid in self.tasks.keys() {
-            system::kill(*tid);
+        for task in self.tasks.values() {
+            system::kill_process(&task.owner);
         }
     }
 
     fn handle(&mut self, tid: i32, status: i32) -> Result<(), CollectorError> {
         if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
-            let Some(task) = self.tasks.remove(&tid) else {
-                self.summary.metadata_failures += 1;
-                return Ok(());
-            };
             if tid as u32 == self.summary.root_pid {
                 self.summary.root_exit_code =
                     libc::WIFEXITED(status).then(|| libc::WEXITSTATUS(status));
                 self.summary.root_exit_signal =
                     libc::WIFSIGNALED(status).then(|| libc::WTERMSIG(status));
             }
+            let Some(task) = self.tasks.remove(&tid) else {
+                self.summary.metadata_failures += 1;
+                return Ok(());
+            };
             let Some(process) = task.process else {
                 self.summary.metadata_failures += 1;
                 return Ok(());
@@ -286,13 +266,22 @@ impl Session {
         if !libc::WIFSTOPPED(status) {
             return Err(invalid("unexpected wait status"));
         }
+        if self.summary.stop_reason != StopReason::Running {
+            // A stop queued before SIGKILL can be returned after its task has
+            // begun exiting. Do not read dying syscall/process metadata. Every
+            // stop still belongs to this tracer; ptrace checks that ownership.
+            system::kill_stopped(tid);
+            return Ok(());
+        }
         if !self.tasks.contains_key(&tid) {
             // An auto-attached child can report its initial stop before its
             // parent's fork event, or after that parent has been killed.
             let process = process::snapshot(tid, &self.summary.session_id, None)?;
+            let owner = self.owner(&process)?;
             self.tasks.insert(
                 tid,
                 Task {
+                    owner,
                     process: Some(process),
                     parent: None,
                     newborn: true,
@@ -304,6 +293,10 @@ impl Session {
                 self.terminate(StopReason::TaskLimit);
             }
         }
+        if self.summary.stop_reason != StopReason::Running {
+            system::kill_stopped(tid);
+            return Ok(());
+        }
         let signal = libc::WSTOPSIG(status);
         let event = status >> 16;
         if matches!(
@@ -314,13 +307,16 @@ impl Session {
                 .map_err(|_| invalid("child PID exceeds supported range"))?;
             let parent = self.tasks.get(&tid).and_then(|task| task.process.clone());
             let process = process::snapshot(child, &self.summary.session_id, parent.as_ref())?;
+            let owner = self.owner(&process)?;
             if let Some(task) = self.tasks.get_mut(&child) {
+                task.owner = owner;
                 task.process = Some(process);
                 task.parent = parent;
             } else {
                 self.tasks.insert(
                     child,
                     Task {
+                        owner,
                         process: Some(process),
                         parent,
                         newborn: true,
@@ -404,6 +400,17 @@ impl Session {
         self.resume(tid, signal)
     }
 
+    fn owner(&self, process: &Process) -> io::Result<Arc<OwnedFd>> {
+        if let Some(task) = self.tasks.values().find(|task| {
+            task.process
+                .as_ref()
+                .is_some_and(|known| known.context.pid == process.context.pid)
+        }) {
+            return Ok(task.owner.clone());
+        }
+        system::open_process(process.context.pid).map(Arc::new)
+    }
+
     fn resume(&self, tid: i32, signal: i32) -> Result<(), CollectorError> {
         if let Err(error) = system::resume(tid, signal) {
             // A concurrent SIGKILL can remove a ptrace stop before continuation.
@@ -451,7 +458,7 @@ impl Collector for Session {
                         self.summary.stop_reason = StopReason::Exited;
                     }
                     self.summary.finished_at = Some(Utc::now());
-                    self.summary.elapsed_milliseconds = self.started.elapsed().as_millis();
+                    self.summary.elapsed_milliseconds = self.started.elapsed().as_millis() as u64;
                     return Ok(None);
                 }
                 Err(error) => return Err(error.into()),
@@ -462,8 +469,8 @@ impl Collector for Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        for tid in self.tasks.keys() {
-            system::kill(*tid);
+        for task in self.tasks.values() {
+            system::kill_process(&task.owner);
         }
         reap_owned();
     }
@@ -473,7 +480,11 @@ struct StartupGuard(Option<i32>);
 impl Drop for StartupGuard {
     fn drop(&mut self) {
         if let Some(tid) = self.0 {
-            system::kill(tid);
+            // SAFETY: the initial command has never been resumed and its
+            // terminal wait has not been consumed, so this PID cannot be reused.
+            unsafe {
+                libc::kill(tid, libc::SIGKILL);
+            }
             reap_owned();
         }
     }
@@ -496,7 +507,7 @@ fn reap_owned() {
     let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline {
         match system::wait_owned() {
-            Ok(Some((tid, status))) if libc::WIFSTOPPED(status) => system::kill(tid),
+            Ok(Some((tid, status))) if libc::WIFSTOPPED(status) => system::kill_stopped(tid),
             Ok(Some(_)) => {}
             Err(error) if error.raw_os_error() == Some(libc::ECHILD) => return,
             _ => std::thread::sleep(Duration::from_millis(1)),
@@ -683,6 +694,7 @@ mod tests {
         for mode in [
             "fresh",
             "existing",
+            "stream_destination",
             "thread",
             "udp",
             "failed_open",

@@ -30,7 +30,7 @@ automatically promote a candidate finding to a validated finding.
 ## Trust boundaries
 
 - Collectors report observations and their capability gaps.
-- Normalized events retain trustworthy provenance and process identity.
+- Normalized events retain source claims and validated process-identity relationships; authenticity is not independently established.
 - Deterministic rules create candidate findings and evidence references.
 - Evidence validation checks event references and explicit proof criteria.
 - Optional AI investigation operates through authorized, bounded read-only
@@ -40,7 +40,7 @@ automatically promote a candidate finding to a validated finding.
 
 - Current event processing is local, with no external model request.
 - Imported logs can contain sensitive file paths, usernames, and domains.
-- Future collectors should minimize collection and disclose dropped events.
+- Linux command capture retains metadata and discloses detected omissions and termination; total missed activity remains unknown.
 - Cloud AI, invasive monitoring, and raw payload inspection require explicit
   user consent and clear handling and retention policies.
 - No reported findings must not be presented as a clean bill of health when
@@ -51,7 +51,7 @@ or data loss prevention controls.
 
 ## Rust storage and import behavior
 
-Normalized observations are stored locally in SQLite. Imports are transactional;
+Normalized observations stay in local files, with optional SQLite history. Imports are transactional;
 identical replays are idempotent and conflicting event IDs fail without replacing
 evidence. New database and normalized-output files are owner-only on Unix. This
 is not encryption or protection against an attacker modifying the database file.
@@ -69,5 +69,19 @@ separate from stored observations; imported sensitivity labels are disclosed.
 
 Reports identify legacy events without provenance and observed sequence gaps.
 Total dropped events remain unknown. Neither an empty report nor zero observed
-gaps establishes complete monitoring. Native collection and evidence attestation
-remain unimplemented.
+gaps establishes complete monitoring. Evidence attestation remains unimplemented.
+
+Linux command recording is opt-in and scoped to a command it starts. It does not
+attach to pre-existing PIDs or change ptrace policy. A deadline or cancellation
+terminates that command tree; the collector is not a sandbox and does not prevent
+the command from performing its usual actions. Tracing changes timing, and briefly
+holding duplicate file descriptors can affect their close lifetime. Signal and
+job-control behavior differs from an interactive shell. The recording keeps
+metadata only, while the command's own stdout/stderr remains visible on stderr.
+
+Recording directories and files are owner-only and published without overwriting
+existing paths. The manifest preserves explicit cutoffs and detected omissions,
+even when a report filters out all events. Its SHA-256 detects inconsistency
+between the two files; anyone who can rewrite both can forge a consistent bundle.
+Keep the bundle for context: importing only `events.jsonl` into SQLite does not
+currently import the separate stop/omission manifest.

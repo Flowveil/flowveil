@@ -7,6 +7,40 @@ use std::net::{TcpStream, UdpSocket};
 use std::os::unix::process::CommandExt;
 
 fn transfer(mode: &str, path: &str, endpoint: &str, output: &str) {
+    if mode == "stream_destination" {
+        use std::ffi::{c_int, c_void};
+        use std::os::fd::AsRawFd;
+        extern "C" {
+            fn sendto(
+                fd: c_int,
+                buffer: *const c_void,
+                length: usize,
+                flags: c_int,
+                address: *const c_void,
+                address_length: u32,
+            ) -> isize;
+        }
+        let stream = TcpStream::connect(endpoint).unwrap();
+        let bytes = std::fs::read(path).unwrap();
+        let mut address = [0_u8; 16];
+        address[..2].copy_from_slice(&2_u16.to_ne_bytes());
+        address[2..4].copy_from_slice(&9_u16.to_be_bytes());
+        address[4..8].copy_from_slice(&[127, 0, 0, 1]);
+        // SAFETY: both buffers remain valid during this Linux sendto call.
+        // On a connected TCP socket the provided address is ignored.
+        let written = unsafe {
+            sendto(
+                stream.as_raw_fd(),
+                bytes.as_ptr().cast(),
+                bytes.len(),
+                0,
+                address.as_ptr().cast(),
+                address.len() as u32,
+            )
+        };
+        assert_eq!(written, bytes.len() as isize);
+        return;
+    }
     if mode == "udp" {
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         let bytes = std::fs::read(path).unwrap();

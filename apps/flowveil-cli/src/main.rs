@@ -1,9 +1,15 @@
 // Licensed under the Apache License, Version 2.0.
 
+mod record;
+
 use chrono::{DateTime, Utc};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use flowveil_collectors::{
-    capabilities, eslogger::EsloggerCollector, inventory, read_events_with_limits, Collector,
+    capabilities,
+    eslogger::EsloggerCollector,
+    inventory, read_events_with_limits,
+    recording::{command_limitations, read_recording, RecordingManifest},
+    Collector,
 };
 use flowveil_detection::audit_with_paths;
 use flowveil_events::{
@@ -17,6 +23,7 @@ use flowveil_storage::{EventPage, EventStore, DEFAULT_MAX_DB_BYTES};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Write};
 use std::path::PathBuf;
@@ -57,6 +64,11 @@ struct Input {
     events: Option<PathBuf>,
     #[arg(long, help = "Existing local SQLite event store")]
     db: Option<PathBuf>,
+    #[arg(
+        long,
+        help = "Recording directory containing events.jsonl and session.json"
+    )]
+    capture: Option<PathBuf>,
 }
 
 #[derive(Args, Default)]
@@ -87,6 +99,22 @@ impl Selection {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Observe a new noninteractive Linux command and its descendants.
+    Record {
+        #[arg(
+            long,
+            help = "New private recording directory; existing paths are never replaced"
+        )]
+        output: PathBuf,
+        #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=3600), help = "Maximum seconds; the owned command tree is killed at this deadline")]
+        duration: u64,
+        #[arg(long, default_value_t = 128, value_parser = clap::value_parser!(u16).range(1..=1024), help = "Maximum simultaneous traced processes and threads")]
+        max_tasks: u16,
+        #[arg(long, value_enum, default_value = "text")]
+        format: Format,
+        #[arg(last = true, required = true, num_args = 1.., allow_hyphen_values = true, help = "Command and arguments after --; arguments are not saved in events")]
+        command: Vec<OsString>,
+    },
     /// Audit the bundled synthetic example.
     Demo {
         #[command(flatten)]
@@ -181,18 +209,34 @@ enum Command {
     },
 }
 
-fn load(input: &Input, query: &EventQuery<'_>, limits: InputLimits) -> Result<EventBatch> {
+struct LoadedEvents {
+    batch: EventBatch,
+    recording: Option<RecordingManifest>,
+}
+
+fn load(input: &Input, query: &EventQuery<'_>, limits: InputLimits) -> Result<LoadedEvents> {
     query.validate()?;
     if let Some(path) = &input.db {
-        return Ok(EventStore::open_read_only(path)?.select_batch(query, limits)?);
+        return Ok(LoadedEvents {
+            batch: EventStore::open_read_only(path)?.select_batch(query, limits)?,
+            recording: None,
+        });
     }
-    let path = input.events.as_ref().ok_or("missing event source")?;
-    let events = read_events_with_limits(BufReader::new(File::open(path)?), limits)?;
+    let (events, recording) = if let Some(path) = &input.capture {
+        let recording = read_recording(path, limits)?;
+        (recording.events, Some(recording.manifest))
+    } else {
+        let path = input.events.as_ref().ok_or("missing event source")?;
+        (
+            read_events_with_limits(BufReader::new(File::open(path)?), limits)?,
+            None,
+        )
+    };
     let mut batch = EventBatch::new(events);
     batch.events.retain(|event| query.matches(event));
     batch.events.sort_by(flowveil_events::batch::event_order);
     retain_relevant_captures(&mut batch.captures, &batch.events);
-    Ok(batch)
+    Ok(LoadedEvents { batch, recording })
 }
 
 fn timeline(
@@ -201,16 +245,22 @@ fn timeline(
     limit: Option<usize>,
     after: Option<&str>,
     limits: InputLimits,
-) -> Result<EventPage> {
+) -> Result<(EventPage, Option<RecordingManifest>)> {
     if limit.is_some_and(|limit| limit == 0 || limit > limits.max_events) {
         return Err("--limit must be positive and no larger than --max-events".into());
     }
     if let (Some(path), Some(limit)) = (&input.db, limit) {
-        return Ok(EventStore::open_read_only(path)?.page(query, limit, after, limits)?);
+        return Ok((
+            EventStore::open_read_only(path)?.page(query, limit, after, limits)?,
+            None,
+        ));
     }
-    let EventBatch {
-        mut events,
-        mut captures,
+    let LoadedEvents {
+        batch: EventBatch {
+            mut events,
+            mut captures,
+        },
+        recording,
     } = load(input, query, limits)?;
     let total_events = events.len() as u64;
     if let Some(id) = after {
@@ -229,16 +279,23 @@ fn timeline(
         .filter(|_| has_more)
         .map(|event| event.event_id.clone());
     retain_relevant_captures(&mut captures, &events);
-    Ok(EventPage {
-        events,
-        captures,
-        total_events,
-        has_more,
-        next_after,
-    })
+    Ok((
+        EventPage {
+            events,
+            captures,
+            total_events,
+            has_more,
+            next_after,
+        },
+        recording,
+    ))
 }
 
-fn coverage(events: &[SecurityEvent], captures: &[CaptureCoverage]) -> Value {
+fn coverage(
+    events: &[SecurityEvent],
+    captures: &[CaptureCoverage],
+    recording: Option<&RecordingManifest>,
+) -> Value {
     let event_types: BTreeSet<_> = events
         .iter()
         .map(|event| {
@@ -272,7 +329,7 @@ fn coverage(events: &[SecurityEvent], captures: &[CaptureCoverage]) -> Value {
         gap_count_saturated |= gaps.checked_add(gap).is_none();
         gaps = gaps.saturating_add(gap);
     }
-    json!({
+    let mut result = json!({
         "mode": "imported", "live_collection": false,
         "event_types_present": event_types, "capture_sessions": sessions,
         "events_without_provenance": events.iter().filter(|e| e.source.is_none()).count(),
@@ -286,7 +343,17 @@ fn coverage(events: &[SecurityEvent], captures: &[CaptureCoverage]) -> Value {
             "Sequence gaps cover only observed records; zero does not establish lossless collection.",
             "No findings does not imply no risk. File opens, connection observations and byte counts do not prove content transfer."
         ]
-    })
+    });
+    if let Some(recording) = recording {
+        result["mode"] = json!("recorded_command");
+        result["recording"] = json!(recording);
+        result["metadata_failures"] = json!(recording.capture.metadata_failures);
+        result["limitations"]
+            .as_array_mut()
+            .unwrap()
+            .extend(command_limitations().iter().map(|value| json!(value)));
+    }
+    result
 }
 
 fn print_json(value: &impl serde::Serialize) -> Result<()> {
@@ -298,14 +365,17 @@ fn print_json(value: &impl serde::Serialize) -> Result<()> {
 }
 
 fn report(
-    batch: EventBatch,
+    loaded: LoadedEvents,
     window: i64,
     paths: &[String],
     format: Format,
     scope: &EventQuery<'_>,
 ) -> Result<()> {
-    let EventBatch { events, captures } = batch;
-    let event_coverage = coverage(&events, &captures);
+    let LoadedEvents {
+        batch: EventBatch { events, captures },
+        recording,
+    } = loaded;
+    let event_coverage = coverage(&events, &captures, recording.as_ref());
     let findings = audit_with_paths(&events, window, paths)?;
     if matches!(format, Format::Json) {
         #[derive(Serialize)]
@@ -342,6 +412,12 @@ fn report(
         );
     }
     println!("Coverage: {} observed sequence gap(s) across {} represented capture(s); completeness is unknown.", event_coverage["observed_sequence_gaps"], captures.len());
+    if let Some(recording) = recording {
+        println!(
+            "Recording ended: {:?}; detected metadata omissions: {}.",
+            recording.capture.stop_reason, recording.capture.metadata_failures
+        );
+    }
     println!("No findings does not imply no risk.");
     Ok(())
 }
@@ -356,13 +432,32 @@ fn run(cli: Cli) -> Result<()> {
         ..InputLimits::default()
     };
     match cli.command {
+        Command::Record {
+            output,
+            duration,
+            max_tasks,
+            format,
+            command,
+        } => record::run(
+            record::Options {
+                output,
+                duration,
+                max_tasks,
+                format,
+                command,
+            },
+            limits,
+        ),
         Command::Demo { output } => {
             let events = read_events_with_limits(
                 include_bytes!("../../../samples/synthetic-events.jsonl").as_slice(),
                 limits,
             )?;
             report(
-                EventBatch::new(events),
+                LoadedEvents {
+                    batch: EventBatch::new(events),
+                    recording: None,
+                },
                 30,
                 &[],
                 output.format,
@@ -424,8 +519,8 @@ fn run(cli: Cli) -> Result<()> {
             output,
         } => {
             let query = selection.query();
-            let page = timeline(&input, &query, limit, after.as_deref(), limits)?;
-            let event_coverage = coverage(&page.events, &page.captures);
+            let (page, recording) = timeline(&input, &query, limit, after.as_deref(), limits)?;
+            let event_coverage = coverage(&page.events, &page.captures, recording.as_ref());
             if matches!(output.format, Format::Json) {
                 #[derive(Serialize)]
                 struct Timeline<'a> {
@@ -454,6 +549,12 @@ fn run(cli: Cli) -> Result<()> {
                 page.events.len(),
                 page.total_events
             );
+            if let Some(recording) = recording {
+                println!(
+                    "Recording ended: {:?}; detected metadata omissions: {}.",
+                    recording.capture.stop_reason, recording.capture.metadata_failures
+                );
+            }
             for event in page.events {
                 println!(
                     "{} {} {} {} {}",
@@ -498,7 +599,7 @@ fn run(cli: Cli) -> Result<()> {
             if matches!(output.format, Format::Json) {
                 return print_json(
                     &json!({"platform": std::env::consts::OS, "version": env!("CARGO_PKG_VERSION"),
-                    "capabilities": capabilities(), "input_limits": limits, "default_max_db_bytes": DEFAULT_MAX_DB_BYTES, "native_permissions": "not_checked_no_native_collector"}),
+                    "capabilities": capabilities(), "input_limits": limits, "default_max_db_bytes": DEFAULT_MAX_DB_BYTES, "native_permissions": "checked_when_recording_starts"}),
                 );
             }
             println!(

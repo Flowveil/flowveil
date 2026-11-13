@@ -7,6 +7,7 @@ repository.workspace = true
 description = "Event import adapters and capability reporting for Flowveil"
 
 [dependencies]
+sha2.workspace = true
 flowveil-events = { path = "../flowveil-events" }
 serde.workspace = true
 serde_json.workspace = true

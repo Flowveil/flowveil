@@ -7,6 +7,7 @@ repository.workspace = true
 description = "Local-first runtime security auditing with inspectable evidence"
 
 [dependencies]
+sha2.workspace = true
 flowveil-events = { path = "../../crates/flowveil-events" }
 flowveil-detection = { path = "../../crates/flowveil-detection" }
 flowveil-collectors = { path = "../../crates/flowveil-collectors" }
@@ -16,3 +17,7 @@ serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 chrono.workspace = true
+
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))'.dependencies]
+libc.workspace = true
+signal-hook = { version = "0.4", default-features = false }

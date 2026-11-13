@@ -4,6 +4,7 @@ pub mod eslogger;
 pub mod inventory;
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 pub mod linux;
+pub mod recording;
 
 use flowveil_events::{
     limits::{InputBudget, InputLimits, LimitError},
@@ -26,9 +27,11 @@ pub fn capabilities() -> Vec<Capability> {
         Capability { name: "application.inventory", supported: cfg!(any(target_os = "macos", target_os = "linux")), limitations: "Directory snapshot only; no trust or signature assessment" },
         Capability { name: "events.jsonl", supported: true, limitations: "Imported events; completeness and authenticity are not independently verified" },
         Capability { name: "events.eslogger", supported: true, limitations: "Offline macOS log adapter: exec, fork, exit, open; no network events; output format may change" },
-        Capability { name: "process.monitor", supported: false, limitations: "Native live collection is not implemented" },
-        Capability { name: "file.monitor", supported: false, limitations: "Native live collection is not implemented" },
-        Capability { name: "network.monitor", supported: false, limitations: "Native live collection is not implemented" },
+        Capability { name: "command.record", supported: cfg!(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")), limitations: "On-demand launched command and descendants only; Linux 5.6+ and pidfd_getfd permission; selected file and Internet socket syscalls; bounded duration; tracing changes timing" },
+        Capability { name: "recording.read", supported: true, limitations: "Local recording bundle with SHA-256 consistency check and retained stop/omission metadata; not independently authenticated" },
+        Capability { name: "process.monitor", supported: false, limitations: "Continuous system-wide monitoring is not implemented; scoped command.record is separate" },
+        Capability { name: "file.monitor", supported: false, limitations: "Continuous system-wide monitoring is not implemented; scoped command.record is separate" },
+        Capability { name: "network.monitor", supported: false, limitations: "Continuous system-wide monitoring is not implemented; scoped command.record is separate" },
     ]
 }
 

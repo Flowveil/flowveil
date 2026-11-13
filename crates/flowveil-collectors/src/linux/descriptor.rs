@@ -13,6 +13,7 @@ pub(super) struct Descriptor {
     pub device: u64,
     pub path: Option<String>,
     pub internet_socket: bool,
+    pub connection_mode: bool,
 }
 
 impl Descriptor {
@@ -34,12 +35,18 @@ impl Descriptor {
         } else {
             false
         };
+        let connection_mode = internet_socket
+            && matches!(
+                socket_type(&handle)?,
+                libc::SOCK_STREAM | libc::SOCK_SEQPACKET
+            );
         let result = Self {
             handle,
             inode: stat.st_ino,
             device: stat.st_dev,
             path: path.starts_with('/').then_some(path),
             internet_socket,
+            connection_mode,
         };
         if !result.still_matches(tid, descriptor) {
             return Err(io::Error::other(
@@ -59,6 +66,29 @@ impl Descriptor {
     pub fn peer(&self) -> io::Result<Option<String>> {
         socket_address(&self.handle, true)
     }
+}
+
+fn socket_type(handle: &OwnedFd) -> io::Result<i32> {
+    let mut kind: libc::c_int = 0;
+    let mut length = size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: the output is an aligned integer of the supplied size. SO_TYPE is
+    // read-only metadata and does not consume queued data or pending errors.
+    let result = unsafe {
+        libc::getsockopt(
+            handle.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_TYPE,
+            (&mut kind as *mut libc::c_int).cast(),
+            &mut length,
+        )
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if length as usize != size_of::<libc::c_int>() {
+        return Err(io::Error::other("unexpected socket-type metadata size"));
+    }
+    Ok(kind)
 }
 
 fn socket_address(handle: &OwnedFd, peer: bool) -> io::Result<Option<String>> {

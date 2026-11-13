@@ -1,16 +1,17 @@
 # Architecture
 
-Flowveil is a Rust workspace. The CLI imports observations, validates event
-identities, optionally persists them in SQLite, and produces timelines or
-candidate findings. Native live collectors and AI investigation remain planned.
+Flowveil is a Rust workspace. The CLI records scoped Linux commands or imports
+observations, validates event identities, optionally persists events in SQLite,
+and produces timelines or candidate findings. Native macOS collectors and AI
+investigation remain planned.
 
 ## Personal-use scope
 
 Flowveil targets individuals investigating their own computers. The primary
 workflow is one on-demand audit, local event files, and an inspectable report.
 It must work without account setup, external services, mandatory AI, or a
-resident background process. Future live sessions should have an explicit
-application scope, duration, cancellation path, and resource limits.
+resident background process. Linux command sessions have an explicit command
+scope, duration, cancellation path, and resource limits.
 
 SQLite is an optional persistence path. It runs inside the CLI process and is
 opened only for explicit database operations; normal JSONL audits do not need a
@@ -25,11 +26,12 @@ Native macOS permission and event-coverage checks remain a separate requirement.
 Batch input is admitted under explicit encoded-byte, event-count, and per-record
 budgets before deserialization or retention. SQLite writers cap database growth;
 older evidence is never deleted automatically. These bounds limit input-driven
-memory growth but are not an exact RSS quota. Native collection still requires
-separate measurements and cancellation support.
+memory growth but are not an exact RSS quota. Tracing overhead depends on the
+command's syscall frequency; cancellation and cleanup have native regressions.
 
 ```mermaid
 flowchart TD
+    L[Owned Linux command] --> N
     A[JSONL events] --> C[flowveil-events: validation]
     B[Offline macOS eslogger capture] --> N[flowveil-collectors: normalization]
     N --> C
@@ -46,10 +48,10 @@ flowchart TD
 | Crate | Responsibility | Excluded responsibilities |
 | --- | --- | --- |
 | `flowveil-events` | Versioned observations, process context, source, outcome, validation | OS access, storage, risk decisions |
-| `flowveil-collectors` | Pull-based event interface, JSONL and eslogger adapters, directory inventory, capability disclosure | Privilege escalation, blocking actions, risk scoring |
+| `flowveil-collectors` | Pull-based event interface, Linux command capture, JSONL and eslogger adapters, recording validation, inventory | Privilege escalation, blocking unrelated processes, risk scoring |
 | `flowveil-storage` | Transactional SQLite import, replay detection, chronological queries | Evidence attestation, classification |
 | `flowveil-detection` | Session-scoped correlation and explicit path policy | Collecting payloads, declaring verified exfiltration |
-| `flowveil` | CLI orchestration, timelines, reports | Privileged OS monitoring |
+| `flowveil` | CLI orchestration, private recording publication, timelines, reports | System-wide privileged monitoring |
 
 The `Collector::next_event` contract replaces the original snapshot-only
 interface. JSONL parsing and eslogger normalization consume records incrementally.
@@ -144,5 +146,19 @@ which content was transmitted. Cross-process causality is not inferred.
 macOS Endpoint Security and Network Extension will provide native events after
 signing, entitlements, deployment, and permission validation. The current
 eslogger importer is a developer tool for offline evidence, not a production
-collector. Linux native adapters will use the same event contract. A future
-agent must add bounded queues, cancellation, event-loss accounting, and local IPC.
+collector. Linux x86_64 GNU command capture uses a dedicated Rust worker thread
+and `ptrace`. Only that thread's command tree is waited for; a one-event channel
+bounds buffering. Stable pidfds identify owned process groups for termination,
+and `PTRACE_O_EXITKILL` protects against tracer-thread exit. A stalled consumer,
+error or dropped collector cannot keep a command running indefinitely.
+
+The collector reads only bounded path/address and process metadata. Descriptor
+copies are queried with `stat`/socket metadata calls, never payload reads or writes.
+File/descriptor races cause detected omissions rather than guessed attribution.
+The CLI streams events into a private temporary directory and atomically publishes
+`events.jsonl` plus `session.json` using no-replace rename. The manifest records
+limits, exit/cutoff state, detected metadata omissions and a content digest.
+Portable readers validate it before filtering, retaining context in the report.
+Plain JSONL/SQLite event imports do not currently retain this separate manifest;
+use `--capture` when its lifecycle and omission context matters. No daemon or
+local IPC service is required. See [Linux collection](linux-collection.md).

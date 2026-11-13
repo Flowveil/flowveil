@@ -101,4 +101,30 @@ limits, stalled consumers, and cleanup without reaping unrelated children.
 Payload, argument and environment markers are asserted absent from events;
 metadata queries must leave file offsets and queued socket data unchanged.
 This is an on-demand diagnostic collector, not a passive system-wide monitor.
-The public CLI and recording bundle workflow are being integrated separately.
+The `record` CLI publishes a private events/manifest bundle. CLI regressions
+exercise real file-to-loopback correlation, existing connections, cancellation,
+cutoffs, permissions, output races, corruption and budget rollback. After a
+cancellation race was reproduced, termination was switched to stable process
+handles and queued stops are skipped during cleanup; 100 consecutive focused
+cancellation/task-limit runs are used to check the fix.
+
+A release-build command-capture measurement on the same Linux host used an
+optimized Rust program that opened one 10,000-byte temporary file and issued
+10,000 one-byte reads. `/usr/bin/time -v` measured the whole command invocation
+(maximum RSS is a peak across the command tree, not summed concurrent memory).
+The single release binary was 4,831,936 bytes, including bundled SQLite.
+
+| Operation | Elapsed seconds | Maximum RSS | Evidence |
+| --- | ---: | ---: | --- |
+| Record `/bin/true` | 0.032 | 3.92 MiB | Natural exit |
+| Untraced 10,000 reads | 0.0035 | 1.90 MiB | Baseline dominated by launch overhead |
+| Record 10,000 reads | 3.455 | 4.00 MiB | 10,019 events, 8,052,737 encoded bytes, zero detected metadata omissions |
+| Audit that recording | 0.076 | 21.74 MiB | Complete bounded input |
+| Timeline first 20 recording events | 0.077 | 21.72 MiB | Whole bundle validated before paging |
+
+This deliberately syscall-heavy microbenchmark demonstrates substantial tracing
+overhead, despite bounded collector memory. It is not representative of all
+applications and is not a low-overhead monitoring claim. JSONL/bundle timeline
+pages still validate and retain the admitted input; indexed SQLite history has
+different page-loading behavior and currently does not import the separate
+recording manifest.

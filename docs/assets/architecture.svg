@@ -52,7 +52,7 @@
     </g>
     <g fill="#B4C4DC" font-size="13">
       <text x="66" y="235">JSONL / offline macOS logs</text>
-      <text x="66" y="256">Native collectors planned</text>
+      <text x="66" y="256">Scoped Linux command capture</text>
       <text x="336" y="235">Typed security events</text>
       <text x="336" y="256">Process, source &amp; outcome</text>
       <text x="606" y="235">Deterministic rules</text>

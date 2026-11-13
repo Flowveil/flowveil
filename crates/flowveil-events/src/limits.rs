@@ -1,6 +1,6 @@
 // Licensed under the Apache License, Version 2.0.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub const DEFAULT_MAX_EVENTS: usize = 20_000;
@@ -8,7 +8,7 @@ pub const DEFAULT_MAX_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_RECORD_BYTES: usize = 256 * 1024;
 
 /// Bounds encoded input and retained record count, not exact process RSS.
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct InputLimits {
     pub max_events: usize,
     pub max_bytes: usize,

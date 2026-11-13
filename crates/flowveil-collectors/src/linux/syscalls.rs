@@ -287,9 +287,16 @@ pub(super) fn finish(tid: i32, pending: Pending, result: i64) -> io::Result<Opti
                     return Ok(None);
                 }
                 let peer = descriptor.peer()?;
-                if original_peer.is_some() && original_peer != peer {
+                if original_peer != peer {
                     return Err(changed());
                 }
+                // Connection-mode sendto/sendmsg can ignore a supplied address.
+                // Attribute successful stream I/O to its checked actual peer.
+                let destination = if descriptor.connection_mode {
+                    None
+                } else {
+                    destination
+                };
                 let (resource, basis) = match (destination, peer) {
                     (Some(destination), _) => (destination, "syscall_destination"),
                     (None, Some(peer)) => (peer, "socket_peer"),

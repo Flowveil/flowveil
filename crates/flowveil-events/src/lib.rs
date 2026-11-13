@@ -177,6 +177,8 @@ impl SecurityEvent {
         for field in [
             "bytes_sent",
             "bytes_received",
+            "bytes_read",
+            "bytes_written",
             "source_sequence_gap",
             "open_flags",
             "device",
