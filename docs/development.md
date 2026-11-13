@@ -90,3 +90,15 @@ After capture context was included, the same 20-event page summarized its full
 30,000-event capture in 0.42 s at 7.12 MiB peak RSS. The extra work scans indexed
 metadata to retain coverage from other applications; the report still contains
 only 20 event payloads. This is a separate single-run observation on the same host.
+
+The Linux x86_64 GNU collector library now has real, command-owned `ptrace`
+regressions. These require Linux 5.6 or newer and permission to use
+`pidfd_getfd` on an owned tracee. They run only temporary test programs,
+`/bin/sh`, `/bin/true`, `/bin/sleep`, and loopback sockets. They cover file and
+socket metadata, descriptor reuse, existing connections, UDP, threads,
+non-leader exec, forks, failed operations, cancellation, deadlines, task
+limits, stalled consumers, and cleanup without reaping unrelated children.
+Payload, argument and environment markers are asserted absent from events;
+metadata queries must leave file offsets and queued socket data unchanged.
+This is an on-demand diagnostic collector, not a passive system-wide monitor.
+The public CLI and recording bundle workflow are being integrated separately.

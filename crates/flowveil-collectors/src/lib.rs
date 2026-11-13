@@ -2,6 +2,8 @@
 
 pub mod eslogger;
 pub mod inventory;
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+pub mod linux;
 
 use flowveil_events::{
     limits::{InputBudget, InputLimits, LimitError},

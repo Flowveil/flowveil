@@ -22,3 +22,4 @@ thiserror = "2"
 clap = { version = "4", features = ["derive"] }
 rusqlite = { version = "0.37", features = ["bundled", "limits"] }
 tempfile = "3"
+libc = "0.2"
