@@ -57,7 +57,7 @@ do not establish a trusted application identity.
 
 | Event | Attributes |
 | --- | --- |
-| `file.access` | `operation=read` or `open`; optional legacy `sensitivity=high`; `path_truncated=true` excludes matching; `read_capable=false` excludes opens |
+| `file.access` | `operation=read` or `open`; optional legacy `sensitivity=high`; `path_truncated=true` excludes matching; `read_capable=false` excludes opens; `bytes_read=0` excludes reads |
 | `network.connect` | `direction=outbound` |
 | `network.transfer` | `direction=outbound`, positive integer `bytes_sent` |
 
@@ -79,6 +79,12 @@ Missing mode metadata stays unknown, preserving older imports. A true value
 describes the observed open mode, not a completed read. Opens explicitly marked
 false remain visible in timelines but do not start a sensitive-read correlation
 or replace earlier eligible access evidence.
+
+A read explicitly returning zero bytes does not trigger a candidate or replace
+an earlier eligible access. This keeps an end-of-file check from becoming the
+cited evidence when actual data was read just before it. Older read observations
+without byte counts remain eligible but do not establish a measured transfer.
+All zero-byte events stay in the timeline.
 
 The eslogger adapter also retains selected open flags, device/inode, path
 truncation, signing metadata, and wait status when available. It drops command

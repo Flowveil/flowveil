@@ -151,6 +151,9 @@ path components without resolving paths on the analyst's machine. Imported
 Failed/attempted operations, truncated file paths and opens whose normalized mode
 does not permit reading do not trigger these rules. Collectors interpret OS flag
 encodings; the core consumes the optional boolean `read_capable`.
+Reads with an explicitly zero `bytes_read` also stay out of correlation, so an
+end-of-file check cannot replace earlier actual read evidence. Missing byte counts
+remain unknown rather than being treated as zero.
 Byte observations can describe existing connections, but neither rule proves
 which content was transmitted. Cross-process causality is not inferred.
 

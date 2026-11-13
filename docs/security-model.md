@@ -73,7 +73,9 @@ activity, including on existing connections. Byte counts do not identify content
 Both rules require the same application, process instance, and capture session,
 and skip explicitly failed or attempted operations. An open whose normalized
 mode explicitly forbids reading does not trigger either rule; missing mode
-metadata remains unknown. Path classification is
+metadata remains unknown. Reads explicitly returning zero bytes are also
+excluded, preserving earlier eligible access evidence instead of citing an
+end-of-file check. Path classification is
 separate from stored observations; imported sensitivity labels are disclosed.
 
 Reports identify legacy events without provenance and observed sequence gaps.

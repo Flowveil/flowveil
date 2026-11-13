@@ -63,6 +63,18 @@ impl Drop for BoundaryMetadata {
 }
 
 fn transfer(mode: &str, path: &str, endpoint: &str, output: &str) {
+    if mode == "eof_read" {
+        use std::io::Read;
+        let mut file = std::fs::File::open(path).unwrap();
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).unwrap();
+        assert_eq!(file.read(&mut [0_u8; 1]).unwrap(), 0);
+        TcpStream::connect(endpoint)
+            .unwrap()
+            .write_all(&bytes)
+            .unwrap();
+        return;
+    }
     if matches!(mode, "write_only" | "path_only") {
         use std::ffi::CString;
         use std::os::fd::FromRawFd;

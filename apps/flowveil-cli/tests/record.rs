@@ -314,7 +314,7 @@ fn real_command_recordings_respect_open_modes_and_network_evidence() {
     let local_output = directory.path().join("local-output");
     let content = "LOCAL-TEST-DATA";
     std::fs::write(&input, content).unwrap();
-    for mode in ["write_only", "path_only", "fresh", "existing"] {
+    for mode in ["write_only", "path_only", "eof_read", "fresh", "existing"] {
         let read_capable = !matches!(mode, "write_only" | "path_only");
         let expected_body = if read_capable {
             content
@@ -367,7 +367,7 @@ fn real_command_recordings_respect_open_modes_and_network_evidence() {
             findings
                 .iter()
                 .any(|finding| finding["rule_id"] == "FV-PRIV-001"),
-            mode == "fresh"
+            matches!(mode, "fresh" | "eof_read")
         );
         let timeline = success(&[
             "timeline",
@@ -386,8 +386,21 @@ fn real_command_recordings_respect_open_modes_and_network_evidence() {
             .unwrap();
         assert_eq!(opened["attributes"]["read_capable"], read_capable);
         assert_eq!(std::fs::read_to_string(&input).unwrap(), content);
+        if mode == "eof_read" {
+            assert!(events.iter().any(|event| {
+                event["resource"] == input.to_str().unwrap()
+                    && event["attributes"]["operation"] == "read"
+                    && event["attributes"]["bytes_read"] == 0
+            }));
+        }
         for finding in findings {
             assert_eq!(finding["status"], "candidate");
+            let access = events
+                .iter()
+                .find(|event| event["event_id"] == finding["evidence_event_ids"][0])
+                .unwrap();
+            assert_eq!(access["attributes"]["operation"], "read");
+            assert!(access["attributes"]["bytes_read"].as_u64().unwrap() > 0);
             for id in finding["evidence_event_ids"].as_array().unwrap() {
                 assert!(events.iter().any(|event| event["event_id"] == *id));
             }

@@ -77,6 +77,15 @@ pub fn audit_with_paths(
             if !matches!(event.attribute("operation"), Some("read" | "open")) {
                 continue;
             }
+            if event.attribute("operation") == Some("read")
+                && event
+                    .attributes
+                    .get("bytes_read")
+                    .and_then(serde_json::Value::as_u64)
+                    == Some(0)
+            {
+                continue;
+            }
             if event.attribute("operation") == Some("open")
                 && event
                     .attributes
@@ -315,6 +324,28 @@ mod tests {
         let findings = audit(&events, 30).unwrap();
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].evidence_event_ids, ["earlier-read", "evt-02"]);
+    }
+
+    #[test]
+    fn zero_byte_reads_do_not_replace_actual_reads_or_start_a_candidate() {
+        let mut events = fixture();
+        events.truncate(2);
+        events[0].attributes.insert("bytes_read".into(), json!(42));
+        let mut eof = events[0].clone();
+        eof.event_id = "end-of-file".into();
+        eof.timestamp += Duration::seconds(1);
+        eof.source.as_mut().unwrap().sequence = Some(2);
+        eof.attributes.insert("bytes_read".into(), json!(0));
+        events[1].source.as_mut().unwrap().sequence = Some(3);
+        events.push(eof);
+        let findings = audit(&events, 30).unwrap();
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].evidence_event_ids, ["evt-01", "evt-02"]);
+        events.remove(0);
+        assert!(audit(&events, 30).unwrap().is_empty());
+        // Older imports can report a read without measuring its byte count.
+        events[1].attributes.remove("bytes_read");
+        assert_eq!(audit(&events, 30).unwrap().len(), 1);
     }
 
     #[test]
