@@ -20,7 +20,7 @@ ends quietly with status 0. Invalid inputs and other output failures still retur
 | `report --events PATH` / `--db PATH` / `--capture DIR --output PATH` | Export a standalone offline HTML evidence report |
 | `demo [--format json]` | Audit bundled synthetic events |
 | `doctor [--probe] [--format json]` | Report capabilities; optional bounded native access check |
-| `scan [--root PATH] [--format json]` | Inventory application directory entries; `--root` is repeatable |
+| `scan [--root PATH] [--max-entries N] [--format json]` | Bounded application directory inventory; `--root` is repeatable |
 | `normalize --input PATH --output PATH --session ID [--synthetic]` | Convert an offline eslogger capture to schema 1.1 JSONL |
 | `ingest --events PATH --db PATH [--format json]` | Atomically import JSONL into SQLite |
 | `migrate --db PATH [--max-db-bytes N]` | Transactionally upgrade an existing history for indexed queries |
@@ -37,6 +37,19 @@ Its JSON `native_probe.status` is `available`, `failed` or `unsupported`, with a
 reason. This checks that command in the current environment, not every target's
 permissions or complete file/network coverage. Diagnostic status is reported in
 the output; the doctor command itself returns 0 after reporting it.
+
+## Application inventory
+
+`scan` examines only immediate entries in the selected directories. It never
+reads application manifests or executes their commands. The default cap is
+20,000 filesystem entries, counting requested roots, unmatched entries and
+repeated visits. Use `--max-entries N` to change it. `--max-bytes` caps the sum
+of JSON-encoded application records and warning strings retained in memory;
+it excludes report framing and static capability text. A limit failure returns
+2 before any inventory output. Duplicate absolute paths share one retained
+record. Paths that cannot be represented in UTF-8 are skipped with a warning.
+The JSON includes `entries_examined` and the limits used; missing or inaccessible
+roots remain explicit warnings, not evidence that no applications exist there.
 
 ## Record a command
 
@@ -203,6 +216,8 @@ arguments, malformed observations, conflicting evidence, or execution failure.
 | --- | --- | --- |
 | Input events per command | 20,000 | `--max-events N` |
 | Encoded input bytes | 16 MiB | `--max-bytes N` |
+| Inventory filesystem entries, including roots and unmatched entries | 20,000 | `scan --max-entries N` |
+| Retained inventory metadata bytes | 16 MiB | `--max-bytes N` |
 | Single encoded record | 256 KiB | Fixed CLI limit |
 | Normalized or recorded event bytes | 16 MiB | Shares `--max-bytes N` |
 | Command capture duration | 30 seconds | `record --duration N` (maximum 3600) |

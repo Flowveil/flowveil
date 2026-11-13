@@ -41,7 +41,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 struct Cli {
     #[arg(long, global = true, default_value_t = DEFAULT_MAX_EVENTS, help = "Maximum input events; exceeding this fails instead of truncating")]
     max_events: usize,
-    #[arg(long, global = true, default_value_t = DEFAULT_MAX_BYTES, help = "Maximum input bytes and normalized output bytes")]
+    #[arg(long, global = true, default_value_t = DEFAULT_MAX_BYTES, help = "Maximum event input/output bytes or retained inventory metadata bytes")]
     max_bytes: usize,
     #[command(subcommand)]
     command: Command,
@@ -211,6 +211,8 @@ enum Command {
             help = "Directory to inventory; repeatable; defaults to platform application roots"
         )]
         root: Vec<PathBuf>,
+        #[arg(long, default_value_t = inventory::DEFAULT_MAX_ENTRIES, help = "Maximum filesystem entries examined, including requested roots and unmatched entries")]
+        max_entries: usize,
         #[command(flatten)]
         output: Output,
     },
@@ -646,22 +648,31 @@ fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Command::Scan { root, output } => {
+        Command::Scan {
+            root,
+            max_entries,
+            output,
+        } => {
             let roots = if root.is_empty() {
                 inventory::default_roots()
             } else {
                 root
             };
-            let result = inventory::inventory(&roots);
+            let inventory_limits = inventory::InventoryLimits {
+                max_entries,
+                max_bytes: cli.max_bytes,
+            };
+            let result = inventory::inventory_with_limits(&roots, inventory_limits)?;
             if matches!(output.format, Format::Json) {
                 return print_json(
                     &json!({"schema_version": "1.1", "type": "inventory", "platform": std::env::consts::OS,
-                    "applications": result.applications, "warnings": result.warnings, "capabilities": capabilities()}),
+                    "applications": result.applications, "warnings": result.warnings, "entries_examined": result.entries_examined,
+                    "limits": inventory_limits, "capabilities": capabilities()}),
                 );
             }
             display::line(format_args!(
-                "Found {} application entries; directory inventory only.",
-                result.applications.len()
+                "Found {} application entries after examining {} filesystem entries; directory inventory only.",
+                result.applications.len(), result.entries_examined
             ))?;
             for application in result.applications {
                 display::line(format_args!(

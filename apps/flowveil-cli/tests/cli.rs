@@ -682,3 +682,42 @@ fn other_stdout_failures_are_reported_without_panicking() {
         assert!(!error.contains("panicked"));
     }
 }
+
+#[test]
+fn directory_inventory_has_entry_and_metadata_limits_before_printing() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("Example.desktop"), "Exec=never-run-this").unwrap();
+    std::fs::write(root.path().join("unmatched"), "not read").unwrap();
+    for (flag, limit) in [
+        ("--max-entries", "0"),
+        ("--max-entries", "2"),
+        ("--max-bytes", "1"),
+    ] {
+        let output = run(&[
+            "scan",
+            "--root",
+            root.path().to_str().unwrap(),
+            flag,
+            limit,
+            "--format",
+            "json",
+        ]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("inventory"));
+    }
+    let result = success(&[
+        "scan",
+        "--root",
+        root.path().to_str().unwrap(),
+        "--max-entries",
+        "3",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(result["applications"].as_array().unwrap().len(), 1);
+    assert_eq!(result["entries_examined"], 3);
+    assert_eq!(result["limits"]["max_entries"], 3);
+}
