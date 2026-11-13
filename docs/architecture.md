@@ -73,6 +73,12 @@ so PID reuse and execution-image changes cannot silently join unrelated events.
 `exec.target` identifies the new executable; `fork.child` identifies the child.
 Parent relationships are recorded, not treated as proof of interprocess data flow.
 
+The Linux collector assigns a new session-scoped instance whenever it acquires
+an observed process lifetime. All live tasks in that process share the instance
+and stable pidfd; exec preserves it, including exec from a non-leader thread.
+Kernel start ticks and PID remain checked metadata, not the sole identity key,
+so retiring a lifetime cannot allow a later same-tick PID reuse to join it.
+
 The current application ID in eslogger imports is the executable path, not a
 verified bundle identity. Signing metadata is retained as reported, without an
 independent trust assessment. Native bundle/helper attribution remains future work.

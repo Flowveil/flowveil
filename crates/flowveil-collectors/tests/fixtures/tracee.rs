@@ -77,7 +77,14 @@ fn transfer(mode: &str, path: &str, endpoint: &str, output: &str) {
 fn main() {
     let args: Vec<_> = std::env::args().collect();
     let mode = &args[1];
+    if mode == "thread_lifecycle" {
+        std::thread::spawn(|| {}).join().unwrap();
+        return;
+    }
     if mode == "thread_exec" {
+        // Keep the leader's and new thread's start ticks distinct so an exec
+        // regression cannot hide behind coarse kernel timestamp resolution.
+        std::thread::sleep(std::time::Duration::from_millis(30));
         std::thread::spawn(|| {
             let error = std::process::Command::new("/bin/true").exec();
             panic!("exec failed: {error}");

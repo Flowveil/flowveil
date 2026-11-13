@@ -11,7 +11,7 @@ pub(super) struct Process {
     pub start_ticks: u64,
 }
 
-pub(super) fn snapshot(tid: i32, session: &str, parent: Option<&Process>) -> io::Result<Process> {
+pub(super) fn snapshot(tid: i32, instance: &str, parent: Option<&Process>) -> io::Result<Process> {
     let status = read_bounded(&format!("/proc/{tid}/status"))?;
     let pid = status_number(&status, "Tgid:", 0)?;
     let user_id = status_number(&status, "Uid:", 1)?;
@@ -22,16 +22,20 @@ pub(super) fn snapshot(tid: i32, session: &str, parent: Option<&Process>) -> io:
         .into_string()
         .map_err(|_| io::Error::other("non-UTF8 executable identity"))?;
     Ok(Process {
-        instance: format!("{session}:{pid}:{start_ticks}"),
+        instance: instance.into(),
         context: ProcessContext {
             pid,
             executable,
-            parent_instance_id: parent
-                .filter(|parent| parent.context.pid != pid)
-                .map(|parent| parent.instance.clone()),
+            parent_instance_id: parent.and_then(|parent| {
+                if parent.context.pid == pid {
+                    return parent.context.parent_instance_id.clone();
+                }
+                Some(parent.instance.clone())
+            }),
             user_id: Some(user_id),
-            // Boot-relative ticks establish identity without guessing a wall-clock
-            // start time from mutable clock offsets.
+            // Boot-relative ticks are retained as metadata, without guessing a
+            // wall-clock start time from mutable clock offsets. The capture
+            // assigns a distinct instance to each observed process lifetime.
             started_at: None,
         },
         start_ticks,

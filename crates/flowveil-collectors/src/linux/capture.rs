@@ -35,7 +35,7 @@ pub use crate::recording::{CaptureSummary, StopReason};
 
 struct Task {
     owner: Arc<OwnedFd>,
-    process: Option<Process>,
+    process: Process,
     parent: Option<Process>,
     newborn: bool,
     pending: Option<Pending>,
@@ -48,6 +48,7 @@ pub(super) struct Session {
     events: VecDeque<SecurityEvent>,
     summary: CaptureSummary,
     sequence: u64,
+    process_sequence: u64,
     started: Instant,
     deadline: Instant,
     cleanup_deadline: Option<Instant>,
@@ -115,7 +116,7 @@ impl Session {
             return Err(invalid("unexpected command startup stop"));
         }
         system::options(root)?;
-        let process = process::snapshot(root, &options.session_id, None)?;
+        let process = process::snapshot(root, &format!("{}:process:1", options.session_id), None)?;
         system::duplicate_fd(process.context.pid, 2).map_err(|error| invalid(&format!(
             "command capture requires pidfd_getfd access (Linux 5.6+ and ptrace permission): {error}"
         )))?;
@@ -139,6 +140,7 @@ impl Session {
                 elapsed_milliseconds: 0,
             },
             sequence: 0,
+            process_sequence: 1,
             started,
             deadline: started + options.duration,
             cleanup_deadline: None,
@@ -151,7 +153,7 @@ impl Session {
             root,
             Task {
                 owner,
-                process: Some(process),
+                process,
                 parent: None,
                 newborn: false,
                 pending: None,
@@ -246,15 +248,11 @@ impl Session {
                 self.summary.metadata_failures += 1;
                 return Ok(());
             };
-            let Some(process) = task.process else {
-                self.summary.metadata_failures += 1;
-                return Ok(());
-            };
-            let others = self.tasks.values().any(|task| {
-                task.process
-                    .as_ref()
-                    .is_some_and(|other| other.context.pid == process.context.pid)
-            });
+            let process = task.process;
+            let others = self
+                .tasks
+                .values()
+                .any(|task| task.process.instance == process.instance);
             if !others {
                 self.emit(
                     &process,
@@ -275,16 +273,35 @@ impl Session {
             system::kill_stopped(tid);
             return Ok(());
         }
+        let signal = libc::WSTOPSIG(status);
+        let event = status >> 16;
+        if event == libc::PTRACE_EVENT_EXEC {
+            let former_tid = i32::try_from(system::event_message(tid)?)
+                .map_err(|_| invalid("former exec TID exceeds supported range"))?;
+            if former_tid != tid {
+                let task = self
+                    .tasks
+                    .remove(&former_tid)
+                    .ok_or_else(|| invalid("exec for an untracked former task"))?;
+                self.tasks.insert(tid, task);
+            }
+            let process = self.refresh_process(tid)?;
+            let task = self.tasks.get_mut(&tid).unwrap();
+            task.process = process.clone();
+            task.pending = None;
+            task.newborn = false;
+            self.emit(&process, tid, EventType::ProcessExec, BTreeMap::new());
+            return self.resume(tid, 0);
+        }
         if !self.tasks.contains_key(&tid) {
             // An auto-attached child can report its initial stop before its
             // parent's fork event, or after that parent has been killed.
-            let process = process::snapshot(tid, &self.summary.session_id, None)?;
-            let owner = self.owner(&process)?;
+            let (process, owner) = self.new_process(tid, None)?;
             self.tasks.insert(
                 tid,
                 Task {
                     owner,
-                    process: Some(process),
+                    process,
                     parent: None,
                     newborn: true,
                     pending: None,
@@ -299,27 +316,24 @@ impl Session {
             system::kill_stopped(tid);
             return Ok(());
         }
-        let signal = libc::WSTOPSIG(status);
-        let event = status >> 16;
         if matches!(
             event,
             libc::PTRACE_EVENT_FORK | libc::PTRACE_EVENT_VFORK | libc::PTRACE_EVENT_CLONE
         ) {
             let child = i32::try_from(system::event_message(tid)?)
                 .map_err(|_| invalid("child PID exceeds supported range"))?;
-            let parent = self.tasks.get(&tid).and_then(|task| task.process.clone());
-            let process = process::snapshot(child, &self.summary.session_id, parent.as_ref())?;
-            let owner = self.owner(&process)?;
+            let parent = self.tasks.get(&tid).map(|task| task.process.clone());
+            let (process, owner) = self.new_process(child, parent.as_ref())?;
             if let Some(task) = self.tasks.get_mut(&child) {
                 task.owner = owner;
-                task.process = Some(process);
+                task.process = process;
                 task.parent = parent;
             } else {
                 self.tasks.insert(
                     child,
                     Task {
                         owner,
-                        process: Some(process),
+                        process,
                         parent,
                         newborn: true,
                         pending: None,
@@ -332,30 +346,13 @@ impl Session {
             }
             return self.resume(tid, 0);
         }
-        if event == libc::PTRACE_EVENT_EXEC {
-            let former_tid = system::event_message(tid)? as i32;
-            if former_tid != tid {
-                if let Some(task) = self.tasks.remove(&former_tid) {
-                    self.tasks.insert(tid, task);
-                }
-            }
-            let parent = self.tasks.get(&tid).and_then(|task| task.parent.clone());
-            let process = process::snapshot(tid, &self.summary.session_id, parent.as_ref())?;
-            self.tasks
-                .get_mut(&tid)
-                .ok_or_else(|| invalid("exec for an untracked task"))?
-                .process = Some(process.clone());
-            self.emit(&process, tid, EventType::ProcessExec, BTreeMap::new());
-            return self.resume(tid, 0);
-        }
         if self.tasks.get(&tid).is_some_and(|task| task.newborn) {
-            let parent = self.tasks.get(&tid).and_then(|task| task.parent.clone());
-            let process = process::snapshot(tid, &self.summary.session_id, parent.as_ref())?;
-            let is_process = parent
-                .as_ref()
-                .is_none_or(|parent| parent.context.pid != process.context.pid);
+            let process = self.refresh_process(tid)?;
+            // A thread's initial stop can arrive before its parent's clone
+            // notification. Missing parent metadata does not make it a process.
+            let is_process = tid as u32 == process.context.pid;
             let task = self.tasks.get_mut(&tid).unwrap();
-            task.process = Some(process.clone());
+            task.process = process.clone();
             task.newborn = false;
             if is_process {
                 self.emit(&process, tid, EventType::ProcessFork, BTreeMap::new());
@@ -367,14 +364,10 @@ impl Session {
                 system::SyscallStop::Entry { number, arguments } => {
                     self.tasks.get_mut(&tid).unwrap().pending = None;
                     if syscalls::interesting(number) {
-                        let parent = self.tasks.get(&tid).and_then(|task| task.parent.clone());
-                        let pending =
-                            process::snapshot(tid, &self.summary.session_id, parent.as_ref())
-                                .and_then(|process| {
-                                    self.tasks.get_mut(&tid).unwrap().process =
-                                        Some(process.clone());
-                                    syscalls::begin(tid, number, arguments, process)
-                                });
+                        let pending = self.refresh_process(tid).and_then(|process| {
+                            self.tasks.get_mut(&tid).unwrap().process = process.clone();
+                            syscalls::begin(tid, number, arguments, process)
+                        });
                         match pending {
                             Ok(pending) => self.tasks.get_mut(&tid).unwrap().pending = pending,
                             Err(_) => self.summary.metadata_failures += 1,
@@ -402,15 +395,54 @@ impl Session {
         self.resume(tid, signal)
     }
 
-    fn owner(&self, process: &Process) -> io::Result<Arc<OwnedFd>> {
-        if let Some(task) = self.tasks.values().find(|task| {
-            task.process
-                .as_ref()
-                .is_some_and(|known| known.context.pid == process.context.pid)
-        }) {
-            return Ok(task.owner.clone());
+    fn new_process(
+        &mut self,
+        tid: i32,
+        parent: Option<&Process>,
+    ) -> io::Result<(Process, Arc<OwnedFd>)> {
+        let sequence = self
+            .process_sequence
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("process sequence exhausted"))?;
+        let instance = format!("{}:process:{sequence}", self.summary.session_id);
+        let mut process = process::snapshot(tid, &instance, parent)?;
+        if let Some(task) = self
+            .tasks
+            .values()
+            .find(|task| task.process.context.pid == process.context.pid)
+        {
+            let known = &task.process;
+            if known.start_ticks != process.start_ticks {
+                return Err(io::Error::other("live process start ticks changed"));
+            }
+            process.instance.clone_from(&known.instance);
+            if process.context.parent_instance_id.is_none() {
+                process.context.parent_instance_id = known.context.parent_instance_id.clone();
+            }
+            return Ok((process, task.owner.clone()));
         }
-        system::open_process(process.context.pid).map(Arc::new)
+        let owner = Arc::new(system::open_process(process.context.pid)?);
+        // Distinct observed lifetimes never share an instance, even if Linux
+        // reuses a PID within one start-tick interval. Live threads share the
+        // existing instance and kernel ownership handle above.
+        self.process_sequence = sequence;
+        Ok((process, owner))
+    }
+
+    fn refresh_process(&self, tid: i32) -> io::Result<Process> {
+        let task = self
+            .tasks
+            .get(&tid)
+            .ok_or_else(|| io::Error::other("metadata for an untracked task"))?;
+        let known = &task.process;
+        let mut process = process::snapshot(tid, &known.instance, task.parent.as_ref())?;
+        if process.context.pid != known.context.pid || process.start_ticks != known.start_ticks {
+            return Err(io::Error::other("tracked process identity changed"));
+        }
+        if process.context.parent_instance_id.is_none() {
+            process.context.parent_instance_id = known.context.parent_instance_id.clone();
+        }
+        Ok(process)
     }
 
     fn resume(&self, tid: i32, signal: i32) -> Result<(), CollectorError> {
@@ -603,6 +635,43 @@ mod tests {
     }
 
     #[test]
+    fn a_new_observed_lifetime_does_not_reuse_identical_kernel_metadata() {
+        std::thread::spawn(|| {
+            let mut session = Session::spawn(
+                CommandCaptureOptions {
+                    command: vec!["/bin/sleep".into(), "10".into()],
+                    session_id: "generation".into(),
+                    duration: Duration::from_secs(2),
+                    max_tasks: 8,
+                    cancelled: Arc::new(AtomicBool::new(false)),
+                },
+                Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap();
+            let tid = session.summary.root_pid as i32;
+            let original = session.tasks[&tid].process.clone();
+            let (same, owner) = session.new_process(tid, None).unwrap();
+            assert_eq!(same.instance, original.instance);
+            assert!(Arc::ptr_eq(&owner, &session.tasks[&tid].owner));
+
+            // Simulate a completed lifetime leaving the active task table,
+            // followed by identical PID/start ticks. No kernel PID recycling
+            // or global process settings are needed to exercise this boundary.
+            let mut previous = session.tasks.remove(&tid).unwrap();
+            let (next, owner) = session.new_process(tid, None).unwrap();
+            previous.process = next.clone();
+            previous.owner = owner;
+            session.tasks.insert(tid, previous);
+            assert_eq!(next.context.pid, original.context.pid);
+            assert_eq!(next.start_ticks, original.start_ticks);
+            assert_ne!(next.instance, original.instance);
+            // Session drop terminates and reaps the still-owned test command.
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
     fn cancellation_and_task_limits_terminate_the_owned_tree() {
         let cancelled = Arc::new(AtomicBool::new(false));
         let mut collector = CommandCollector::spawn(CommandCaptureOptions {
@@ -703,6 +772,7 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&built.stderr)
         );
+        check_thread_stop_before_parent_notification(binary.clone());
         let input = directory.path().join("sensitive-input");
         let missing = directory.path().join("missing-input");
         let output = directory.path().join("local-output");
@@ -748,6 +818,20 @@ mod tests {
             assert_eq!(summary.stop_reason, StopReason::Exited, "mode {mode}");
             assert_eq!(summary.root_exit_code, Some(0), "mode {mode}");
             assert_eq!(summary.metadata_failures, 0, "mode {mode}");
+            if matches!(mode, "thread" | "thread_exec") {
+                assert_eq!(summary.tasks_observed, 2, "mode {mode}");
+                assert!(events.iter().all(|event| {
+                    event.process_instance_id == events[0].process_instance_id
+                        && event.event_type != EventType::ProcessFork
+                }));
+                assert_eq!(
+                    events
+                        .iter()
+                        .filter(|event| event.event_type == EventType::ProcessExit)
+                        .count(),
+                    1
+                );
+            }
             let encoded = serde_json::to_string(&events).unwrap();
             for secret in [
                 content,
@@ -847,6 +931,66 @@ mod tests {
                 assert!(connected < accessed);
             }
         }
+    }
+
+    fn check_thread_stop_before_parent_notification(binary: std::path::PathBuf) {
+        std::thread::spawn(move || {
+            let mut session = Session::spawn(
+                CommandCaptureOptions {
+                    command: vec![binary.into_os_string(), "thread_lifecycle".into()],
+                    session_id: "early-thread".into(),
+                    duration: Duration::from_secs(5),
+                    max_tasks: 8,
+                    cancelled: Arc::new(AtomicBool::new(false)),
+                },
+                Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap();
+            let mut early_child = None;
+            let deadline = Instant::now() + Duration::from_secs(3);
+            // Consume real kernel stops but deliberately process the child's
+            // initial stop before the parent's clone notification.
+            loop {
+                assert!(Instant::now() < deadline, "thread creation timed out");
+                let Some((tid, status)) = system::wait_owned().unwrap() else {
+                    std::thread::sleep(Duration::from_micros(50));
+                    continue;
+                };
+                if !session.tasks.contains_key(&tid) {
+                    early_child = Some((tid, status));
+                    continue;
+                }
+                if status >> 16 != libc::PTRACE_EVENT_CLONE {
+                    session.handle(tid, status).unwrap();
+                    continue;
+                }
+                let child = system::event_message(tid).unwrap() as i32;
+                let child_status = match early_child {
+                    Some((observed, status)) => {
+                        assert_eq!(observed, child);
+                        status
+                    }
+                    None => initial_stop(child).unwrap(),
+                };
+                session.handle(child, child_status).unwrap();
+                session.handle(tid, status).unwrap();
+                break;
+            }
+            let mut events = Vec::new();
+            while let Some(event) = session.next_event().unwrap() {
+                events.push(event);
+            }
+            flowveil_events::batch::validate_batch(&events).unwrap();
+            assert_eq!(session.summary.tasks_observed, 2);
+            assert_eq!(session.summary.metadata_failures, 0);
+            assert_eq!(session.summary.root_exit_code, Some(0));
+            assert!(events.iter().all(|event| {
+                event.process_instance_id == events[0].process_instance_id
+                    && event.event_type != EventType::ProcessFork
+            }));
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]

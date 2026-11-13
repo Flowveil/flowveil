@@ -55,9 +55,12 @@ collector performs no DNS lookup. The command itself can make its usual network
 requests.
 
 `source.synthetic` is false for native observations. Each session has a generated
-ID and monotonically increasing source sequence. Process identity combines the
-session, thread-group PID and kernel start ticks; `thread_id` identifies the
-observed task. Application ID is the executable path, not a verified application
+ID and monotonically increasing source sequence. Each observed process lifetime
+gets a distinct session-scoped instance; its threads and subsequent execs share
+that instance and a stable kernel ownership handle. PID reuse within one kernel
+start-tick interval cannot reuse a retired instance. Thread-group PID and kernel
+start ticks remain observation metadata; `thread_id` identifies the observed
+task. Application ID is the executable path, not a verified application
 bundle. Parent relationships are metadata, not proof of cross-process data flow.
 Timestamps are tracer observations, not an atomic ordering of all target threads.
 
@@ -134,7 +137,8 @@ service.
 
 Native tests use temporary files and loopback TCP/UDP traffic. They check new
 and existing connections, duplicated descriptors, FD reuse, failed operations,
-threads/non-leader exec, forks, startup worker death, deadlines, cancellation, task limits, stalled
+threads/non-leader exec, child stops preceding parent notifications, simulated
+PID/start-tick reuse, forks, startup worker death, deadlines, cancellation, task limits, stalled
 consumers and isolation from unrelated children. CLI tests verify real evidence
 references, output privacy, corruption detection, publication races and rollback.
 Linux CI runs these native tests. macOS CI checks portable readers and core
