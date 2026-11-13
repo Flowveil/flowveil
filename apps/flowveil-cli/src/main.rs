@@ -1,5 +1,6 @@
 // Licensed under the Apache License, Version 2.0.
 
+mod doctor;
 mod html_report;
 mod record;
 
@@ -214,6 +215,11 @@ enum Command {
     },
     /// Report implemented capabilities and unavailable native collectors.
     Doctor {
+        #[arg(
+            long,
+            help = "Launch a bounded /bin/true command to check native capture access; no recording is saved"
+        )]
+        probe: bool,
         #[command(flatten)]
         output: Output,
     },
@@ -662,11 +668,12 @@ fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Command::Doctor { output } => {
+        Command::Doctor { probe, output } => {
+            let native_probe = probe.then(doctor::native_probe);
             if matches!(output.format, Format::Json) {
                 return print_json(
                     &json!({"platform": std::env::consts::OS, "version": env!("CARGO_PKG_VERSION"),
-                    "capabilities": capabilities(), "input_limits": limits, "default_max_db_bytes": DEFAULT_MAX_DB_BYTES, "native_permissions": "checked_when_recording_starts"}),
+                    "capabilities": capabilities(), "input_limits": limits, "default_max_db_bytes": DEFAULT_MAX_DB_BYTES, "native_permissions": native_probe.as_ref().map_or("checked_when_recording_starts", |result| result["status"].as_str().unwrap_or("unknown")), "native_probe": native_probe}),
                 );
             }
             println!(
@@ -676,11 +683,18 @@ fn run(cli: Cli) -> Result<()> {
             );
             for capability in capabilities() {
                 let state = if capability.supported {
-                    "AVAILABLE"
+                    "SUPPORTED"
                 } else {
                     "UNAVAILABLE"
                 };
                 println!("{state}: {} — {}", capability.name, capability.limitations);
+            }
+            if let Some(result) = native_probe {
+                println!(
+                    "Command capture probe: {} — {}",
+                    result["status"].as_str().unwrap_or("unknown"),
+                    result["detail"].as_str().unwrap_or("no detail")
+                );
             }
             Ok(())
         }

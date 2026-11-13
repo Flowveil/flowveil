@@ -10,7 +10,9 @@ The current implementation supports Linux x86_64 GNU, kernel 5.6 or newer, and
 permission to trace an owned child and duplicate its descriptors with
 `pidfd_getfd`. Container seccomp and host ptrace policy can deny these operations.
 Flowveil checks access at startup and reports the failure; it does not escalate
-privileges or change system policy. macOS, ARM, 32-bit and x32 native recording
+privileges or change system policy. `flowveil doctor --probe` runs a bounded
+`/bin/true` check without saving events; target-specific permissions may differ.
+macOS, ARM, 32-bit and x32 native recording
 are not implemented. Recording bundles can still be analyzed on other platforms.
 
 Only the requested command and descendants created while tracing are included.

@@ -184,6 +184,7 @@ fn normalization_is_atomic_private_and_never_overwrites() {
 #[test]
 fn doctor_discloses_live_collection_gaps_and_demo_is_synthetic() {
     let result = success(&["doctor", "--format", "json"]);
+    assert!(result["native_probe"].is_null());
     for capability in result["capabilities"].as_array().unwrap() {
         if capability["name"].as_str().unwrap().ends_with(".monitor") {
             assert_eq!(capability["supported"], false);
@@ -490,5 +491,30 @@ fn app_time_and_page_filters_preserve_known_gaps_from_other_processes_in_the_cap
             .as_array()
             .unwrap()
             .is_empty());
+    }
+}
+
+#[test]
+fn doctor_native_probe_distinguishes_a_checked_environment_from_compiled_support() {
+    let result = success(&["doctor", "--probe", "--format", "json"]);
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+    {
+        assert_eq!(result["native_probe"]["status"], "available");
+        assert_eq!(result["native_permissions"], "available");
+        assert!(
+            result["native_probe"]["observations_checked"]
+                .as_u64()
+                .unwrap()
+                > 1
+        );
+        assert!(result["native_probe"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("Target-specific"));
+    }
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")))]
+    {
+        assert_eq!(result["native_probe"]["status"], "unsupported");
+        assert_eq!(result["native_permissions"], "unsupported");
     }
 }

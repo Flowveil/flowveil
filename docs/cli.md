@@ -9,13 +9,24 @@ in place of `flowveil` while developing. Python is no longer required.
 | `record --output DIR [--duration SECONDS] -- COMMAND [ARGS...]` | Capture a new Linux command and descendants into a private bundle |
 | `report --events PATH` / `--db PATH` / `--capture DIR --output PATH` | Export a standalone offline HTML evidence report |
 | `demo [--format json]` | Audit bundled synthetic events |
-| `doctor [--format json]` | Report implemented capabilities; does not probe native permissions |
+| `doctor [--probe] [--format json]` | Report capabilities; optional bounded native access check |
 | `scan [--root PATH] [--format json]` | Inventory application directory entries; `--root` is repeatable |
 | `normalize --input PATH --output PATH --session ID [--synthetic]` | Convert an offline eslogger capture to schema 1.1 JSONL |
 | `ingest --events PATH --db PATH [--format json]` | Atomically import JSONL into SQLite |
 | `migrate --db PATH [--max-db-bytes N]` | Transactionally upgrade an existing history for indexed queries |
 | `audit --events PATH` / `audit --db PATH` / `audit --capture DIR` | Audit exactly one event source |
 | `timeline --events PATH` / `timeline --db PATH` / `timeline --capture DIR` | Display ordered observations |
+
+## Capability check
+
+`doctor` reports compiled capabilities without launching a command. Add `--probe`
+to run `/bin/true` for at most two seconds on supported Linux builds and check
+owned-command tracing, descriptor access and syscall metadata. No recording is
+saved; the probe admits at most 128 observations and 128 KiB of event metadata.
+Its JSON `native_probe.status` is `available`, `failed` or `unsupported`, with a
+reason. This checks that command in the current environment, not every target's
+permissions or complete file/network coverage. Diagnostic status is reported in
+the output; the doctor command itself returns 0 after reporting it.
 
 ## Record a command
 
