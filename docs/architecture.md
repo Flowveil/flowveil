@@ -87,7 +87,12 @@ Existing database permissions are not changed. Databases are not encrypted or
 cryptographically authenticated. The application provides no update/delete
 operation for events, but this is not protection against external file tampering.
 Queries do not create missing stores. Prototype databases with the original
-`events` table are readable, including schema 1.0 payloads.
+`events` table are readable, including schema 1.0 payloads. History files carry
+SQLite application ID `0x46564c31` and a separate schema version. Unmarked legacy
+files are accepted only with the known table/index shape and no unrelated
+tables, views, or triggers. Unrecognized databases are rejected without changes.
+Schema initialization and marker updates run in one transaction. The marker
+identifies a file format; it is not an authenticity or tamper-resistance claim.
 
 ## Detection
 

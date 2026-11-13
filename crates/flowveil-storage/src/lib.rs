@@ -1,10 +1,12 @@
 // Licensed under the Apache License, Version 2.0.
 
+mod schema;
+
 use flowveil_events::{
     limits::{InputBudget, InputLimits, LimitError},
     EventError, SecurityEvent,
 };
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::path::Path;
 use thiserror::Error;
 
@@ -24,6 +26,8 @@ pub enum StorageError {
     Conflict(String),
     #[error("unsupported database version {0}")]
     Version(i64),
+    #[error("not a recognized Flowveil history database; choose a new file or an existing Flowveil store")]
+    NotFlowveil,
     #[error(transparent)]
     Limit(#[from] LimitError),
     #[error("database size exceeds the configured limit ({0} bytes); choose another history file or explicitly increase --max-db-bytes")]
@@ -54,8 +58,8 @@ impl EventStore {
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error.into()),
         }
-        let connection = Connection::open(path)?;
-        Self::check_version(&connection)?;
+        let mut connection = Connection::open(path)?;
+        schema::inspect(&connection)?;
         let page_size: u64 = connection.pragma_query_value(None, "page_size", |row| row.get(0))?;
         let page_count: u64 =
             connection.pragma_query_value(None, "page_count", |row| row.get(0))?;
@@ -69,34 +73,26 @@ impl EventStore {
         if effective > max_pages {
             return Err(StorageError::DatabaseSize(max_bytes));
         }
-        connection.execute_batch(
-            "CREATE TABLE IF NOT EXISTS events (
-                event_id TEXT PRIMARY KEY,
-                timestamp TEXT NOT NULL,
-                event_type TEXT NOT NULL,
-                application_id TEXT NOT NULL,
-                process_instance_id TEXT NOT NULL,
-                payload TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_event_app_time ON events(application_id, timestamp);
-            PRAGMA user_version = 1;",
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if schema::inspect(&tx)? == schema::Schema::Empty {
+            tx.execute_batch(schema::CREATE_EVENTS)?;
+        }
+        tx.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_event_app_time ON events(application_id, timestamp)",
         )?;
+        tx.pragma_update(None, "application_id", schema::APPLICATION_ID)?;
+        tx.pragma_update(None, "user_version", schema::VERSION)?;
+        tx.commit()?;
         Ok(Self { connection })
     }
 
     /// Reading a report never creates a missing database or changes its schema.
     pub fn open_read_only(path: &Path) -> Result<Self, StorageError> {
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        Self::check_version(&connection)?;
-        Ok(Self { connection })
-    }
-
-    fn check_version(connection: &Connection) -> Result<(), StorageError> {
-        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if !(0..=1).contains(&version) {
-            return Err(StorageError::Version(version));
+        if schema::inspect(&connection)? == schema::Schema::Empty {
+            return Err(StorageError::NotFlowveil);
         }
-        Ok(())
+        Ok(Self { connection })
     }
 
     /// One transaction per import. Replays are idempotent; conflicts fail closed.
@@ -248,6 +244,86 @@ mod tests {
         let path = directory.path().join("missing.sqlite");
         assert!(EventStore::open_read_only(&path).is_err());
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn refuses_foreign_databases_without_changing_a_byte() {
+        let directory = tempfile::tempdir().unwrap();
+        for (index, setup) in [
+            "CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('keep me');",
+            "CREATE TABLE notes (body TEXT); PRAGMA user_version = 1;",
+            "PRAGMA application_id = 12345;",
+            "CREATE TABLE events (event_id TEXT PRIMARY KEY, payload TEXT);",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let path = directory.path().join(format!("foreign-{index}.sqlite"));
+            let connection = Connection::open(&path).unwrap();
+            connection.execute_batch(setup).unwrap();
+            drop(connection);
+            let before = std::fs::read(&path).unwrap();
+            assert!(matches!(
+                EventStore::open(&path),
+                Err(StorageError::NotFlowveil)
+            ));
+            assert!(matches!(
+                EventStore::open_read_only(&path),
+                Err(StorageError::NotFlowveil)
+            ));
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_objects_even_alongside_a_recognized_events_table() {
+        let directory = tempfile::tempdir().unwrap();
+        for (index, extra) in [
+            "CREATE TABLE notes (body TEXT)",
+            "CREATE VIEW other AS SELECT * FROM events",
+            "CREATE TRIGGER discard AFTER INSERT ON events BEGIN DELETE FROM events; END",
+            "CREATE INDEX idx_event_app_time ON events(event_id)",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let path = directory.path().join(format!("mixed-{index}.sqlite"));
+            let connection = Connection::open(&path).unwrap();
+            connection.execute_batch(schema::CREATE_EVENTS).unwrap();
+            connection.execute_batch(extra).unwrap();
+            drop(connection);
+            let before = std::fs::read(&path).unwrap();
+            assert!(matches!(
+                EventStore::open(&path),
+                Err(StorageError::NotFlowveil)
+            ));
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn schema_initialization_and_markers_roll_back_on_size_failure() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("legacy.sqlite");
+        let connection = Connection::open(&path).unwrap();
+        connection.execute_batch(schema::CREATE_EVENTS).unwrap();
+        for i in 0..100 {
+            connection
+                .execute(
+                    "INSERT INTO events VALUES (?1, ?2, 'file.access', ?3, 'instance', '{}')",
+                    params![i.to_string(), "2026-11-12T10:00:00Z", "app".repeat(100)],
+                )
+                .unwrap();
+        }
+        drop(connection);
+        let before = std::fs::read(&path).unwrap();
+        assert!(EventStore::open_with_max_bytes(&path, before.len() as u64).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let connection = Connection::open(&path).unwrap();
+        assert_eq!(
+            schema::inspect(&connection).unwrap(),
+            schema::Schema::Legacy
+        );
     }
 
     #[test]
