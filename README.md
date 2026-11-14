@@ -68,7 +68,9 @@ whole import. JSONL audits work without this step. Automatic history retention
 and continuous background collection are not enabled.
 
 Commands default to at most 20,000 events and 16 MiB of encoded input, with a
-256 KiB per-record cap. Normalized output is also capped at 16 MiB. SQLite writes
+256 KiB per-record cap. Candidate finding data has a separate 16 MiB budget,
+checked before repeated evidence identities are copied; `--max-finding-bytes`
+changes it explicitly. Normalized output is also capped at 16 MiB. SQLite writes
 cap the main history file at 128 MiB; temporary journal space is additional.
 Exceeding a limit fails explicitly, without publishing a partial report or
 silently deleting older evidence. See [CLI resource limits](docs/cli.md#resource-limits)

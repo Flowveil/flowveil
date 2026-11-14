@@ -212,10 +212,17 @@ arguments, malformed observations, conflicting evidence, or execution failure.
 
 ## Resource limits
 
+Finding admission counts owned strings and record/reference storage before copying
+IDs or hashing a new candidate. A short input can otherwise repeat one large ID
+across many findings. This budget is separate from input and HTML output limits;
+it is not an exact RSS or serialized-output quota. A failure returns no partial
+finding report. The shared detection API uses the same default.
+
 | Bound | Default | Override |
 | --- | --- | --- |
 | Input events per command | 20,000 | `--max-events N` |
 | Encoded input bytes | 16 MiB | `--max-bytes N` |
+| Retained candidate finding data | 16 MiB | `--max-finding-bytes N` |
 | Inventory filesystem entries, including roots and unmatched entries | 20,000 | `scan --max-entries N` |
 | Retained inventory metadata bytes | 16 MiB | `--max-bytes N` |
 | Single encoded record | 256 KiB | Fixed CLI limit |

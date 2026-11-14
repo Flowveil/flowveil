@@ -30,6 +30,59 @@ fn sample() -> String {
 }
 
 #[test]
+fn finding_data_limits_fail_before_emitting_or_publishing_a_report() {
+    let directory = tempfile::tempdir().unwrap();
+    let input = directory.path().join("events.jsonl");
+    let destination = directory.path().join("report.html");
+    let mut events: Vec<Value> = std::fs::read_to_string(sample())
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    events.truncate(2);
+    events[0]["event_id"] = serde_json::json!("a".repeat(64 * 1024));
+    std::fs::write(
+        &input,
+        events
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .unwrap();
+    for mode in ["audit", "report"] {
+        let mut args = vec![
+            mode,
+            "--events",
+            input.to_str().unwrap(),
+            "--max-finding-bytes",
+            "65536",
+            "--format",
+            "json",
+        ];
+        if mode == "report" {
+            args.extend(["--output", destination.to_str().unwrap()]);
+        }
+        let result = run(&args);
+        assert_eq!(result.status.code(), Some(2));
+        assert!(result.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("finding data limit"));
+        assert!(!destination.exists());
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+    let report = success(&[
+        "audit",
+        "--events",
+        input.to_str().unwrap(),
+        "--max-finding-bytes",
+        "131072",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(report["findings"].as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn ingest_audit_and_timeline_round_trip() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("events.sqlite");

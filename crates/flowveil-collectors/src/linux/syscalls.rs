@@ -44,6 +44,24 @@ enum Operation {
     },
 }
 
+/// Reject an explicitly untraced child before resuming its creation syscall.
+/// clone3 uses shared target memory, so this observation is not a sandbox or an
+/// atomic policy check against a deliberately racing target.
+pub(super) fn check_task_creation(tid: i32, number: u64, args: [u64; 6]) -> io::Result<()> {
+    let flags = match number as i64 {
+        libc::SYS_clone => args[0],
+        libc::SYS_clone3 if args[1] >= 8 => {
+            let bytes = system::metadata(tid, args[0], 8)?;
+            u64::from_ne_bytes(bytes.try_into().unwrap())
+        }
+        _ => return Ok(()),
+    };
+    if flags & libc::CLONE_UNTRACED as u64 != 0 {
+        return Err(io::Error::other("unsupported untraced child creation (CLONE_UNTRACED); capture stopped before resuming the syscall"));
+    }
+    Ok(())
+}
+
 pub(super) fn interesting(number: u64) -> bool {
     matches!(
         number as i64,

@@ -415,6 +415,7 @@ impl Session {
             match system::syscall(tid)? {
                 system::SyscallStop::Entry { number, arguments } => {
                     self.tasks.get_mut(&tid).unwrap().pending = None;
+                    syscalls::check_task_creation(tid, number, arguments)?;
                     if syscalls::interesting(number) {
                         let pending = self.refresh_process(tid).and_then(|process| {
                             self.tasks.get_mut(&tid).unwrap().process = process.clone();

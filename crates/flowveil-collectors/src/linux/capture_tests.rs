@@ -25,6 +25,55 @@ fn capture(arguments: &[&str], duration: Duration) -> (Vec<SecurityEvent>, Captu
 }
 
 #[test]
+fn explicit_untraced_children_fail_before_creation() {
+    let directory = tempfile::tempdir().unwrap();
+    let binary = directory.path().join("untraced");
+    let built = Command::new("cc")
+        .args(["-O2", "-Wall", "-Wextra", "-Werror"])
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/untraced.c"
+        ))
+        .arg("-o")
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    for mode in ["clone", "clone3"] {
+        let marker = directory.path().join(mode);
+        let mut collector = CommandCollector::spawn(CommandCaptureOptions {
+            command: vec![
+                binary.as_os_str().into(),
+                mode.into(),
+                marker.as_os_str().into(),
+            ],
+            session_id: "untraced-test".into(),
+            duration: Duration::from_secs(5),
+            max_tasks: 1,
+            cancelled: Arc::new(AtomicBool::new(false)),
+        })
+        .unwrap();
+        let error = loop {
+            match collector.next_event() {
+                Ok(Some(_)) => continue,
+                Ok(None) => panic!("untraced creation completed without an explicit failure"),
+                Err(error) => break error,
+            }
+        };
+        drop(collector);
+        assert!(
+            error.to_string().contains("CLONE_UNTRACED"),
+            "{mode}: {error}"
+        );
+        assert!(!marker.exists(), "{mode} created an untraced child");
+    }
+}
+
+#[test]
 fn thread_descriptor_handles_preserve_private_tables_and_follow_leader_exit() {
     let supported = match system::open_task(std::process::id(), system::PIDFD_THREAD) {
         Ok(_) => true,

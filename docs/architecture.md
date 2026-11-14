@@ -157,14 +157,20 @@ remain unknown rather than being treated as zero.
 Byte observations can describe existing connections, but neither rule proves
 which content was transmitted. Cross-process causality is not inferred.
 
+Candidate results also have a separate retained-data budget, enforced before
+cloning evidence IDs or hashing a new finding. This prevents a long access ID
+from multiplying memory across thousands of otherwise compact network events.
+The CLI exposes `--max-finding-bytes`; library callers receive the same safe
+default and can select an explicit limit.
+
 ## Native collection boundary
 
 macOS Endpoint Security and Network Extension will provide native events after
 signing, entitlements, deployment, and permission validation. The current
 eslogger importer is a developer tool for offline evidence, not a production
 collector. Linux x86_64 (GNU or musl) command capture uses a dedicated Rust worker thread
-and `ptrace`. Only that thread's command tree is waited for; a one-event channel
-bounds buffering. Stable pidfds identify owned process groups for termination,
+and `ptrace`. Only that thread's traced command tree is waited for; a one-event channel
+bounds buffering. Stable pidfds identify individual owned processes for termination,
 and `PTRACE_O_EXITKILL` protects against tracer-thread exit. A stalled consumer,
 error or dropped collector cannot keep a command running indefinitely.
 

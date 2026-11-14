@@ -247,6 +247,7 @@ impl<R: Read> Read for DigestReader<R> {
 pub fn command_limitations() -> &'static [&'static str] {
     &[
         "Only the launched command and descendants are traced; pre-existing processes and the rest of the system are outside scope.",
+        "Explicit CLONE_UNTRACED creation is unsupported and stops capture before that syscall resumes. This is not a sandbox: deliberately racing metadata or asking an existing service to launch work is outside the cleanup boundary.",
         "Supported file and IPv4/IPv6 socket syscalls are observed. mmap, io_uring, sendfile/splice, batched messages and unconnected receive endpoints are not covered.",
         "Concurrent descriptor or peer changes and unavailable metadata can omit observations; metadata_failures records detected omissions, not total loss.",
         "On kernels without thread pidfds, private thread descriptor tables or an exited group leader can prevent file/socket metadata observation.",

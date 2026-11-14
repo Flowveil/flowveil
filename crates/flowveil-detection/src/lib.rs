@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::path::{Component, Path};
 
 pub const RULE_ID: &str = "FV-PRIV-001";
+pub const DEFAULT_MAX_FINDING_BYTES: usize = 16 * 1024 * 1024;
 pub const LIMITATION: &str =
     "Temporal correlation only. No file content or data exfiltration has been verified.";
 
@@ -47,6 +48,25 @@ pub fn audit_with_paths(
     window_seconds: i64,
     sensitive_paths: &[String],
 ) -> Result<Vec<Finding>, String> {
+    audit_with_paths_and_limit(
+        events,
+        window_seconds,
+        sensitive_paths,
+        DEFAULT_MAX_FINDING_BYTES,
+    )
+}
+
+/// Bound retained finding data before cloning evidence identities. Input limits
+/// alone do not bound a long access ID repeated in thousands of findings.
+pub fn audit_with_paths_and_limit(
+    events: &[SecurityEvent],
+    window_seconds: i64,
+    sensitive_paths: &[String],
+    max_finding_bytes: usize,
+) -> Result<Vec<Finding>, String> {
+    if max_finding_bytes == 0 {
+        return Err("max_finding_bytes must be positive".into());
+    }
     if !(1..=3600).contains(&window_seconds) {
         return Err("window_seconds must be between 1 and 3600".into());
     }
@@ -64,6 +84,7 @@ pub fn audit_with_paths(
     ordered.sort_by(|a, b| event_order(a, b));
     let mut accesses: HashMap<_, AccessHistory<'_>> = HashMap::new();
     let mut findings = Vec::new();
+    let mut remaining = max_finding_bytes;
     for event in ordered {
         if matches!(event.outcome, Outcome::Failure | Outcome::Attempt) {
             continue;
@@ -150,6 +171,29 @@ pub fn audit_with_paths(
         if event.timestamp - access.timestamp > Duration::seconds(window_seconds) {
             continue;
         }
+        // Account for owned strings and record/reference storage, including
+        // the fixed-length generated ID. This is a data budget, not exact RSS.
+        let bytes = [
+            rule_id,
+            "medium",
+            "low",
+            "candidate",
+            &event.application_id,
+            summary,
+            &access.event_id,
+            &event.event_id,
+            basis,
+            LIMITATION,
+        ]
+        .into_iter()
+        .try_fold(
+            size_of::<Finding>() + 2 * size_of::<String>() + 35,
+            |total, value| total.checked_add(value.len()),
+        );
+        let Some(bytes) = bytes.filter(|bytes| *bytes <= remaining) else {
+            return Err(format!("finding data limit exceeded ({max_finding_bytes} bytes); narrow the audit scope or explicitly increase --max-finding-bytes; no complete report was produced"));
+        };
+        remaining -= bytes;
         findings.push(Finding {
             finding_id: finding_id(rule_id, &access.event_id, &event.event_id),
             rule_id: rule_id.into(),
@@ -204,6 +248,28 @@ mod tests {
         assert!(findings[0].limitation.contains("No file content"));
         events.reverse();
         assert_eq!(findings, audit(&events, 30).unwrap());
+    }
+
+    #[test]
+    fn derived_finding_budget_stops_repeated_large_evidence_ids() {
+        let mut events = fixture();
+        events.truncate(2);
+        events[0].event_id = "a".repeat(64 * 1024);
+        let network = events.pop().unwrap();
+        for index in 0..400 {
+            let mut event = network.clone();
+            event.event_id = format!("network-{index}");
+            event.source.as_mut().unwrap().sequence = Some(index + 2);
+            events.push(event);
+        }
+        assert!(audit(&events, 30)
+            .unwrap_err()
+            .contains("finding data limit"));
+        assert!(audit_with_paths_and_limit(&events, 30, &[], 0).is_err());
+        let admitted = audit_with_paths_and_limit(&events[..2], 30, &[], 128 * 1024).unwrap();
+        assert_eq!(admitted.len(), 1);
+        assert_eq!(admitted[0].evidence_event_ids[0], events[0].event_id);
+        assert!(audit_with_paths_and_limit(&events[..2], 30, &[], 64 * 1024).is_err());
     }
 
     #[test]

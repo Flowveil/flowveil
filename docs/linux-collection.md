@@ -90,6 +90,15 @@ accuracy is not independently established. Events declare this timestamp basis.
 
 ## Coverage boundaries
 
+Explicit `CLONE_UNTRACED` requests in `clone` or `clone3` fail capture at the
+syscall-entry stop, before that request resumes. Otherwise an untraced child
+could outlive the recording deadline without entering the owned-task map.
+The `clone3` flags come from target memory, which another thread can change;
+this check does not turn diagnostic tracing into an adversarial sandbox. Work
+launched through an already-running service is also outside the traced tree.
+Cleanup guarantees concern the processes held by the collector, not every
+possible effect or indirectly launched process of the command.
+
 Memory-mapped access, `io_uring`, `sendfile`, `splice`, batched message syscalls,
 Unix-domain sockets and unconnected receive endpoints are outside this version's
 coverage. Unsupported operations do not each increment the omission counter.
@@ -136,7 +145,7 @@ failed or was cut off. Findings never imply that a cutoff recording is complete.
 Event/byte budget, permission, unsupported architecture, job-control or I/O
 failures return 2, terminate owned tasks and discard the temporary output. A
 bounded channel prevents an unresponsive consumer from holding a command forever.
-Stable pidfds address owned process groups during termination, and the worker
+Stable pidfds address individual owned processes during termination, and the worker
 waits only for its own children. `PTRACE_O_EXITKILL` also terminates tracees if the
 worker exits. The collector does not send cleanup signals to unrelated PIDs.
 A parent-thread death signal covers ordinary command startup before EXITKILL is

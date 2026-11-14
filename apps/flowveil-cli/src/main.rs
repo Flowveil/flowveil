@@ -14,7 +14,7 @@ use flowveil_collectors::{
     recording::{command_limitations, read_recording, RecordingManifest},
     Collector,
 };
-use flowveil_detection::audit_with_paths;
+use flowveil_detection::{audit_with_paths_and_limit, DEFAULT_MAX_FINDING_BYTES};
 use flowveil_events::{
     batch::EventBatch,
     coverage::{retain_relevant_captures, CaptureCoverage},
@@ -43,6 +43,8 @@ struct Cli {
     max_events: usize,
     #[arg(long, global = true, default_value_t = DEFAULT_MAX_BYTES, help = "Maximum event input/output bytes or retained inventory metadata bytes")]
     max_bytes: usize,
+    #[arg(long, global = true, default_value_t = DEFAULT_MAX_FINDING_BYTES, help = "Maximum retained candidate finding data; checked before copying repeated evidence IDs")]
+    max_finding_bytes: usize,
     #[command(subcommand)]
     command: Command,
 }
@@ -401,13 +403,14 @@ fn report(
     paths: &[String],
     format: Format,
     scope: &EventQuery<'_>,
+    max_finding_bytes: usize,
 ) -> Result<()> {
     let LoadedEvents {
         batch: EventBatch { events, captures },
         recording,
     } = loaded;
     let event_coverage = coverage(&events, &captures, recording.as_ref());
-    let findings = audit_with_paths(&events, window, paths)?;
+    let findings = audit_with_paths_and_limit(&events, window, paths, max_finding_bytes)?;
     if matches!(format, Format::Json) {
         #[derive(Serialize)]
         struct Report<'a> {
@@ -420,7 +423,7 @@ fn report(
         return print_json(&Report {
             schema_version: "1.1",
             events_examined: events.len(),
-            policy: json!({"window_seconds": window, "sensitive_paths": paths, "scope": scope}),
+            policy: json!({"window_seconds": window, "sensitive_paths": paths, "scope": scope, "max_finding_bytes": max_finding_bytes}),
             coverage: event_coverage,
             findings: &findings,
         });
@@ -473,12 +476,17 @@ fn run(cli: Cli) -> Result<()> {
             format,
         } => {
             let loaded = load(&input, &selection.query(), limits)?;
-            let findings = audit_with_paths(&loaded.batch.events, window, &sensitive_path)?;
+            let findings = audit_with_paths_and_limit(
+                &loaded.batch.events,
+                window,
+                &sensitive_path,
+                cli.max_finding_bytes,
+            )?;
             let evidence = html_report::Evidence {
                 format_version: "1.0",
                 generated_at: Utc::now(),
                 events_examined: loaded.batch.events.len(),
-                policy: json!({"window_seconds": window, "sensitive_paths": sensitive_path, "scope": selection.query()}),
+                policy: json!({"window_seconds": window, "sensitive_paths": sensitive_path, "scope": selection.query(), "max_finding_bytes": cli.max_finding_bytes}),
                 coverage: coverage(
                     &loaded.batch.events,
                     &loaded.batch.captures,
@@ -534,6 +542,7 @@ fn run(cli: Cli) -> Result<()> {
                 &[],
                 output.format,
                 &EventQuery::default(),
+                cli.max_finding_bytes,
             )
         }
         Command::Audit {
@@ -548,6 +557,7 @@ fn run(cli: Cli) -> Result<()> {
             &sensitive_path,
             output.format,
             &selection.query(),
+            cli.max_finding_bytes,
         ),
         Command::Ingest {
             events,
