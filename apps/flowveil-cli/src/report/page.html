@@ -14,8 +14,11 @@
       <a class="brand" href="#main" aria-label="Flowveil evidence report"
         ><svg viewBox="0 0 32 32" aria-hidden="true">
           <path d="M5 8h22M5 16h15M5 24h8" /></svg
-        >Flowveil</a
-      ><span class="local-label"
+        >Flowveil</a>
+      <div class="report-date">
+        <span>Generated</span><time id="generated-at"></time>
+      </div>
+      <span class="local-label"
         ><span aria-hidden="true">●</span> Local evidence report</span
       >
     </header>
@@ -23,14 +26,12 @@
       <section class="intro">
         <div>
           <p class="eyebrow">RUNTIME INVESTIGATION</p>
-          <h1>Follow the evidence.</h1>
+          <h1>Follow the<br /><span>evidence.</span></h1>
           <p id="report-subtitle" class="subtitle">
             Loading local observations…
           </p>
         </div>
-        <div class="report-date">
-          <span>Generated</span><time id="generated-at"></time>
-        </div>
+        {{activity}}
       </section>
       <section class="stats" aria-label="Report summary">
         <div>
@@ -61,6 +62,13 @@
               data-tab="findings"
             >
               Findings <span id="findings-tab-count"></span></button
+            ><button
+              role="tab"
+              id="tab-reads"
+              aria-controls="panel-reads"
+              data-tab="reads"
+            >
+              Sensitive reads <span id="reads-tab-count"></span></button
             ><button
               role="tab"
               id="tab-timeline"
@@ -134,6 +142,29 @@
             <button id="findings-previous">Previous</button
             ><span id="findings-page"></span
             ><button id="findings-next">Next</button>
+          </div>
+        </section>
+        <section
+          id="panel-reads"
+          role="tabpanel"
+          aria-labelledby="tab-reads"
+          hidden
+        >
+          <div class="panel-heading">
+            <div>
+              <h2>Sensitive file reads</h2>
+              <p>
+                Each entry shows a successful read of one or more bytes. Reads
+                alone cannot establish intent or upload.
+              </p>
+            </div>
+            <span id="reads-result-count" class="count-label"></span>
+          </div>
+          <div id="reads-list" class="process-grid"></div>
+          <div id="reads-empty" class="empty" hidden></div>
+          <div class="pagination">
+            <button id="reads-previous">Previous</button
+            ><span id="reads-page"></span><button id="reads-next">Next</button>
           </div>
         </section>
         <section

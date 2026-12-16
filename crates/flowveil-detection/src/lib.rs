@@ -29,6 +29,26 @@ pub struct Finding {
     pub limitation: String,
 }
 
+/// A measured read, independent of any subsequent network observation.
+/// Borrow input strings so retained metadata stays linear in the event count.
+#[derive(Debug, Serialize)]
+pub struct SensitiveRead<'a> {
+    pub event_id: &'a str,
+    pub timestamp: chrono::DateTime<chrono::Utc>,
+    pub session_id: Option<&'a str>,
+    pub application_id: &'a str,
+    pub process_instance_id: &'a str,
+    pub resource: &'a str,
+    pub bytes_read: u64,
+    pub sensitivity_basis: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AuditResult<'a> {
+    pub sensitive_reads: Vec<SensitiveRead<'a>>,
+    pub findings: Vec<Finding>,
+}
+
 // Preserve an earlier timestamp when a same-time observation has no proven
 // ordering relative to a network event. Two observations per key keep this bounded.
 #[derive(Default)]
@@ -64,6 +84,16 @@ pub fn audit_with_paths_and_limit(
     sensitive_paths: &[String],
     max_finding_bytes: usize,
 ) -> Result<Vec<Finding>, String> {
+    Ok(inspect(events, window_seconds, sensitive_paths, max_finding_bytes)?.findings)
+}
+
+/// Apply a single path policy to both measured reads and candidate correlations.
+pub fn inspect<'a>(
+    events: &'a [SecurityEvent],
+    window_seconds: i64,
+    sensitive_paths: &[String],
+    max_finding_bytes: usize,
+) -> Result<AuditResult<'a>, String> {
     if max_finding_bytes == 0 {
         return Err("max_finding_bytes must be positive".into());
     }
@@ -84,6 +114,7 @@ pub fn audit_with_paths_and_limit(
     ordered.sort_by(|a, b| event_order(a, b));
     let mut accesses: HashMap<_, AccessHistory<'_>> = HashMap::new();
     let mut findings = Vec::new();
+    let mut sensitive_reads = Vec::new();
     let mut remaining = max_finding_bytes;
     for event in ordered {
         if matches!(event.outcome, Outcome::Failure | Outcome::Attempt) {
@@ -95,19 +126,18 @@ pub fn audit_with_paths_and_limit(
             event.source.as_ref().map(|s| &s.session_id),
         );
         if event.event_type == EventType::FileAccess {
-            if !matches!(event.attribute("operation"), Some("read" | "open")) {
+            let operation = event.attribute("operation");
+            if !matches!(operation, Some("read" | "open")) {
                 continue;
             }
-            if event.attribute("operation") == Some("read")
-                && event
-                    .attributes
-                    .get("bytes_read")
-                    .and_then(serde_json::Value::as_u64)
-                    == Some(0)
-            {
+            let bytes_read = event
+                .attributes
+                .get("bytes_read")
+                .and_then(serde_json::Value::as_u64);
+            if operation == Some("read") && bytes_read == Some(0) {
                 continue;
             }
-            if event.attribute("operation") == Some("open")
+            if operation == Some("open")
                 && event
                     .attributes
                     .get("read_capable")
@@ -135,6 +165,23 @@ pub fn audit_with_paths_and_limit(
             } else {
                 "imported_event_attribute"
             };
+            if let (Some("read"), Outcome::Success, Some(bytes_read @ 1..)) =
+                (operation, event.outcome, bytes_read)
+            {
+                sensitive_reads.push(SensitiveRead {
+                    event_id: &event.event_id,
+                    timestamp: event.timestamp,
+                    session_id: event
+                        .source
+                        .as_ref()
+                        .map(|source| source.session_id.as_str()),
+                    application_id: &event.application_id,
+                    process_instance_id: &event.process_instance_id,
+                    resource: &event.resource,
+                    bytes_read,
+                    sensitivity_basis: basis,
+                });
+            }
             let history = accesses.entry(key).or_default();
             if history
                 .latest
@@ -207,7 +254,10 @@ pub fn audit_with_paths_and_limit(
             limitation: LIMITATION.into(),
         });
     }
-    Ok(findings)
+    Ok(AuditResult {
+        sensitive_reads,
+        findings,
+    })
 }
 
 fn finding_id(rule: &str, access: &str, activity: &str) -> String {

@@ -1,27 +1,30 @@
 # Flowveil
 
-**Local-first runtime security auditing in Rust, with evidence you can inspect.**
+**What did your AI agent do on your computer?**
 
-*Unveil the Unseen.*
+You asked an agent to edit a README. Did a helper also read a file outside
+the project? Did the same process send data afterward? Flowveil puts file
+activity, processes, and network observations on a local timeline so you
+can check the evidence for yourself.
 
-Flowveil is for individuals investigating applications on their own computers. It
-connects process identities, sensitive file activity, and outbound network
-observations into reproducible candidate findings with event references.
+Flowveil follows processes across agents and other applications. It runs
+locally in Rust without an account or model calls. You can exclude routine
+file activity before saving a report.
 
-The implementation is a Rust workspace: a CLI, typed events, collector adapters,
-optional local SQLite storage, and deterministic detection. Collection and detection do
-not require an AI model. Optional AI investigation is a future capability.
+[Replay four synthetic agent sessions](docs/agent-audit-pilot.md) to see
+how a sensitive read differs from a possible network transfer.
 
 > **Early-stage software:** Linux x86_64 command capture is experimental and
-> observes a command you launch and its descendants. macOS supports offline
-> `eslogger` imports; native macOS collectors are not implemented. A candidate
+> observes a command you launch and its descendants. macOS supports sampled
+> process snapshots and offline `eslogger` imports. A candidate
 > finding is not proof that a file was uploaded.
 
 ## Start here
 
 Download a development binary from the [binary packages workflow](docs/downloads.md),
-or build from source below. Linux packages are static; macOS packages support
-offline analysis. No installer or database setup is needed to try a package.
+or build from source below. Linux packages are static. macOS packages support
+live snapshots and offline analysis. No installer or database setup is needed
+to try a package.
 
 Install a [Rust toolchain](https://www.rust-lang.org/tools/install), then:
 
@@ -87,7 +90,10 @@ overhead and is intended for short diagnostic sessions.
 | JSONL import and local SQLite storage | Implemented in Rust |
 | Application directory inventory | Implemented; does not assess trust |
 | Process, file, and network event timeline | Implemented for imported and recorded events |
+| macOS activity dashboard | Experimental snapshots of a selected PID and descendants, with file, endpoint and process charts |
+| File allowlists | Opt-in rules for watch, record and normalize, applied before output |
 | Offline macOS `eslogger` normalization | Experimental; exec, fork, exit, open |
+| Sensitive file reads | Successful reads with positive byte counts, even without network activity |
 | Sensitive-file → outbound-connection correlation | Implemented |
 | Sensitive-file → outbound-byte observation correlation | Implemented; accepts events on existing connections |
 | Offline HTML evidence report | Implemented; linked findings, filters, metadata, process and coverage views |
@@ -130,6 +136,19 @@ variables. It traces selected syscalls, not every way a program can access data;
 see [Linux coverage and limits](docs/linux-collection.md).
 
 ## Work with macOS observations
+
+Watch a running agent by its process ID. Replace `12345` with an owned PID.
+
+```bash
+flowveil watch --pid 12345 --duration 300 --output activity \
+  --allowlist samples/agent-allowlist.json
+```
+
+Open `activity/index.html` locally while the command runs. The English dashboard
+shows observed open files, established TCP endpoints and process counts over
+time. It does not inspect chat or file contents. A snapshot cannot tell which
+prompt caused an action, whether a file was read, or what was transmitted.
+See [watch and file exclusions](docs/cli.md#watch-a-running-process-on-macos).
 
 The [macOS collection guide](docs/macos-collection.md) describes how a developer
 can capture events manually on a Mac and import them. The adapter is useful for
@@ -188,6 +207,7 @@ will consume bounded, read-only evidence rather than modify observations.
 | [Development](docs/development.md) | Build, test, and repository layout |
 | [CLI](docs/cli.md) | Commands and examples |
 | [Evidence report](docs/evidence-report.md) | Standalone local HTML, interpretation and privacy |
+| [Agent audit pilot](docs/agent-audit-pilot.md) | Replay four synthetic sessions and compare reads with network correlations |
 | [Event schema](docs/events.md) | Identity, provenance, outcomes, and compatibility |
 | [Linux command capture](docs/linux-collection.md) | Record, inspect, cancellation, privacy and coverage |
 | [macOS collection](docs/macos-collection.md) | Manual captures and native collector acceptance criteria |

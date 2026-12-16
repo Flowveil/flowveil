@@ -1,7 +1,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 use super::capture::{CaptureSummary, CommandCaptureOptions, Session};
-use crate::{Collector, CollectorError};
+use crate::{allowlist::FileAllowlist, Collector, CollectorError};
 use flowveil_events::SecurityEvent;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -32,12 +32,19 @@ pub struct CommandCollector {
 
 impl CommandCollector {
     pub fn spawn(options: CommandCaptureOptions) -> Result<Self, CollectorError> {
+        Self::spawn_with_allowlist(options, FileAllowlist::default())
+    }
+
+    pub fn spawn_with_allowlist(
+        options: CommandCaptureOptions,
+        allowlist: FileAllowlist,
+    ) -> Result<Self, CollectorError> {
         let (sender, receiver) = sync_channel(1);
         let aborted = Arc::new(AtomicBool::new(false));
         let worker_abort = aborted.clone();
         let worker = std::thread::Builder::new()
             .name("flowveil-capture".into())
-            .spawn(move || run(options, worker_abort, sender))?;
+            .spawn(move || run(options, worker_abort, sender, allowlist))?;
         if let Ok(Message::Ready(summary)) = receiver.recv() {
             return Ok(Self {
                 receiver: Some(receiver),
@@ -101,8 +108,10 @@ fn run(
     options: CommandCaptureOptions,
     aborted: Arc<AtomicBool>,
     sender: SyncSender<Message>,
+    allowlist: FileAllowlist,
 ) -> Result<CaptureSummary, CollectorError> {
     let mut session = Session::spawn(options, aborted)?;
+    session.allowlist = allowlist;
     sender
         .send(Message::Ready(session.summary().clone()))
         .map_err(|_| invalid("capture consumer disconnected"))?;

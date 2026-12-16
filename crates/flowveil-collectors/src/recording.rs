@@ -39,6 +39,8 @@ pub struct CaptureSummary {
     pub root_exit_code: Option<i32>,
     pub root_exit_signal: Option<i32>,
     pub events_emitted: u64,
+    #[serde(default)]
+    pub excluded_file_events: u64,
     pub metadata_failures: u64,
     pub tasks_observed: u64,
     pub elapsed_milliseconds: u64,
@@ -310,6 +312,7 @@ mod tests {
                 root_exit_code: None,
                 root_exit_signal: Some(9),
                 events_emitted: 1,
+                excluded_file_events: 0,
                 metadata_failures: 2,
                 tasks_observed: 1,
                 elapsed_milliseconds: 1000,

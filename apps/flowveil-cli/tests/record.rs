@@ -419,3 +419,53 @@ fn real_command_recordings_respect_open_modes_and_network_evidence() {
         assert_eq!(sent, expected_body.len() as u64);
     }
 }
+
+#[test]
+fn allowlisted_file_is_absent_from_a_valid_recording() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().canonicalize().unwrap();
+    let file = dir.join("excluded.txt");
+    let keep = dir.join("excluded.txt.other");
+    let rules = dir.join("rules.json");
+    let dest = dir.join("capture");
+    std::fs::write(&file, "skip").unwrap();
+    std::fs::write(&keep, "show").unwrap();
+    std::fs::write(&rules, serde_json::json!({"files":[file]}).to_string()).unwrap();
+    let status = success(&[
+        "record",
+        "--output",
+        dest.to_str().unwrap(),
+        "--allowlist",
+        rules.to_str().unwrap(),
+        "--format",
+        "json",
+        "--",
+        "/bin/cat",
+        file.to_str().unwrap(),
+        keep.to_str().unwrap(),
+    ]);
+    assert!(
+        status["recording"]["capture"]["excluded_file_events"]
+            .as_u64()
+            .unwrap()
+            >= 1
+    );
+    let content = std::fs::read_to_string(dest.join("events.jsonl")).unwrap();
+    assert!(!content.contains(&format!("\"{}\"", file.display())));
+    assert!(content.contains(keep.to_str().unwrap()));
+    assert!(!std::fs::read_to_string(dest.join("session.json"))
+        .unwrap()
+        .contains(file.to_str().unwrap()));
+    let audit = success(&[
+        "audit",
+        "--capture",
+        dest.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(audit["coverage"]["observed_sequence_gaps"], 0);
+    assert_eq!(
+        audit["coverage"]["recording"]["capture"]["excluded_file_events"],
+        status["recording"]["capture"]["excluded_file_events"]
+    );
+}

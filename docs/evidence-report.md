@@ -25,6 +25,11 @@ or serialization failure.
 
 - **Findings** lists candidate correlations with confidence, rule, sensitivity
   basis and limitations. Expand a finding to inspect the exact referenced events.
+- **Sensitive reads** lists successful reads with positive byte counts that
+  match a configured path or an imported high-sensitivity label. The report
+  opens here when there are measured reads and no candidates. Use the event
+  link to inspect the original observation. An open alone does not qualify,
+  so macOS eslogger imports cannot establish a measured read.
 - **Timeline** preserves the validated event order. Open an event for its full
   metadata, or jump to a finding's event and inspect surrounding context.
 - **Processes** groups observed process instances within their sessions, shows

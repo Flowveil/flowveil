@@ -22,15 +22,19 @@
     ),
   );
   const state = {
-    tab: data.findings.length ? "findings" : "timeline",
+    tab: data.findings.length
+      ? "findings"
+      : data.sensitive_reads.length
+        ? "reads"
+        : "timeline",
     app: "",
     search: "",
     process: "",
     kind: "",
     focus: "",
-    pages: { findings: 0, timeline: 0, processes: 0 },
+    pages: { findings: 0, reads: 0, timeline: 0, processes: 0 },
   };
-  const pageSizes = { findings: 12, timeline: 50, processes: 12 };
+  const pageSizes = { findings: 12, reads: 12, timeline: 50, processes: 12 };
   const visible = (value) =>
     String(value ?? "").replace(
       /[\\\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g,
@@ -158,6 +162,7 @@
   $("event-count").textContent = count(data.events.length);
   $("finding-count").textContent = count(data.findings.length);
   $("findings-tab-count").textContent = count(data.findings.length);
+  $("reads-tab-count").textContent = count(data.sensitive_reads.length);
   $("process-count").textContent = count(processes.size);
   $("footer-version").textContent =
     `Report ${data.format_version} · ${count(data.events.length)} admitted events`;
@@ -169,6 +174,10 @@
       `Capture ended by ${recording.capture.stop_reason.replaceAll("_", " ")}.`,
     );
   }
+  if (recording?.capture.excluded_file_events)
+    notices.push(
+      `${count(recording.capture.excluded_file_events)} file events excluded by the recording allowlist.`,
+    );
   if (recording && BigInt(recording.capture.metadata_failures) > 0n)
     notices.push(
       `${count(recording.capture.metadata_failures)} metadata observation(s) were omitted.`,
@@ -239,12 +248,14 @@
     row?.scrollIntoView({ block: "center" });
     row?.querySelector("button")?.focus({ preventScroll: true });
   }
-  function evidenceCard(event, index) {
+  function evidenceCard(event, label) {
     const card = text("div", "", "evidence-card");
-    card.append(tag(`${index + 1} · ${readableType(event)}`));
+    card.append(tag(label));
     card.append(text("p", event.resource, "resource"));
     const bytes =
-      event.attributes?.bytes_sent ?? event.attributes?.bytes_received;
+      event.event_type === "file.access"
+        ? event.attributes?.bytes_read
+        : (event.attributes?.bytes_sent ?? event.attributes?.bytes_received);
     card.append(
       text(
         "p",
@@ -261,6 +272,38 @@
     );
     card.append(actions);
     return card;
+  }
+  function renderReads() {
+    const reads = data.sensitive_reads.filter((read) =>
+      matches(eventById.get(read.event_id)),
+    );
+    const list = $("reads-list");
+    list.replaceChildren();
+    $("reads-result-count").textContent = `${count(reads.length)} in this view`;
+    for (const read of page(reads, "reads")) {
+      const event = eventById.get(read.event_id);
+      const card = evidenceCard(
+        event,
+        read.sensitivity_basis === "configured_path"
+          ? "Configured path"
+          : "Imported sensitivity label",
+      );
+      card
+        .querySelector(".resource")
+        .after(
+          text(
+            "p",
+            `${read.application_id} · PID ${event.process?.pid ?? "unknown"}`,
+          ),
+          text("p", `Session: ${read.session_id ?? "unknown"}`),
+        );
+      list.append(card);
+    }
+    $("reads-empty").hidden = reads.length !== 0;
+    $("reads-empty").textContent = data.sensitive_reads.length
+      ? "No reads match these filters. Reset the view to see all sensitive reads."
+      : "No measured sensitive reads matched this policy. Check the timeline for opens or reads with missing byte counts.";
+    announce(`${reads.length} sensitive reads in this view`);
   }
   function renderFindings() {
     const findings = data.findings.filter((finding) => {
@@ -338,7 +381,7 @@
         const event = eventById.get(id);
         evidence.append(
           event
-            ? evidenceCard(event, index)
+            ? evidenceCard(event, `${index + 1} · ${readableType(event)}`)
             : text("p", `Referenced event unavailable: ${id}`),
         );
       });
@@ -567,6 +610,10 @@
           ["Root exit code", recording.capture.root_exit_code],
           ["Root exit signal", recording.capture.root_exit_signal],
           ["Detected omissions", count(recording.capture.metadata_failures)],
+          [
+            "Excluded file events",
+            count(recording.capture.excluded_file_events),
+          ],
           ["Tasks observed", count(recording.capture.tasks_observed)],
           ["Duration limit", `${recording.limits.duration_seconds} seconds`],
           ["Task limit", count(recording.limits.max_tasks)],
@@ -607,6 +654,7 @@
         : "",
     );
     if (state.tab === "findings") return renderFindings();
+    if (state.tab === "reads") return renderReads();
     if (state.tab === "timeline") return renderTimeline();
     if (state.tab === "processes") return renderProcesses();
     renderCoverage();
@@ -622,7 +670,7 @@
     render();
   }
   function resetPages() {
-    state.pages = { findings: 0, timeline: 0, processes: 0 };
+    for (const name of Object.keys(pageSizes)) state.pages[name] = 0;
     state.focus = "";
   }
   for (const tab of document.querySelectorAll("[data-tab]")) {

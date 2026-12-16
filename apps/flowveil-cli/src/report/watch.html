@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none';style-src '{{style_hash}}';script-src '{{script_hash}}';base-uri 'none'"
+  />
+  <title>Flowveil · Agent activity</title>
+
+  <body>
+    <nav>
+      <header>
+        <a class="brand" href="#"
+          ><svg
+            width="31"
+            height="32"
+            viewBox="0 0 32 32"
+            fill="none"
+            stroke="#9884ff"
+            stroke-width="5"
+            stroke-linecap="round"
+          >
+            <path d="M4 7H29M4 16H22M4 25H13" /></svg
+          >Flowveil</a
+        ><a href="#observations">Activity</a><a href="#limits">Coverage</a
+        ><span class="status"
+          ><span id="state"></span> <time><span id="time"></span></time
+        ></span>
+      </header>
+    </nav>
+    <div class="zone">
+      <div class="overview">
+        <section class="hero">
+          <div>
+            <div class="eyebrow"><span id="name"></span> / MACOS</div>
+            <h1>What did your<br /><em>AI agent do?</em></h1>
+            <p><span id="summary"></span></p>
+            <div class="flex cta">
+              <a class="button" href="#observations"
+                >Explore activity <span>↓</span></a
+              ><button class="quiet" id="policy">Allowlist</button>
+            </div>
+          </div>
+          {{activity}}
+        </section>
+        <section class="metrics">
+          <div>
+            Open files<b><span id="files"></span></b>
+          </div>
+          <div>
+            TCP endpoints<b><span id="net"></span></b>
+          </div>
+          <div>
+            Processes<b><span id="procs"></span></b>
+          </div>
+          <div>
+            Snapshots<b><span id="visits"></span></b>
+          </div>
+        </section>
+      </div>
+    </div>
+    <main id="observations">
+      <section class="charts">
+        <div class="chart">
+          <div class="line">
+            <h2>Activity over time</h2>
+            <span id="interval"></span>
+          </div>
+          <div
+            class="key"
+            id="key"
+            role="group"
+            aria-label="Chart series"
+          ></div>
+          <svg
+            id="trend"
+            role="img"
+            aria-label="Counts at each snapshot"
+            tabindex="0"
+          ></svg>
+          <div id="readout" aria-live="polite"></div>
+        </div>
+        <div class="chart">
+          <h2>Processes by program</h2>
+          <p>Latest snapshot · grouped by name</p>
+          <div id="bars"></div>
+        </div>
+      </section>
+      <div class="head">
+        <h2>Evidence</h2>
+        <small id="note"></small>
+      </div>
+      <div class="list" id="rows"></div>
+      <footer id="limits">
+        <span
+          >Shared processes can include other sessions. Brief activity can fall
+          between snapshots.</span
+        ><span>Local only · No message or file contents</span>
+      </footer>
+    </main>
+    <dialog id="rules">
+      <h2>Recording allowlist</h2>
+      <p id="policy-summary"></p>
+      <p>
+        Matched file observations are excluded before saving. Process identities
+        and network endpoints remain visible. The report omits rule paths for
+        privacy.
+      </p>
+      <form method="dialog"><button>Close</button></form>
+    </dialog>

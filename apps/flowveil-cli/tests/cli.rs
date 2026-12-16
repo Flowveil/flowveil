@@ -782,3 +782,149 @@ fn directory_inventory_has_entry_and_metadata_limits_before_printing() {
     assert_eq!(result["entries_examined"], 3);
     assert_eq!(result["limits"]["max_entries"], 3);
 }
+
+#[test]
+fn normalize_omits_only_allowlisted_files_before_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let rules = dir.path().join("allowlist.json");
+    let input = dir.path().join("events.json");
+    let output = dir.path().join("out.jsonl");
+    let args = [
+        "normalize",
+        "--input",
+        input.to_str().unwrap(),
+        "--session",
+        "policy",
+        "--synthetic",
+        "--output",
+        output.to_str().unwrap(),
+        "--allowlist",
+        rules.to_str().unwrap(),
+        "--format",
+        "json",
+    ];
+    let sample = include_str!("../../../samples/synthetic-eslogger.json");
+    let path = "/Users/example/.ssh/id_ed25519";
+    std::fs::write(&input, sample).unwrap();
+    std::fs::write(&rules, r#"{"files":["/Users/example/.ssh/id_ed25519"]}"#).unwrap();
+    let status = success(&args);
+    assert_eq!(status["excluded_file_events"], 1);
+    let kept = std::fs::read_to_string(&output).unwrap();
+    assert!(!kept.contains(path));
+    assert!(kept.contains("process.exec"));
+    assert!(kept.contains("process.exit"));
+    assert!(std::fs::read_to_string(&input).unwrap().contains(path));
+    std::fs::remove_file(&output).unwrap();
+    std::fs::write(&input, sample.replace(path, &format!("{path}.backup"))).unwrap();
+    assert_eq!(success(&args)["excluded_file_events"], 0);
+    assert!(std::fs::read_to_string(&output)
+        .unwrap()
+        .contains(".backup"));
+}
+
+#[test]
+fn invalid_allowlist_never_publishes_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let rules = dir.path().join("allowlist.json");
+    let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/synthetic-eslogger.json");
+    let output = dir.path().join("out.jsonl");
+    for invalid in [
+        r#"{"files":["relative"]}"#,
+        r#"{"files":["/"]}"#,
+        r#"{"files":["/tmp/../private"]}"#,
+        r#"{"filess":[]}"#,
+    ] {
+        std::fs::write(&rules, invalid).unwrap();
+        let result = run(&[
+            "normalize",
+            "--input",
+            input.to_str().unwrap(),
+            "--session",
+            "policy",
+            "--output",
+            output.to_str().unwrap(),
+            "--allowlist",
+            rules.to_str().unwrap(),
+        ]);
+        assert_eq!(result.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&result.stderr).contains("allowlist"));
+        assert!(!output.exists());
+    }
+}
+
+#[test]
+fn agent_allowlist_scopes_patterns_to_the_given_executable() {
+    let dir = tempfile::tempdir().unwrap();
+    let rules = dir.path().join("rules.json");
+    let input = dir.path().join("log.json");
+    let out = dir.path().join("out.jsonl");
+    std::fs::write(
+        &rules,
+        include_str!("../../../samples/agent-allowlist.json"),
+    )
+    .unwrap();
+    let mut lines = Vec::new();
+    for (i, (exe, path)) in [
+        ("codex", ".codex/state_5.sqlite"),
+        ("codex", ".codex/goals_1.sqlite-shm"),
+        ("codex", ".codex/sessions/2026/12/16/rollout-abc.jsonl"),
+        ("codex", ".codex/app-server-daemon/daemon.stderr.log"),
+        ("codex", ".codex/thread-writer-locks/abc.lock"),
+        ("codex", ".codex/tmp/arg0-macos/codex-arg0abc/.lock"),
+        ("codex", ".codex/auth.json"),
+        ("codex", ".codex/state_5.sqlite.bak"),
+        ("codex", ".codex/sessions/2026/12/16/private.jsonl"),
+        ("codex", ".ssh/config"),
+        ("codex", "project/.env"),
+        ("helper", ".codex/state_5.sqlite"),
+        ("claude", ".claude/projects/example/trace.jsonl"),
+        ("codex", ".claude/projects/example/trace.jsonl"),
+        ("claude", ".claude/projects/example/extra/trace.jsonl"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        lines.push(serde_json::json!({"schema_version":1,"action_type":1,"global_seq_num":i,"time":"2026-11-12T10:00:00Z",
+            "process":{"audit_token":{"pid":100+i,"pidversion":2,"euid":501},"executable":{"path":format!("/bin/{exe}")}},
+            "event":{"open":{"fflag":1,"file":{"path":format!("/Users/example/{path}")}}}}).to_string());
+    }
+    std::fs::write(&input, lines.join("\n")).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_flowveil"))
+        .env("HOME", "/Users/example")
+        .args([
+            "normalize",
+            "--input",
+            input.to_str().unwrap(),
+            "--session",
+            "example",
+            "--synthetic",
+            "--allowlist",
+            rules.to_str().unwrap(),
+            "--output",
+            out.to_str().unwrap(),
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let status: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(status["excluded_file_events"], 7);
+    let kept = std::fs::read_to_string(out).unwrap();
+    assert_eq!(kept.lines().count(), 8);
+    for path in [
+        "auth.json",
+        "state_5.sqlite.bak",
+        "private.jsonl",
+        ".ssh/config",
+        "project/.env",
+        "/bin/helper",
+    ] {
+        assert!(kept.contains(path));
+    }
+    assert!(!kept.contains("rollout-abc"));
+}

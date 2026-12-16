@@ -37,6 +37,14 @@ function fixtures(binary, root) {
     .split("\n")
     .map(JSON.parse);
   exportReport(["--events", sample], "sample.html");
+  const pilot = [
+    "--events",
+    path.join(repository, "samples", "synthetic-agent-audit.jsonl"),
+    "--sensitive-path",
+    "/synthetic/private",
+  ];
+  exportReport(pilot, "pilot.html");
+  exportReport(pilot, "read-only.html", "--session", "read-only");
 
   const untrusted = structuredClone(original);
   const payload =
@@ -239,6 +247,40 @@ async function main() {
       fullPage: true,
     });
 
+    await open("read-only.html");
+    assert.equal(await page.locator("#finding-count").innerText(), "0");
+    assert.equal(await page.locator("#tab-reads").count(), 1);
+    assert.equal(
+      await page.locator("#tab-reads").getAttribute("aria-selected"),
+      "true",
+    );
+    const reads = page.locator("#reads-list .evidence-card");
+    assert.equal(await reads.count(), 1);
+    assert.match(await reads.first().innerText(), /64 bytes/);
+    assert.match(await reads.first().innerText(), /read-only-agent/);
+    await reads.getByText("Inspect metadata").click();
+    assert.equal(
+      await page.locator("#event-dialog-title").innerText(),
+      "read-only-1",
+    );
+    await page.getByRole("button", { name: "Close event details" }).click();
+
+    await open("pilot.html");
+    assert.equal(await page.locator("#finding-count").innerText(), "1");
+    assert.equal(await page.locator("#reads-tab-count").innerText(), "3");
+    await page.locator("#tab-reads").click();
+    assert.equal(await reads.count(), 3);
+    await page.locator("#application-filter").selectOption("/synthetic/helper");
+    assert.equal(await reads.count(), 1);
+    assert.match(await reads.first().innerText(), /split-helper/);
+    await reads.getByText("View in timeline").click();
+    assert.equal(
+      await page
+        .locator("#timeline-rows tr.focused")
+        .getAttribute("data-event-id"),
+      "split-2",
+    );
+
     await open("untrusted.html");
     assert.equal(
       await page.evaluate(() => globalThis.FLOWVEIL_INJECTED),
@@ -364,6 +406,7 @@ async function main() {
           passed: true,
           cases: [
             "evidence links",
+            "sensitive reads without network activity",
             "metadata dialog",
             "visible controls and exact JSON metadata",
             "application/search/type/process filters",

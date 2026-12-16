@@ -6,6 +6,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 pub struct Options {
+    pub allowlist: flowveil_collectors::allowlist::FileAllowlist,
     pub output: PathBuf,
     pub duration: u64,
     pub max_tasks: u16,
@@ -20,13 +21,16 @@ pub struct Options {
 )))]
 pub fn run(options: Options, limits: InputLimits) -> Result<()> {
     let Options {
+        allowlist,
         output,
         duration,
         max_tasks,
         format,
         command,
     } = options;
-    let _ = (output, duration, max_tasks, format, command, limits);
+    let _ = (
+        allowlist, output, duration, max_tasks, format, command, limits,
+    );
     Err("command capture currently requires Linux x86_64 (GNU or musl), kernel 5.6+ and pidfd_getfd permission; imported recordings can be read on this platform".into())
 }
 
@@ -98,13 +102,16 @@ mod native {
         let mut events = private_file(&temporary.path().join(EVENTS_FILE))?;
         let cancelled = Arc::new(AtomicBool::new(false));
         let _signals = Signals::install(cancelled.clone())?;
-        let mut collector = CommandCollector::spawn(CommandCaptureOptions {
-            command: options.command,
-            session_id,
-            duration: Duration::from_secs(options.duration),
-            max_tasks: options.max_tasks.into(),
-            cancelled,
-        })?;
+        let mut collector = CommandCollector::spawn_with_allowlist(
+            CommandCaptureOptions {
+                command: options.command,
+                session_id,
+                duration: Duration::from_secs(options.duration),
+                max_tasks: options.max_tasks.into(),
+                cancelled,
+            },
+            options.allowlist,
+        )?;
         let mut budget = InputBudget::new(limits);
         let mut digest = Sha256::new();
         let mut bytes = 0_u64;
@@ -165,11 +172,11 @@ mod native {
             crate::display::visible(options.output.display())
         ))?;
         crate::display::line(format_args!(
-            "Capture ended: {:?}; root exit code: {:?}; signal: {:?}; metadata omissions: {}.",
+            "Capture ended: {:?}; root exit code: {:?}; signal: {:?}; metadata omissions: {}; allowlisted file events: {}.",
             manifest.capture.stop_reason,
             manifest.capture.root_exit_code,
             manifest.capture.root_exit_signal,
-            manifest.capture.metadata_failures
+            manifest.capture.metadata_failures, manifest.capture.excluded_file_events
         ))?;
         if let Some(argument) = options
             .output

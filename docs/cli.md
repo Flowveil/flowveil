@@ -16,6 +16,7 @@ ends quietly with status 0. Invalid inputs and other output failures still retur
 
 | Command | Purpose |
 | --- | --- |
+| `watch --pid PID --output DIR [--duration SECONDS]` | Sample an existing macOS process tree into a local HTML dashboard |
 | `record --output DIR [--duration SECONDS] -- COMMAND [ARGS...]` | Capture a new Linux command and descendants into a private bundle |
 | `report --events PATH` / `--db PATH` / `--capture DIR --output PATH` | Export a standalone offline HTML evidence report |
 | `demo [--format json]` | Audit bundled synthetic events |
@@ -50,6 +51,62 @@ it excludes report framing and static capability text. A limit failure returns
 record. Paths that cannot be represented in UTF-8 are skipped with a warning.
 The JSON includes `entries_examined` and the limits used; missing or inaccessible
 roots remain explicit warnings, not evidence that no applications exist there.
+
+## Watch a running process on macOS
+
+```bash
+flowveil watch --pid 12345 --output activity --duration 300 --allowlist samples/agent-allowlist.json
+```
+
+Choose a PID visible to the current user. This works with any executable.
+For an agent running through a shared interpreter, select its specific process.
+Multiple conversations may share a process. No chat history, command line,
+file contents or network payload is collected. Paths and peers may be private.
+
+Open the new directory's `index.html` locally. Every two seconds or so, Flowveil
+runs macOS `ps` and `lsof` and atomically refreshes this owner-only page. The
+duration defaults to 300 seconds and accepts 1–3600. Stopping the watcher
+leaves the selected process running. An interrupted run retains its last page.
+The browser pauses refresh while inspecting details. Use the legend to toggle
+series and the arrow keys on the chart to inspect samples.
+
+Counts reflect the visible processes and distinct open file paths and established
+TCP peers per process at each sample. Two sockets to the same peer in the same
+process count once. The page retains the latest snapshot, up to 12 newly visible
+files and a series of counts. Short-lived processes, closed descriptors and
+changes between samples may be missed. Process identity checks use PID, parent,
+executable and start time at second precision. Snapshots cannot confirm reads,
+transfers or intent. They do not feed the network correlation rules.
+
+## File exclusions before recording
+
+`watch`, `record` and `normalize` accept an optional `--allowlist FILE`. With
+no file specified nothing is excluded. See the [example configuration](../samples/agent-allowlist.json).
+
+```json
+{
+  "files": ["/tmp/example-agent.log"],
+  "agents": [
+    {"executable": "/opt/example/bin/assistant", "paths": ["~/.example/logs/*.log"]}
+  ]
+}
+```
+
+`files` matches exact absolute paths across all programs. Agent rules require
+both the executable and a matching path. Use an absolute executable path for a
+narrow match, or a basename to match every executable with that name. Rules
+do not automatically extend to helpers. A name alone cannot authenticate an
+executable. Each path component accepts at most one `*`, which cannot cross
+a slash. Matching is case-sensitive. `~/` uses the current user's HOME, including
+for offline imports. Prefer absolute paths when importing from a different host.
+Symlink aliases are not resolved. The JSON file is limited to 64 KiB.
+
+Filtering happens in memory before saving file observations. Matching records
+are unavailable for later investigation. Network and lifecycle observations
+are unaffected. Existing files and raw eslogger inputs are untouched. Linux
+reports the excluded count in the capture summary without saving rule paths.
+Normalization preserves source sequence numbers, so exclusions can appear as
+gaps in later JSONL analysis. Its command summary reports exclusions separately.
 
 ## Record a command
 
@@ -113,7 +170,15 @@ RFC3339 with a timezone and use `[since, until)`: the start is included and the
 end excluded. The report records this scope. Rules examine only the selected
 events, so a lower time bound can exclude earlier file-access context.
 
-JSON reports include findings, evidence references, coverage, and policy.
+The text summary and audit JSON separate `sensitive_reads` from network
+`findings`. Each read must match the sensitivity policy, have a complete path,
+and report a successful `read` with `bytes_read > 0`. Each entry identifies
+the source event, time, session, application, process instance, path, byte
+count and sensitivity basis. Repeated reads count separately, even when
+there is no network activity. An eligible open or a read with unknown byte
+count can still contribute to a network candidate.
+
+JSON reports also include evidence references, coverage, and policy.
 Empty findings are not a clean bill of health. A candidate does not change the
 command's exit status.
 
@@ -132,8 +197,9 @@ flowveil report --db events.sqlite --app com.example.editor --output app-report.
 ```
 
 `report` uses the same source selection, `--window`, `--sensitive-path` and input
-budgets as `audit`. It writes a new private HTML file with all admitted events,
-findings, policy and coverage, and never overwrites an existing path. Open it in
+budgets as `audit`. The HTML file includes all admitted events, sensitive reads,
+findings, policy and coverage. The JSON status gives the number of reads in
+`sensitive_reads`. Existing files are never overwritten. Open the report in
 a modern browser; no server, framework installation or network access is needed.
 View filters run locally within the exported scope and do not rerun detection.
 

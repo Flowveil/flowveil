@@ -4,17 +4,20 @@ mod display;
 mod doctor;
 mod html_report;
 mod record;
+#[cfg(target_os = "macos")]
+mod watch;
 
 use chrono::{DateTime, Utc};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use flowveil_collectors::{
+    allowlist::FileAllowlist,
     capabilities,
     eslogger::EsloggerCollector,
     inventory, read_events_with_limits,
     recording::{command_limitations, read_recording, RecordingManifest},
     Collector,
 };
-use flowveil_detection::{audit_with_paths_and_limit, DEFAULT_MAX_FINDING_BYTES};
+use flowveil_detection::{inspect, AuditResult, DEFAULT_MAX_FINDING_BYTES};
 use flowveil_events::{
     batch::EventBatch,
     coverage::{retain_relevant_captures, CaptureCoverage},
@@ -104,6 +107,18 @@ impl Selection {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Sample an existing owned process tree on macOS. No file contents or arguments.
+    #[cfg(target_os = "macos")]
+    Watch {
+        #[arg(long, value_parser=clap::value_parser!(u32).range(1..))]
+        pid: u32,
+        #[arg(long, help = "New private directory for a self-refreshing index.html")]
+        output: PathBuf,
+        #[arg(long,default_value_t=300,value_parser=clap::value_parser!(u64).range(1..=3600))]
+        duration: u64,
+        #[arg(long, help = "File exclusions applied before building snapshots")]
+        allowlist: Option<PathBuf>,
+    },
     /// Export an offline HTML investigation with linked findings and event metadata.
     Report {
         #[command(flatten)]
@@ -131,6 +146,11 @@ enum Command {
     },
     /// Observe a new noninteractive Linux command and its descendants.
     Record {
+        #[arg(
+            long,
+            help = "Explicit file allowlist JSON applied before writing events"
+        )]
+        allowlist: Option<PathBuf>,
         #[arg(
             long,
             help = "New private recording directory; existing paths are never replaced"
@@ -230,6 +250,11 @@ enum Command {
     },
     /// Normalize an offline macOS eslogger capture (exec, fork, exit, open).
     Normalize {
+        #[arg(
+            long,
+            help = "Explicit file allowlist JSON applied before writing events"
+        )]
+        allowlist: Option<PathBuf>,
         #[arg(long)]
         input: PathBuf,
         #[arg(long, help = "New JSONL file; existing files are never overwritten")]
@@ -397,6 +422,16 @@ fn print_json(value: &impl serde::Serialize) -> Result<()> {
     display::json(value).map_err(Into::into)
 }
 
+fn audit_summary(events: usize, audit: &AuditResult<'_>) -> String {
+    let count = |n: usize, label: &str| format!("{n} {label}{}", if n == 1 { "" } else { "s" });
+    format!(
+        "{}, {}, {}",
+        count(events, "event"),
+        count(audit.sensitive_reads.len(), "sensitive read"),
+        count(audit.findings.len(), "candidate finding"),
+    )
+}
+
 fn report(
     loaded: LoadedEvents,
     window: i64,
@@ -410,7 +445,7 @@ fn report(
         recording,
     } = loaded;
     let event_coverage = coverage(&events, &captures, recording.as_ref());
-    let findings = audit_with_paths_and_limit(&events, window, paths, max_finding_bytes)?;
+    let audit = inspect(&events, window, paths, max_finding_bytes)?;
     if matches!(format, Format::Json) {
         #[derive(Serialize)]
         struct Report<'a> {
@@ -418,22 +453,35 @@ fn report(
             events_examined: usize,
             policy: Value,
             coverage: Value,
-            findings: &'a [flowveil_detection::Finding],
+            #[serde(flatten)]
+            audit: &'a AuditResult<'a>,
         }
         return print_json(&Report {
             schema_version: "1.1",
             events_examined: events.len(),
             policy: json!({"window_seconds": window, "sensitive_paths": paths, "scope": scope, "max_finding_bytes": max_finding_bytes}),
             coverage: event_coverage,
-            findings: &findings,
+            audit: &audit,
         });
     }
     display::line(format_args!(
-        "Examined {} events; {} candidate finding(s).",
-        events.len(),
-        findings.len()
+        "Audit summary: {}.",
+        audit_summary(events.len(), &audit)
     ))?;
-    for finding in findings {
+    for read in audit.sensitive_reads {
+        display::line(format_args!(
+            "[sensitive read] {} · {} bytes · {}\n  Application: {} · Process: {} · Session: {}\n  Evidence: {} · Sensitivity: {}",
+            read.timestamp,
+            read.bytes_read,
+            display::visible(read.resource),
+            display::visible(read.application_id),
+            display::visible(read.process_instance_id),
+            display::visible(read.session_id.unwrap_or("unknown")),
+            display::visible(read.event_id),
+            read.sensitivity_basis
+        ))?;
+    }
+    for finding in audit.findings {
         display::line(format_args!(
             "[{}] {} {}\n  {}\n  Evidence: {}\n  Sensitivity: {}\n  Limitation: {}",
             finding.severity,
@@ -448,8 +496,10 @@ fn report(
     display::line(format_args!("Coverage: {} observed sequence gap(s) across {} represented capture(s); completeness is unknown.", event_coverage["observed_sequence_gaps"], captures.len()))?;
     if let Some(recording) = recording {
         display::line(format_args!(
-            "Recording ended: {:?}; detected metadata omissions: {}.",
-            recording.capture.stop_reason, recording.capture.metadata_failures
+            "Recording ended: {:?}; detected metadata omissions: {}; allowlisted file events: {}.",
+            recording.capture.stop_reason,
+            recording.capture.metadata_failures,
+            recording.capture.excluded_file_events
         ))?;
     }
     display::line(format_args!("No findings does not imply no risk."))?;
@@ -466,6 +516,19 @@ fn run(cli: Cli) -> Result<()> {
         ..InputLimits::default()
     };
     match cli.command {
+        #[cfg(target_os = "macos")]
+        Command::Watch {
+            pid,
+            output,
+            duration,
+            allowlist,
+        } => watch::run(
+            pid,
+            output,
+            duration,
+            FileAllowlist::load(allowlist.as_deref())?,
+            limits,
+        ),
         Command::Report {
             input,
             selection,
@@ -476,7 +539,7 @@ fn run(cli: Cli) -> Result<()> {
             format,
         } => {
             let loaded = load(&input, &selection.query(), limits)?;
-            let findings = audit_with_paths_and_limit(
+            let audit = inspect(
                 &loaded.batch.events,
                 window,
                 &sensitive_path,
@@ -492,20 +555,19 @@ fn run(cli: Cli) -> Result<()> {
                     &loaded.batch.captures,
                     loaded.recording.as_ref(),
                 ),
-                findings: &findings,
+                audit: &audit,
                 events: &loaded.batch.events,
             };
             let bytes = html_report::write(&output, &evidence, max_report_bytes)?;
             if matches!(format, Format::Json) {
                 return print_json(
-                    &json!({"output": output, "bytes_written": bytes, "events_examined": evidence.events_examined, "candidate_findings": findings.len(), "offline": true}),
+                    &json!({"output": output, "bytes_written": bytes, "events_examined": evidence.events_examined, "sensitive_reads": audit.sensitive_reads.len(), "candidate_findings": audit.findings.len(), "offline": true}),
                 );
             }
             display::line(format_args!(
-                "Saved local evidence report: {} ({} events, {} candidate findings).",
+                "Saved local evidence report: {} ({}).",
                 display::visible(output.display()),
-                evidence.events_examined,
-                findings.len()
+                audit_summary(evidence.events_examined, &audit)
             ))?;
             display::line(format_args!(
                 "Open the HTML file in a browser; no server or network connection is required."
@@ -513,6 +575,7 @@ fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Command::Record {
+            allowlist,
             output,
             duration,
             max_tasks,
@@ -520,6 +583,7 @@ fn run(cli: Cli) -> Result<()> {
             command,
         } => record::run(
             record::Options {
+                allowlist: FileAllowlist::load(allowlist.as_deref())?,
                 output,
                 duration,
                 max_tasks,
@@ -636,8 +700,8 @@ fn run(cli: Cli) -> Result<()> {
             ))?;
             if let Some(recording) = recording {
                 display::line(format_args!(
-                    "Recording ended: {:?}; detected metadata omissions: {}.",
-                    recording.capture.stop_reason, recording.capture.metadata_failures
+                    "Recording ended: {:?}; detected metadata omissions: {}; allowlisted file events: {}.",
+                    recording.capture.stop_reason, recording.capture.metadata_failures, recording.capture.excluded_file_events
                 ))?;
             }
             for event in page.events {
@@ -730,12 +794,15 @@ fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Command::Normalize {
+            allowlist,
             input,
             output,
             session,
             synthetic,
             format,
         } => {
+            let allowlist = FileAllowlist::load(allowlist.as_deref())?;
+            let mut excluded = 0_u64;
             let mut collector = EsloggerCollector::with_limits(
                 BufReader::new(File::open(&input)?),
                 &session,
@@ -752,6 +819,12 @@ fn run(cli: Cli) -> Result<()> {
             {
                 let mut writer = BufWriter::new(temporary.as_file_mut());
                 while let Some(event) = collector.next_event()? {
+                    if event.event_type == flowveil_events::EventType::FileAccess
+                        && allowlist.excludes(&event.application_id, &event.resource)
+                    {
+                        excluded += 1;
+                        continue;
+                    }
                     let encoded = serde_json::to_vec(&event)?;
                     output_budget.add_bytes(encoded.len() + 1)?;
                     output_budget.add_record(encoded.len() + 1)?;
@@ -767,11 +840,11 @@ fn run(cli: Cli) -> Result<()> {
                 .map_err(|error| error.error)?;
             if matches!(format, Format::Json) {
                 return print_json(
-                    &json!({"events_written": count, "observed_sequence_gaps": collector.observed_sequence_gaps,
+                    &json!({"events_written": count, "excluded_file_events":excluded, "observed_sequence_gaps": collector.observed_sequence_gaps,
                     "output": output, "network_events_available": false, "total_dropped_events": null}),
                 );
             }
-            display::line(format_args!("Normalized {count} event(s); {} observed sequence gap(s). No network coverage; total loss is unknown.", collector.observed_sequence_gaps))?;
+            display::line(format_args!("Normalized {count} event(s); {excluded} file event(s) excluded by allowlist; {} observed sequence gap(s). No network coverage; total loss is unknown.", collector.observed_sequence_gaps))?;
             Ok(())
         }
     }

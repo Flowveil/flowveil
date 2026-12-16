@@ -1,0 +1,43 @@
+{
+  "files": [],
+  "agents": [
+    {
+      "executable": "codex",
+      "paths": [
+        "~/.codex/sessions/*/*/*/rollout-*.jsonl",
+        "~/.codex/app-server-daemon/daemon.stderr.log",
+        "~/.codex/thread-writer-locks/*.lock",
+        "~/.codex/tmp/arg0-macos/codex-arg0*/.lock",
+        "/private/tmp/codex-daemon-*/*.lock",
+        "/tmp/codex-daemon-*/*.lock",
+        "~/.codex/goals_*.sqlite",
+        "~/.codex/goals_*.sqlite-shm",
+        "~/.codex/goals_*.sqlite-wal",
+        "~/.codex/logs_*.sqlite",
+        "~/.codex/logs_*.sqlite-shm",
+        "~/.codex/logs_*.sqlite-wal",
+        "~/.codex/memories_*.sqlite",
+        "~/.codex/memories_*.sqlite-shm",
+        "~/.codex/memories_*.sqlite-wal",
+        "~/.codex/state_*.sqlite",
+        "~/.codex/state_*.sqlite-shm",
+        "~/.codex/state_*.sqlite-wal",
+        "~/.codex/thread_history_*.sqlite",
+        "~/.codex/thread_history_*.sqlite-shm",
+        "~/.codex/thread_history_*.sqlite-wal",
+        "~/.codex/turn_metadata_*.sqlite",
+        "~/.codex/turn_metadata_*.sqlite-shm",
+        "~/.codex/turn_metadata_*.sqlite-wal",
+        "~/.codex/queue_*.sqlite",
+        "~/.codex/queue_*.sqlite-shm",
+        "~/.codex/queue_*.sqlite-wal"
+      ]
+    },
+    {
+      "executable": "claude",
+      "paths": [
+        "~/.claude/projects/*/*.jsonl"
+      ]
+    }
+  ]
+}

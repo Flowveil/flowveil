@@ -23,6 +23,130 @@ fn embedded_data(html: &str) -> Value {
 }
 
 #[test]
+fn sensitive_reads_are_visible_independently_of_network_candidates() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = directory.path().join("pilot.html");
+    let input = sample().with_file_name("synthetic-agent-audit.jsonl");
+    let options = [
+        "--events",
+        input.to_str().unwrap(),
+        "--sensitive-path",
+        "/synthetic/private",
+    ];
+    let audit = run(&[&["audit", "--format", "json"][..], &options].concat());
+    assert!(audit.status.success());
+    let data: Value = serde_json::from_slice(&audit.stdout).unwrap();
+    assert_eq!(data["findings"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        data["findings"][0]["evidence_event_ids"],
+        json!(["same-1", "same-2"])
+    );
+    let reads = data["sensitive_reads"].as_array().expect("sensitive reads");
+    assert_eq!(
+        reads
+            .iter()
+            .map(|read| read["event_id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["read-only-1", "split-2", "same-1"]
+    );
+    assert_eq!(reads[1]["application_id"], "/synthetic/helper");
+    assert_eq!(reads[1]["process_instance_id"], "split-helper");
+    assert_eq!(reads[1]["session_id"], "split");
+    assert_eq!(reads[1]["resource"], "/synthetic/private/dummy.txt");
+    assert_eq!(reads[1]["bytes_read"], 64);
+    assert_eq!(reads[1]["sensitivity_basis"], "configured_path");
+
+    let result = run(&[
+        &[
+            "report",
+            "--format",
+            "json",
+            "--output",
+            output.to_str().unwrap(),
+        ][..],
+        &options,
+    ]
+    .concat());
+    assert!(result.status.success());
+    let status: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(status["sensitive_reads"], 3);
+    let html = embedded_data(&std::fs::read_to_string(output).unwrap());
+    assert_eq!(html["sensitive_reads"], data["sensitive_reads"]);
+
+    let text = run(&[&["audit", "--session", "read-only"][..], &options].concat());
+    assert!(text.status.success());
+    let text = String::from_utf8(text.stdout).unwrap();
+    for label in [
+        "1 event, 1 sensitive read, 0 candidate findings",
+        "read-only-1",
+        "64 bytes",
+        "/synthetic/private/dummy.txt",
+        "read-only-agent",
+    ] {
+        assert!(text.contains(label), "{text}");
+    }
+    assert!(!text.contains("split-helper"));
+}
+
+#[test]
+fn sensitive_reads_require_success_and_positive_bytes_on_an_eligible_read() {
+    let directory = tempfile::tempdir().unwrap();
+    let input = directory.path().join("reads.jsonl");
+    let base: Value = serde_json::from_str(
+        std::fs::read_to_string(sample())
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    let mut lines = Vec::new();
+    for (i, (operation, outcome, bytes, truncated)) in [
+        ("open", "success", Some(1), false),
+        ("read", "failure", Some(1), false),
+        ("read", "attempt", Some(1), false),
+        ("read", "unknown", Some(1), false),
+        ("read", "success", None, false),
+        ("read", "success", Some(0), false),
+        ("read", "success", Some(1), true),
+        ("read", "success", Some(u64::MAX), false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut event = base.clone();
+        event["event_id"] = json!(format!("event-{i}"));
+        event["source"]["sequence"] = json!(i + 1);
+        event["attributes"]["operation"] = json!(operation);
+        event["attributes"]["path_truncated"] = json!(truncated);
+        event["outcome"] = json!(outcome);
+        if let Some(bytes) = bytes {
+            event["attributes"]["bytes_read"] = json!(bytes);
+        }
+        lines.push(event.to_string());
+    }
+    std::fs::write(&input, lines.join("\n")).unwrap();
+    let result = run(&[
+        "audit",
+        "--events",
+        input.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let data: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let reads = data["sensitive_reads"].as_array().expect("sensitive reads");
+    assert_eq!(reads.len(), 1);
+    assert_eq!(reads[0]["bytes_read"], u64::MAX);
+    assert_eq!(reads[0]["sensitivity_basis"], "imported_event_attribute");
+    assert_eq!(data["findings"], json!([]));
+}
+
+#[test]
 fn exported_evidence_matches_audit_and_preserves_filtered_capture_context() {
     let directory = tempfile::tempdir().unwrap();
     let output = directory.path().join("report.html");

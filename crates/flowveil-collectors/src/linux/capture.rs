@@ -51,6 +51,7 @@ pub(super) struct Session {
     tasks: BTreeMap<i32, Task>,
     events: VecDeque<SecurityEvent>,
     summary: CaptureSummary,
+    pub(super) allowlist: crate::allowlist::FileAllowlist,
     sequence: u64,
     process_sequence: u64,
     last_polled: i32,
@@ -140,10 +141,12 @@ impl Session {
                 root_exit_code: None,
                 root_exit_signal: None,
                 events_emitted: 0,
+                excluded_file_events: 0,
                 metadata_failures: 0,
                 tasks_observed: 1,
                 elapsed_milliseconds: 0,
             },
+            allowlist: Default::default(),
             sequence: 0,
             process_sequence: 1,
             last_polled: 0,
@@ -208,6 +211,15 @@ impl Session {
             outcome,
             mut attributes,
         } = observation;
+        // Exclude before allocating evidence IDs or queueing the observation.
+        if event_type == EventType::FileAccess
+            && self
+                .allowlist
+                .excludes(&process.context.executable, &resource)
+        {
+            self.summary.excluded_file_events += 1;
+            return;
+        }
         self.sequence += 1;
         attributes.insert("thread_id".into(), json!(tid));
         attributes.insert("linux_start_ticks".into(), json!(process.start_ticks));

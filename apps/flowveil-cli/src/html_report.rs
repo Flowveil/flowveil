@@ -2,7 +2,7 @@
 
 use crate::Result;
 use chrono::{DateTime, Utc};
-use flowveil_detection::Finding;
+use flowveil_detection::AuditResult;
 use flowveil_events::SecurityEvent;
 use serde::Serialize;
 use serde_json::Value;
@@ -22,7 +22,8 @@ pub struct Evidence<'a> {
     pub events_examined: usize,
     pub policy: Value,
     pub coverage: Value,
-    pub findings: &'a [Finding],
+    #[serde(flatten)]
+    pub audit: &'a AuditResult<'a>,
     pub events: &'a [SecurityEvent],
 }
 
@@ -38,17 +39,41 @@ pub fn write(path: &Path, evidence: &Evidence<'_>, max_bytes: usize) -> Result<u
         .prefix(".flowveil-report-")
         .rand_bytes(16)
         .tempfile_in(parent)?;
+    let written = render(
+        temporary.as_file_mut(),
+        evidence,
+        max_bytes,
+        PAGE,
+        STYLE,
+        SCRIPT,
+    )?;
+    temporary.as_file().sync_all()?;
+    temporary
+        .persist_noclobber(path)
+        .map_err(|error| error.error)?;
+    Ok(written)
+}
+
+pub(super) fn render(
+    writer: impl Write,
+    evidence: &impl Serialize,
+    max_bytes: usize,
+    page: &str,
+    style: &str,
+    script: &str,
+) -> Result<usize> {
     // Normalize source line endings so HTML parsing cannot change the content
     // covered by a CSP hash on a checkout that uses CRLF.
-    let style = STYLE.replace("\r\n", "\n");
-    let script = SCRIPT.replace("\r\n", "\n");
-    let page = PAGE
+    let style = style.replace("\r\n", "\n");
+    let script = script.replace("\r\n", "\n");
+    let page = page
+        .replace("{{activity}}", include_str!("report/activity.svg"))
         .replace("{{style_hash}}", &source_hash(&style))
         .replace("{{script_hash}}", &source_hash(&script));
     let written;
     {
         let mut output = Bounded {
-            inner: BufWriter::new(temporary.as_file_mut()),
+            inner: BufWriter::new(writer),
             bytes: 0,
             max_bytes,
         };
@@ -66,10 +91,6 @@ pub fn write(path: &Path, evidence: &Evidence<'_>, max_bytes: usize) -> Result<u
         output.flush()?;
         written = output.bytes;
     }
-    temporary.as_file().sync_all()?;
-    temporary
-        .persist_noclobber(path)
-        .map_err(|error| error.error)?;
     Ok(written)
 }
 
