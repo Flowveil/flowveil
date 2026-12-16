@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 320" width="1120" height="320" role="img" aria-labelledby="title">
+  <title id="title">Flowveil — See what your AI does on your computer.</title>
+  <defs>
+    <radialGradient id="ambient" cx=".76" cy=".5" r=".48"><stop stop-color="#32236c"/><stop offset="1" stop-color="#0b0a13"/></radialGradient>
+    <linearGradient id="ink"><stop stop-color="#baadff"/><stop offset="1" stop-color="#8f81ff"/></linearGradient>
+    <linearGradient id="shine"><stop stop-color="#7755ff" stop-opacity="0"/><stop offset=".36" stop-color="#b094ff"/><stop offset=".55" stop-color="#edeaff"/><stop offset=".8" stop-color="#7f79ff"/><stop offset="1" stop-color="#7951ff" stop-opacity=".3"/></linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2=".75" y2="1"><stop stop-color="#cfbaff"/><stop offset=".42" stop-color="#8b70ff"/><stop offset="1" stop-color="#4625d1"/></linearGradient>
+    <radialGradient id="violet"><stop stop-color="#b39bff"/><stop offset=".28" stop-color="#7853ff" stop-opacity=".84"/><stop offset="1" stop-color="#5522ff" stop-opacity="0"/></radialGradient>
+    <pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r=".9" fill="#b5a6ff" opacity=".2"/></pattern>
+    <clipPath id="frame"><rect width="1120" height="320" rx="18"/></clipPath>
+    <g id="veil" fill="none" stroke="url(#shine)" stroke-width="1.3">
+      <path opacity="1" d="M566 202 C670 304 722 61 855 61 S1060 307 1190 160"/>
+      <path opacity="0.63" d="M566 197 C670 300 722 63 855 58 S1060 300 1190 154"/>
+      <path opacity="0.61" d="M566 192 C670 296 722 65 855 55 S1060 293 1190 148"/>
+      <path opacity="0.59" d="M566 187 C670 292 722 67 855 52 S1060 286 1190 142"/>
+      <path opacity="0.57" d="M566 182 C670 288 722 69 855 49 S1060 279 1190 136"/>
+      <path opacity="0.55" d="M566 177 C670 284 722 71 855 46 S1060 272 1190 130"/>
+      <path opacity="0.52" d="M566 172 C670 280 722 73 855 43 S1060 265 1190 124"/>
+      <path opacity="0.50" d="M566 167 C670 276 722 75 855 40 S1060 258 1190 118"/>
+      <path opacity="0.48" d="M566 162 C670 272 722 77 855 37 S1060 251 1190 112"/>
+      <path opacity="0.46" d="M566 157 C670 268 722 79 855 34 S1060 244 1190 106"/>
+      <path opacity="0.44" d="M566 152 C670 264 722 81 855 31 S1060 237 1190 100"/>
+      <path opacity="0.42" d="M566 147 C670 260 722 83 855 28 S1060 230 1190 94"/>
+      <path opacity="0.40" d="M566 142 C670 256 722 85 855 25 S1060 223 1190 88"/>
+      <path opacity="0.38" d="M566 137 C670 252 722 87 855 22 S1060 216 1190 82"/>
+      <path opacity="0.36" d="M566 132 C670 248 722 89 855 19 S1060 209 1190 76"/>
+      <path opacity="0.34" d="M566 127 C670 244 722 91 855 16 S1060 202 1190 70"/>
+      <path opacity="0.31" d="M566 122 C670 240 722 93 855 13 S1060 195 1190 64"/>
+      <path opacity="0.29" d="M566 117 C670 236 722 95 855 10 S1060 188 1190 58"/>
+      <path opacity="0.27" d="M566 112 C670 232 722 97 855 7 S1060 181 1190 52"/>
+      <path opacity="0.25" d="M566 107 C670 228 722 99 855 4 S1060 174 1190 46"/>
+      <path opacity="0.23" d="M566 102 C670 224 722 101 855 1 S1060 167 1190 40"/>
+    </g>
+    <g id="symbol" fill="none" stroke-width="6" stroke-linecap="round"><path d="M-15-11H15M-15 0H6M-15 11H-4"/></g>
+    <g id="star"><circle r="18" fill="url(#violet)"/><path d="M-7 0Q0 0 0-8Q0 0 7 0Q0 0 0 8Q0 0-7 0" fill="#f5f1ff"/></g>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1120" height="320" fill="url(#ambient)"/>
+    <rect x="592" width="528" height="320" fill="url(#dots)"/>
+    <use href="#veil"/><use href="#veil" transform="translate(0 320) scale(1 -1)"/>
+    <g transform="translate(855 160)">
+      <circle r="147" fill="url(#violet)" opacity=".75"/>
+      <g fill="none" stroke="#beaeff">
+        <circle r="88" stroke-opacity=".28"/>
+        <circle r="80" stroke-width="5" stroke-dasharray="1.2 4.04" opacity=".6"/>
+        <circle r="71" stroke-opacity=".62"/>
+      </g>
+      <circle r="62" fill="url(#glass)" stroke="#d4caff" stroke-width="1.5"/>
+      <circle r="47" fill="#15102d" stroke="#dad0ff" stroke-opacity=".7"/>
+      <use href="#symbol" transform="scale(1.35)" stroke="#f7f5ff"/>
+      <circle cx="25" cy="-49" r="4.5" fill="white"/>
+    </g>
+    <use href="#star" x="664" y="192"/><use href="#star" x="1030" y="125"/>
+    <g font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif" fill="#faf9ff">
+      <use href="#symbol" x="72" y="69" stroke="#a997ff"/>
+      <text x="103" y="80" font-size="34" font-weight="700" letter-spacing="-1.6">Flowveil</text>
+      <g font-size="54" font-weight="700" letter-spacing="-2">
+        <text x="54" y="170">See what your AI does</text>
+        <text x="54" y="233" fill="url(#ink)">on your computer.</text>
+      </g>
+    </g>
+  </g>
+</svg>

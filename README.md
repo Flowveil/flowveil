@@ -1,238 +1,259 @@
-# Flowveil
+![Flowveil — See what your AI does on your computer.](docs/assets/flowveil.svg)
 
-**What did your AI agent do on your computer?**
+**Did your AI agent access more than it needed to?**
 
-You asked an agent to edit a README. Did a helper also read a file outside
-the project? Did the same process send data afterward? Flowveil puts file
-activity, processes, and network observations on a local timeline so you
-can check the evidence for yourself.
+Flowveil is a local activity monitor for AI agents. It follows an agent and the
+programs it starts, so you can check which files they accessed and where they
+connected. It works across agents without a plugin for each one.
 
-Flowveil follows processes across agents and other applications. It runs
-locally in Rust without an account or model calls. You can exclude routine
-file activity before saving a report.
+[Get started](#get-started) · [macOS](#background-monitor-on-macos) · [Linux](#record-a-command-on-linux) · [Review activity](#review-activity) · [Privacy](#privacy-and-storage) · [Contribute](#contributing)
 
-[Replay four synthetic agent sessions](docs/agent-audit-pilot.md) to see
-how a sensitive read differs from a possible network transfer.
+## What Flowveil can tell you
 
-> **Early-stage software:** Linux x86_64 command capture is experimental and
-> observes a command you launch and its descendants. macOS supports sampled
-> process snapshots and offline `eslogger` imports. A candidate
-> finding is not proof that a file was uploaded.
+Permissions tell you what an agent *can* access. Its chat history can leave out
+work done by other programs. Flowveil gives you a second view of the task, based
+on activity the operating system observed.
 
-## Start here
-
-Download a development binary from the [binary packages workflow](docs/downloads.md),
-or build from source below. Linux packages are static. macOS packages support
-live snapshots and offline analysis. No installer or database setup is needed
-to try a package.
-
-Install a [Rust toolchain](https://www.rust-lang.org/tools/install), then:
-
-```bash
-cargo build --workspace --locked
-cargo run -p flowveil -- doctor
-cargo run -p flowveil -- demo --format json
-cargo run -p flowveil -- timeline --events samples/synthetic-events.jsonl
-cargo run -p flowveil -- audit --events samples/synthetic-events.jsonl --format json
-```
-
-For a local binary:
-
-```bash
-cargo install --path apps/flowveil-cli --locked
-flowveil --help
-```
-
-The bundled samples are synthetic. No privileged access or database setup is
-needed for these commands.
-
-For a portable Linux executable, see the [single-file musl build](docs/development.md#single-file-linux-build).
-That binary includes command capture and SQLite and needs no dynamic C library
-or Rust installation on the destination machine.
-
-## A lightweight personal tool
-
-The default workflow is an on-demand audit followed by an inspectable report.
-Linux command capture starts only the requested command and its descendants,
-with an explicit time limit. Data stays local, and collection favors necessary metadata. Running an
-audit must not require an account, a server, a background daemon, or an AI model.
-
-SQLite is an optional way to retain and query local events. It is embedded in the
-binary and requires no separate database service. The current CLI opens it only
-when a database command is explicitly selected:
-
-```bash
-flowveil ingest --events samples/synthetic-events.jsonl --db events.sqlite
-flowveil timeline --db events.sqlite
-```
-
-Importing the same events again is idempotent; conflicting event IDs reject the
-whole import. JSONL audits work without this step. Automatic history retention
-and continuous background collection are not enabled.
-
-Commands default to at most 20,000 events and 16 MiB of encoded input, with a
-256 KiB per-record cap. Candidate finding data has a separate 16 MiB budget,
-checked before repeated evidence identities are copied; `--max-finding-bytes`
-changes it explicitly. Normalized output is also capped at 16 MiB. SQLite writes
-cap the main history file at 128 MiB; temporary journal space is additional.
-Exceeding a limit fails explicitly, without publishing a partial report or
-silently deleting older evidence. See [CLI resource limits](docs/cli.md#resource-limits)
-for overrides. These are input and storage bounds, not a fixed process-memory
-quota. Batch audit still retains admitted events for chronological correlation;
-native command capture has cancellation tests, but tracing adds workload-dependent
-overhead and is intended for short diagnostic sessions.
-
-## What works today
-
-| Capability | Status |
+| Question | Where to look |
 | --- | --- |
-| Versioned events with process context, provenance, and outcomes | Implemented; reads schema 1.0 and 1.1 |
-| JSONL import and local SQLite storage | Implemented in Rust |
-| Application directory inventory | Implemented; does not assess trust |
-| Process, file, and network event timeline | Implemented for imported and recorded events |
-| macOS activity dashboard | Experimental snapshots of a selected PID and descendants, with file, endpoint and process charts |
-| File allowlists | Opt-in rules for watch, record and normalize, applied before output |
-| Offline macOS `eslogger` normalization | Experimental; exec, fork, exit, open |
-| Sensitive file reads | Successful reads with positive byte counts, even without network activity |
-| Sensitive-file → outbound-connection correlation | Implemented |
-| Sensitive-file → outbound-byte observation correlation | Implemented; accepts events on existing connections |
-| Offline HTML evidence report | Implemented; linked findings, filters, metadata, process and coverage views |
-| Explicit capability gaps and candidate evidence references | Implemented |
-| Native macOS Endpoint Security / Network Extension collectors | Planned |
-| Linux x86_64 command capture | Experimental; selected file/socket syscalls, bounded lifetime, private recording bundle |
-| Independent evidence verification and optional AI investigation | Planned |
+| Which program touched a file? | Follow a file event to its process, parent, and session. |
+| Did it read private data? | Mark sensitive paths and review successful reads with measured byte counts. |
+| Did the same process connect or send data afterward? | Open a finding to inspect the file and network events together. |
+| What could the monitor have missed? | Check the capture scope, stop reason, and known gaps before drawing conclusions. |
 
-The eslogger adapter does not generate network events, infer actual reads from
-file opens, or assign bundle ownership to helper processes. It uses executable
-paths as application identifiers and records parent relationships separately.
+**You decide what belongs in the task.** Flowveil can show that access happened.
+It cannot infer the agent's intent, identify the prompt that caused it, or
+establish what bytes crossed the network. It does not block actions.
 
-## Record a Linux command
+## Get started
 
-On Linux x86_64 (GNU or musl) with kernel 5.6+ and permission to inspect an owned command:
+Flowveil is an early preview. Choose a workflow based on the evidence you need.
 
-```bash
-flowveil record --output capture --duration 30 -- /path/to/your/command --its-option
-flowveil audit --capture capture --sensitive-path /absolute/private/path --format json
-flowveil timeline --capture capture --limit 20
-flowveil report --capture capture --sensitive-path /absolute/private/path --output report.html
+| Workflow | Platform | Output |
+| --- | --- | --- |
+| [Follow agents across restarts](#background-monitor-on-macos) | macOS | A background dashboard for selected executable paths, including new instances |
+| [Watch a running process](#watch-a-running-agent-on-macos) | macOS | Live charts of visible open files, processes, and connected TCP peers |
+| [Record a command](#record-a-command-on-linux) | Linux x86_64 | A time-limited recording with process events and supported file and socket operations |
+| [Review an existing recording](#review-activity) | macOS and Linux | An offline HTML report, JSON for automation, or a text timeline |
+
+**When is monitoring active?** You choose when to start it. Use `monitor`
+to keep watching across agent restarts, or `watch` and `record` for a single
+time-limited session. Flowveil cannot reconstruct earlier activity from chat
+history. Installing the CLI leaves monitoring off.
+
+### Install
+
+From a checkout, install [stable Rust and Cargo](https://www.rust-lang.org/tools/install)
+and a C compiler for bundled SQLite. Run these commands from the repository root.
+
+```sh
+cargo install --path apps/flowveil-cli --locked
+flowveil doctor
 ```
 
-This creates a private directory with `events.jsonl` and `session.json`; no
-SQLite import is required. `report` creates a private HTML file you can open
-locally to inspect findings, linked events, processes and coverage. It embeds
-its own assets and makes no network requests. The command is noninteractive and its output goes to
-stderr. The deadline, Ctrl+C, or a task limit terminates the launched command
-tree and records why the session ended. Event/byte budget or I/O failures discard
-the temporary recording. Existing outputs are never replaced.
+Alternatively, [download a development build](docs/downloads.md) for your platform.
+Use `./flowveil` from the extracted directory. Check the build's commit for the
+features you need. The [static Linux build](docs/development.md#single-file-linux-build)
+also runs on machines without a Rust toolchain.
 
-![Offline evidence report using the bundled synthetic example](docs/assets/evidence-report.png)
+### Open your first report
 
-The report above uses the bundled synthetic example. Its findings remain
-candidates and link directly to the observations that produced them.
+Run this from the checkout to check the viewer without monitoring a live agent.
+It reads synthetic events and needs no special permissions.
 
-The collector records paths, process identities, endpoints and byte counts. It
-does not retain file contents, network payloads, arguments or environment
-variables. It traces selected syscalls, not every way a program can access data;
-see [Linux coverage and limits](docs/linux-collection.md).
-
-## Work with macOS observations
-
-Watch a running agent by its process ID. Replace `12345` with an owned PID.
-
-```bash
-flowveil watch --pid 12345 --duration 300 --output activity \
-  --allowlist samples/agent-allowlist.json
+```sh
+mkdir -p captures
+flowveil report --events samples/synthetic-agent-audit.jsonl \
+  --sensitive-path /synthetic/private --output captures/review.html
 ```
 
-Open `activity/index.html` locally while the command runs. The English dashboard
-shows observed open files, established TCP endpoints and process counts over
-time. It does not inspect chat or file contents. A snapshot cannot tell which
-prompt caused an action, whether a file was read, or what was transmitted.
-See [watch and file exclusions](docs/cli.md#watch-a-running-process-on-macos).
+Open `captures/review.html` in a browser. **Sensitive reads** should show three
+reads and **Findings** should show one candidate. Select **View in timeline**
+to inspect the events behind a result. Choose a fresh output name for each run.
+Flowveil leaves existing reports and recordings intact.
 
-The [macOS collection guide](docs/macos-collection.md) describes how a developer
-can capture events manually on a Mac and import them. The adapter is useful for
-validating the model before building native integrations; Apple's eslogger
-output is not a stable production protocol.
+## Background monitor on macOS
 
-Try the synthetic capture on macOS or Linux:
+Start the monitor once to follow an agent across launches. Set `AGENT_EXECUTABLE`
+to the absolute path of its native executable. Repeat `--executable` to follow
+more than one program. The agent can already be running or start later.
+To find the executable of a running agent, look up its PID in Activity Monitor
+and run `ps -ww -p PID -o comm=` with that number. Check the path before
+selecting it, especially if the agent uses a shared interpreter.
 
-```bash
-cargo run -p flowveil -- normalize \
-  --input samples/synthetic-eslogger.json \
-  --output normalized.jsonl --session synthetic-example --synthetic
-cargo run -p flowveil -- timeline --events normalized.jsonl --format json
+```sh
+mkdir -p captures
+flowveil monitor start --executable "${AGENT_EXECUTABLE:?Set AGENT_EXECUTABLE first}" \
+  --output captures/monitor
+flowveil monitor status --output captures/monitor
+open captures/monitor/index.html
 ```
 
-`normalize` creates a new file and never overwrites an existing one. It removes
-command arguments and environment variables and preserves the selected metadata.
-Existing files in the source capture are not modified.
+The monitor has no time limit. It waits when no target is running and follows
+new matching processes and their children automatically. It does not install
+a login item. After logging back in, start a new monitor with a fresh output
+directory.
 
-For user-defined sensitive resources:
+The dashboard keeps the latest snapshot, up to 600 samples of activity counts,
+and up to 12 recent file appearances. It does not archive every session.
 
-```bash
-flowveil audit --db events.sqlite --sensitive-path /Users/example/.ssh --format json
+**Check your scope.** Selecting a shared interpreter can include unrelated
+programs. If your agent runs inside one, use [single-PID watching](#watch-a-running-agent-on-macos)
+to limit collection. Multiple conversations can share one process.
+
+Use the same output directory to control a running monitor. These commands
+leave the monitored applications running.
+
+| Action | Command |
+| --- | --- |
+| Pause sampling | `flowveil monitor pause --output captures/monitor` |
+| Resume sampling | `flowveil monitor resume --output captures/monitor` |
+| Stop and keep the final dashboard | `flowveil monitor stop --output captures/monitor` |
+
+See [background monitoring](docs/cli.md#background-monitor-on-macos) for
+target selection, dashboard states, and file exclusions.
+
+## Watch a running agent on macOS
+
+Find the agent in Activity Monitor and set `AGENT_PID` to its process ID.
+Select the specific process if several agents share an interpreter.
+
+```sh
+mkdir -p captures
+flowveil watch --pid "${AGENT_PID:?Set AGENT_PID first}" \
+  --duration 300 --output captures/activity
 ```
 
-Path policy is evaluated separately from stored events. Rules correlate within
-the same application, process instance, capture session, and time window.
-Explicitly failed or attempted operations are excluded. Unknown outcomes remain
-visible as uncertain observations; no finding implies that transfer was verified.
+Open `captures/activity/index.html` while the watcher runs. Both macOS modes
+sample activity about every two seconds. The dashboard refreshes automatically.
+Toggle a chart series or use the arrow keys to inspect a point in time.
+The page keeps the latest snapshot, recent file appearances, and a history of counts.
+
+The single-PID watcher follows the selected process and its descendants
+for up to an hour.
+Stopping it leaves the agent running. If the agent restarts, select its new PID.
+Brief activity can fall between samples. An open file alone cannot confirm a
+read, and an established connection cannot confirm a transfer.
+
+For process and file-open events from a separate capture, see the
+[macOS import guide](docs/macos-collection.md). The `eslogger` adapter accepts
+process lifecycle and file-open records. Live snapshots stay separate from
+the offline audit pipeline.
+
+## Record a command on Linux
+
+The experimental recorder supports Linux x86_64 with GNU or musl, kernel 5.6+
+and permission to inspect a child process. Check local support first.
+
+```sh
+flowveil doctor --probe
+```
+
+Use a noninteractive command you own. Replace the command and arguments after
+`--` with the invocation you want to inspect.
+
+> **The recorder controls the command it launches.** A timeout, interrupt, or
+> task limit stops that command and its descendants. A saved recording can
+> include a failed or interrupted run. Check the stop reason and exit status.
+
+```sh
+mkdir -p captures
+flowveil record --output captures/session --duration 300 -- /path/to/agent
+```
+
+The recording directory contains `events.jsonl` and `session.json`. The
+recorder observes selected system calls. See [Linux coverage and limits](docs/linux-collection.md)
+for supported operations, permissions, and cancellation behavior.
+
+## Review activity
+
+Set `SENSITIVE_PATH` to the absolute path of a private file or directory. Repeat
+`--sensitive-path` to cover additional locations. You can change these paths and
+run the audit again without altering the recording.
+
+```sh
+flowveil timeline --capture captures/session --limit 20
+flowveil audit --capture captures/session \
+  --sensitive-path "${SENSITIVE_PATH:?Set SENSITIVE_PATH first}" --format json
+flowveil report --capture captures/session \
+  --sensitive-path "${SENSITIVE_PATH:?Set SENSITIVE_PATH first}" --output captures/session.html
+```
+
+1. **Check coverage.** Confirm the recording spans the task. Look for early
+   stops, missing metadata, and unsupported operations.
+2. **Check sensitive reads.** Each entry represents a successful read of at
+   least one byte from a marked path. Reads appear even without network activity.
+3. **Inspect findings.** The default rules relate sensitive file activity to
+   a later connection or outbound send within 30 seconds. Events must share
+   the same application, process instance, and session. Adjust `--window` to
+   change the interval.
+4. **Decide what to change.** Follow the linked events to the responsible
+   program. If its access was unnecessary, review its permissions and workspace
+   scope before the next run.
+
+A finding can start with a file open. Only a measured read confirms that bytes
+were read. A later send tells you how much data moved when a byte count is
+available. The contents remain unknown. An empty findings list can also reflect
+limited coverage.
+
+## Privacy and storage
+
+Flowveil runs locally. Collection and analysis require no account, model calls,
+or cloud service. The HTML viewer embeds its assets and makes no network requests.
+The programs you monitor retain their own network access.
+
+- **Exclude routine activity before saving.** Pass `--allowlist FILE` to
+  `monitor start`, `watch`, `record`, or `normalize`. [File exclusions](docs/cli.md#file-exclusions-before-recording)
+  can match exact paths or paths scoped to a specific executable. Review the
+  [bundled rules](samples/agent-allowlist.json) before enabling them. Exclusions
+  affect future output. A sensitive-path rule cannot recover an excluded event.
+- **Keep recordings private.** The live collectors omit chat history, command
+  arguments, file contents, and network payloads. Reports can still reveal
+  file paths, process identities, and network addresses. Keep raw captures
+  and reports out of public issues.
+- **Choose what to retain.** You can audit recordings directly. Use [SQLite](docs/cli.md#import-and-replay)
+  for optional local history. Reimporting identical events is safe. Conflicting
+  event IDs reject the import. See [resource limits](docs/cli.md#resource-limits)
+  for input, storage, and report budgets.
 
 ## Architecture
 
-![Flowveil architecture](docs/assets/architecture.svg)
+The Rust workspace separates platform collection from event validation,
+detection, and storage. The CLI connects these components and renders both
+the macOS dashboard and the offline evidence report.
 
-```text
-Owned Linux command / JSONL / offline platform logs
-          ↓
-Rust event validation and normalization
-          ├── Optional local SQLite history
-          ├── Chronological timeline
-          └── Deterministic rules + explicit path policy
-                       ↓
-             Local HTML / JSON / text report
-             Candidate findings, linked events, coverage limits
-```
+| Component | Responsibility |
+| --- | --- |
+| [CLI](apps/flowveil-cli) | Commands, live snapshots, and local reports |
+| [Collectors](crates/flowveil-collectors) | Linux capture, import adapters, inventory, and file exclusions |
+| [Events](crates/flowveil-events) | Typed events, identity, provenance, and validation |
+| [Detection](crates/flowveil-detection) | Sensitive reads and time-based correlations with event references |
+| [Storage](crates/flowveil-storage) | Optional embedded SQLite history |
 
-The common event model and detection engine are independent of OS APIs. Native
-collectors use the event stream interface. Future AI investigation
-will consume bounded, read-only evidence rather than modify observations.
+Read the [architecture guide](docs/architecture.md), [event schema](docs/events.md),
+and [design decision](docs/adr/0001-rust-runtime-auditing-architecture.md) for the
+data model and implementation boundaries.
 
 ## Documentation
 
-| Guide | Contents |
-| --- | --- |
-| [Architecture](docs/architecture.md) | Crate boundaries and data flow |
-| [Development](docs/development.md) | Build, test, and repository layout |
-| [CLI](docs/cli.md) | Commands and examples |
-| [Evidence report](docs/evidence-report.md) | Standalone local HTML, interpretation and privacy |
-| [Agent audit pilot](docs/agent-audit-pilot.md) | Replay four synthetic sessions and compare reads with network correlations |
-| [Event schema](docs/events.md) | Identity, provenance, outcomes, and compatibility |
-| [Linux command capture](docs/linux-collection.md) | Record, inspect, cancellation, privacy and coverage |
-| [macOS collection](docs/macos-collection.md) | Manual captures and native collector acceptance criteria |
-| [Security model](docs/security-model.md) | Evidence limits and data handling |
-| [Architecture decision](docs/adr/0001-rust-runtime-auditing-architecture.md) | Rust architecture decisions |
-
-## Why Flowveil?
-
-*Flow* is the movement of execution and information; *veil* is the activity hidden
-behind application boundaries. The goal is to make that behavior observable,
-understandable, and verifiable.
-
-**CLI-first · Local-first · Cross-platform core · Evidence-first · AI optional**
-
-Current audit commands make no outbound requests. Logs can contain sensitive
-paths and identities. Incomplete coverage must never be interpreted as proof of
-safety.
+- [CLI reference](docs/cli.md) · [Offline reports](docs/evidence-report.md) · [Audit validation](docs/agent-audit-pilot.md)
+- [macOS collection](docs/macos-collection.md) · [Linux recording](docs/linux-collection.md) · [Security model](docs/security-model.md)
+- [Build and test](docs/development.md) · [Download development builds](docs/downloads.md)
 
 ## Roadmap
 
-Next: validate real macOS captures, implement entitled native process/file and
-network collectors, correlate helper processes with explicit attribution, and
-add evidence integrity and retention controls. Broader Linux coverage and optional AI
-investigation follow the common event model.
+Current priorities include broader native macOS coverage, clearer attribution
+across helper processes, and controls for recording integrity and retention.
+These capabilities are still in development.
+
+## Contributing
+
+Follow the [contribution guide](CONTRIBUTING.md) for build and test commands.
+For changes to detection, include the evidence behind each finding and tests for
+activity that should stay unflagged. Use synthetic data for regression tests.
+
+Report suspected vulnerabilities privately through the [security policy](SECURITY.md).
 
 ## License
 
-[Apache License 2.0](LICENSE). See [NOTICE](NOTICE) and [CONTRIBUTING](CONTRIBUTING.md).
+Flowveil is licensed under the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE).
