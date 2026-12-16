@@ -60,7 +60,12 @@ Audits and transactional imports materialize only inputs admitted by the configu
 budget. Oversized records fail before unbounded parsing, and a budget violation
 never returns a partial audit input. Timeline and finding JSON are serialized
 from borrowed records, without building a second JSON copy of the full report.
-This remains a batch tool rather than a continuous-monitoring agent.
+Audits remain batch operations. The optional macOS background monitor uses
+the same process snapshots and file exclusions as a single-PID watch. It
+discovers matching executable paths on each scan, keeps a bounded history
+of counts, and publishes a private local dashboard. A per-monitor Unix
+socket handles status, pause, resume, and stop. Sampling stays separate from
+the event stream because an open descriptor cannot establish a read.
 
 ## Observation and identity
 

@@ -107,6 +107,9 @@ impl Selection {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Manage an opt-in background monitor for selected macOS executables.
+    #[cfg(target_os = "macos")]
+    Monitor(watch::monitor::Monitor),
     /// Sample an existing owned process tree on macOS. No file contents or arguments.
     #[cfg(target_os = "macos")]
     Watch {
@@ -516,6 +519,8 @@ fn run(cli: Cli) -> Result<()> {
         ..InputLimits::default()
     };
     match cli.command {
+        #[cfg(target_os = "macos")]
+        Command::Monitor(monitor) => monitor.run(limits),
         #[cfg(target_os = "macos")]
         Command::Watch {
             pid,

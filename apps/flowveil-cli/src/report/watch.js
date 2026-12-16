@@ -21,22 +21,31 @@
   const set = (id, value) => {
     $(id).textContent = visible(value);
   };
-  const stale = remaining > 0 && Date.now() - data.at > 12000;
+  const idle = ["Waiting", "Paused", "Unavailable"].includes(data.state);
+  const stale = remaining > 0 && Date.now() - data.at > (idle ? 90000 : 12000);
   const live = remaining > 0 && !stale;
   set("name", data.name);
   set("files", files.length);
   set("net", peers.length);
   set("procs", Object.keys(processes).length);
   set("visits", series.length);
-  set("state", live ? "Sampling" : stale ? "Last update" : "Completed");
+  set("state", stale ? "Last update" : data.state || (live ? "Sampling" : "Completed"));
   set("time", time(data.at));
-  document.querySelector(".status").classList.toggle("stopped", !live);
+  document.querySelector(".status").classList.toggle("stopped", !live || idle);
   const partial = data.partial
-    ? "Some processes disappeared between checks. "
+    ? "Some snapshots may be incomplete. "
     : "";
+  const messages = {
+    Waiting: "Waiting for a matching program to start. The monitor will follow it and its child processes.",
+    Paused: "Sampling is paused. The dashboard shows the last snapshot.",
+    Stopped: "Monitoring has stopped. No further activity is being collected.",
+    Unavailable: "The latest snapshot failed. The monitor will retry. Any data below is from an earlier snapshot.",
+  };
   set(
     "summary",
-    partial +
+    (stale && "Updates have stopped. Check the monitor status in your terminal.") ||
+      messages[data.state] ||
+      partial +
       (files.length
         ? "The last snapshot shows " +
           files.length +
@@ -163,11 +172,27 @@
     bar.append(line, meter);
     $("bars").append(bar);
   }
+  if (!groups.length)
+    $("bars").append(text("p", series.length ? "No matching processes in this snapshot." : "No snapshot available."));
   const metrics = [
     ["processes", "Processes", "#a193ff"],
     ["connections", "TCP endpoints", "#60d8ce"],
     ["files", "Files", "#ffb374"],
   ];
+  if (live || (data.state && remaining > 0))
+    setInterval(() => {
+      if (
+        !document.querySelector(
+          "dialog[open],details[open],#trend:hover,#trend:focus",
+        ) &&
+        !window.getSelection().toString()
+      )
+        location.reload();
+    }, 4000);
+  if (!series.length) {
+    set("readout", "No samples available yet.");
+    return;
+  }
   const chart = $("trend"),
     first = series[0].at,
     last = series[series.length - 1].at;
@@ -364,14 +389,4 @@
     inspect(selected);
   }
   new ResizeObserver(draw).observe(chart);
-  if (live)
-    setInterval(() => {
-      if (
-        !document.querySelector(
-          "dialog[open],details[open],#trend:hover,#trend:focus",
-        ) &&
-        !window.getSelection().toString()
-      )
-        location.reload();
-    }, 4000);
 })();

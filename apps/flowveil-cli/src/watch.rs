@@ -1,6 +1,8 @@
 // Licensed under the Apache License, Version 2.0.
 
 //! Best-effort macOS snapshots. File descriptors never become read events.
+pub mod monitor;
+
 use crate::{display, html_report, Result};
 use flowveil_collectors::allowlist::FileAllowlist;
 use flowveil_events::limits::InputLimits;
@@ -71,7 +73,14 @@ fn processes(limit: usize) -> Result<Processes> {
             continue;
         };
         let started = fields.by_ref().take(5).collect::<Vec<_>>().join(" ");
-        let executable = fields.collect::<Vec<_>>().join(" ");
+        // Keep spaces inside the executable path intact for exact matching.
+        let mut executable = line.trim_start();
+        for _ in 0..7 {
+            executable = executable
+                .split_once(char::is_whitespace)
+                .map_or("", |(_, tail)| tail.trim_start());
+        }
+        let executable = executable.to_owned();
         if !executable.is_empty() {
             table.insert(
                 pid.parse()?,
@@ -86,8 +95,7 @@ fn processes(limit: usize) -> Result<Processes> {
     Ok(table)
 }
 
-fn tree(all: &Processes, root: u32) -> BTreeSet<u32> {
-    let mut ids = BTreeSet::from([root]);
+fn tree(all: &Processes, mut ids: BTreeSet<u32>) -> BTreeSet<u32> {
     loop {
         let n = ids.len();
         for (&pid, process) in all {
@@ -163,6 +171,8 @@ struct Frame<'a> {
     name: &'a str,
     at: i64,
     remaining: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    state: Option<&'a str>,
     visits: u64,
     rules: usize,
     processes: BTreeMap<u32, (&'a str, u32)>,
@@ -170,6 +180,71 @@ struct Frame<'a> {
     peers: &'a Entries,
     recent: &'a VecDeque<(i64, String, String)>,
     partial: bool,
+}
+
+#[derive(Default)]
+struct Snapshot {
+    current: Processes,
+    files: Entries,
+    peers: Entries,
+    partial: bool,
+}
+
+fn snapshot(
+    mut current: Processes,
+    roots: &BTreeSet<u32>,
+    rules: &FileAllowlist,
+    limits: InputLimits,
+) -> Result<Snapshot> {
+    // Never pass an empty PID selection to lsof.
+    if roots.is_empty() {
+        return Ok(Snapshot::default());
+    }
+    let ids = tree(&current, roots.clone());
+    if ids.len() > limits.max_events {
+        return Err("too many processes in snapshot".into());
+    }
+    current.retain(|id, _| ids.contains(id));
+    let names = ids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+    let (bytes, missing) = output(
+        Command::new("/usr/sbin/lsof").args(["-nP", "-a", "-p", &names, "-F0pftnT"]),
+        limits.max_bytes,
+    )?;
+    let after = processes(limits.max_bytes)?;
+    current.retain(|id, p| after.get(id) == Some(p));
+    if roots.iter().any(|pid| !current.contains_key(pid)) {
+        return Err("selected process changed during sampling".into());
+    }
+    if missing && current.len() == ids.len() {
+        return Err("some process descriptors were unavailable".into());
+    }
+    let partial = current.len() != ids.len();
+    let (files, peers) = descriptors(&bytes, &current, rules);
+    if current.len() + files.len() + peers.len() > limits.max_events {
+        return Err("snapshot exceeds --max-events".into());
+    }
+
+    Ok(Snapshot {
+        current,
+        files,
+        peers,
+        partial,
+    })
+}
+
+fn publish(dir: &std::path::Path, frame: &Frame<'_>) -> Result<()> {
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    html_report::render(
+        temp.as_file_mut(),
+        frame,
+        html_report::DEFAULT_MAX_REPORT_BYTES,
+        include_str!("report/watch.html"),
+        include_str!("report/watch.css"),
+        include_str!("report/watch.js"),
+    )?;
+    temp.persist(dir.join("index.html"))?;
+
+    Ok(())
 }
 
 pub fn run(
@@ -191,33 +266,18 @@ pub fn run(
     let mut recent = VecDeque::new();
     let mut partial = false;
     for visits in 1.. {
-        let mut current = processes(limits.max_bytes)?;
+        let current = processes(limits.max_bytes)?;
         if current.get(&pid) != Some(root) {
             return Err("selected process exited or changed identity; sampling stopped".into());
         }
-        let ids = tree(&current, pid);
-        if ids.len() > limits.max_events {
-            return Err("too many processes in snapshot".into());
-        }
-        current.retain(|id, _| ids.contains(id));
-        let names = ids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
-        let (bytes, missing) = output(
-            Command::new("/usr/sbin/lsof").args(["-nP", "-a", "-p", &names, "-F0pftnT"]),
-            limits.max_bytes,
-        )?;
-        let after = processes(limits.max_bytes)?;
-        current.retain(|id, p| after.get(id) == Some(p));
-        if !current.contains_key(&pid) {
-            return Err("selected process changed during sampling".into());
-        }
-        if missing && current.len() == ids.len() {
-            return Err("some process descriptors were unavailable".into());
-        }
-        partial |= current.len() != ids.len();
-        let (files, peers) = descriptors(&bytes, &current, &rules);
-        if current.len() + files.len() + peers.len() > limits.max_events {
-            return Err("snapshot exceeds --max-events".into());
-        }
+        let snapshot = snapshot(current, &BTreeSet::from([pid]), &rules, limits)?;
+        partial |= snapshot.partial;
+        let Snapshot {
+            current,
+            files,
+            peers,
+            ..
+        } = snapshot;
         let at = chrono::Utc::now().timestamp_millis();
         if let Some(old) = &previous {
             for (owner, path) in files.difference(old) {
@@ -237,6 +297,7 @@ pub fn run(
             name: root.name(),
             at,
             remaining,
+            state: None,
             visits,
             rules: rules.rule_count(),
             partial,
@@ -248,16 +309,7 @@ pub fn run(
             peers: &peers,
             recent: &recent,
         };
-        let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
-        html_report::render(
-            temp.as_file_mut(),
-            &frame,
-            html_report::DEFAULT_MAX_REPORT_BYTES,
-            include_str!("report/watch.html"),
-            include_str!("report/watch.css"),
-            include_str!("report/watch.js"),
-        )?;
-        temp.persist(&page)?;
+        publish(&dir, &frame)?;
         if visits == 1 {
             display::line(format_args!(
                 "Local snapshot: {}",

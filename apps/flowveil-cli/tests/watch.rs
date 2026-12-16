@@ -63,3 +63,109 @@ fn watches_an_arbitrary_owned_process_without_saving_allowlisted_paths() {
     );
     assert!(!run().status.success());
 }
+
+#[test]
+fn background_monitor_tracks_restarts_and_obeys_controls() {
+    use std::time::{Duration, Instant};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let dir = root.join("live");
+    // A dedicated copy of this test executable runs only the fixture below.
+    let agent = root.join("fixture  agent");
+    std::fs::copy(std::env::current_exe().unwrap(), &agent).unwrap();
+    let skip = root.join("excluded.txt");
+    let keep = root.join("visible.txt");
+    let rules = root.join("rules.json");
+    std::fs::write(&rules, serde_json::json!({"files":[skip]}).to_string()).unwrap();
+    let control = |action: &str| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_flowveil"));
+        cmd.args(["monitor", action, "--output"]).arg(&dir);
+        if action == "start" {
+            cmd.arg("--executable")
+                .arg(&agent)
+                .arg("--allowlist")
+                .arg(&rules);
+        }
+        cmd.output().unwrap()
+    };
+    let ok = |action: &str| {
+        let out = control(action);
+        assert!(
+            out.status.success(),
+            "{action}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let wait_for = |needle: &str| {
+        let end = Instant::now() + Duration::from_secs(15);
+        loop {
+            let html = std::fs::read_to_string(dir.join("index.html")).unwrap();
+            assert!(!html.contains("excluded.txt"));
+            if html.contains(needle) {
+                return;
+            }
+            assert!(Instant::now() < end, "missing {needle}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let mut stopped = false;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        ok("start");
+        assert!(ok("status").contains("Waiting"));
+        assert!(!control("start").status.success());
+        for attempt in 0..2 {
+            let mut child = Command::new(&agent)
+                .args(["--exact", "monitor_fixture"])
+                .env("FLOWVEIL_TEST_FILES", &root)
+                .spawn()
+                .unwrap();
+            wait_for(&format!(r#""{}":["fixture  agent""#, child.id()));
+            wait_for("visible.txt");
+            if attempt == 0 {
+                ok("pause");
+                assert!(ok("status").contains("Paused"));
+                child.kill().unwrap();
+                child.wait().unwrap();
+                ok("resume");
+                wait_for(r#""state":"Waiting""#);
+            } else {
+                ok("stop");
+                stopped = true;
+                assert!(child.try_wait().unwrap().is_none());
+                child.kill().unwrap();
+                child.wait().unwrap();
+            }
+        }
+        assert!(keep.exists());
+        wait_for(r#""state":"Stopped""#);
+        assert!(!control("status").status.success());
+    }));
+    if !stopped && dir.exists() {
+        control("stop");
+    }
+    if let Err(err) = result {
+        std::panic::resume_unwind(err);
+    }
+}
+
+#[test]
+fn monitor_fixture() {
+    let Some(root) = std::env::var_os("FLOWVEIL_TEST_FILES") else {
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    let _keep = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(root.join("visible.txt"))
+        .unwrap();
+    let _skip = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(root.join("excluded.txt"))
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(35));
+}

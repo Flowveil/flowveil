@@ -32,7 +32,7 @@ pub fn capabilities() -> Vec<Capability> {
         Capability { name: "application.inventory", supported: cfg!(any(target_os = "macos", target_os = "linux")), limitations: "Directory snapshot only; no trust or signature assessment" },
         Capability { name: "events.jsonl", supported: true, limitations: "Imported events; completeness and authenticity are not independently verified" },
         Capability { name: "events.eslogger", supported: true, limitations: "Offline macOS log adapter: exec, fork, exit, open; no network events; output format may change" },
-        Capability { name: "process.snapshot", supported: cfg!(target_os="macos"), limitations: "Opt-in macOS sampling of one owned PID and descendants. Open descriptors and TCP peers only. No read or transfer attribution." },
+        Capability { name: "process.snapshot", supported: cfg!(target_os="macos"), limitations: "Opt-in macOS snapshots by PID or by executable path, including visible descendants. Open descriptors and TCP peers only. No read or transfer attribution." },
         Capability { name: "command.record", supported: cfg!(all(target_os = "linux", target_arch = "x86_64", any(target_env = "gnu", target_env = "musl"))), limitations: "On-demand launched command and descendants only; Linux 5.6+ and pidfd_getfd permission; selected file and Internet socket syscalls; bounded duration; tracing changes timing" },
         Capability { name: "recording.read", supported: true, limitations: "Local recording bundle with SHA-256 consistency check and retained stop/omission metadata; not independently authenticated" },
         Capability { name: "process.monitor", supported: false, limitations: "Continuous system-wide monitoring is not implemented; scoped command.record is separate" },

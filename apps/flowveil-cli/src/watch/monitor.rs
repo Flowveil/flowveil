@@ -1,0 +1,364 @@
+// Licensed under the Apache License, Version 2.0.
+
+//! Explicitly started per-user background sampling. Commands go to a private
+//! Unix socket so stopping a stale monitor can never signal a reused PID.
+use super::*;
+use clap::{Args, Subcommand};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+
+const SOCKET: &str = ".control";
+const MAX_SAMPLES: usize = 600;
+const POLL: Duration = Duration::from_millis(150);
+
+#[derive(Args)]
+pub struct Monitor {
+    #[command(subcommand)]
+    action: Action,
+}
+
+#[derive(Subcommand)]
+enum Action {
+    /// Follow all instances of these executables, including future launches.
+    Start {
+        #[arg(
+            long,
+            required = true,
+            help = "Absolute executable path. Repeat for multiple agents"
+        )]
+        executable: Vec<PathBuf>,
+        #[arg(
+            long,
+            help = "New private directory for the dashboard and control socket"
+        )]
+        output: PathBuf,
+        #[arg(long, help = "File exclusions applied before building snapshots")]
+        allowlist: Option<PathBuf>,
+        #[arg(
+            long,
+            help = "Stay attached to the terminal instead of starting in the background"
+        )]
+        foreground: bool,
+    },
+    /// Show the monitor state and selected executables.
+    Status {
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Suspend process and file sampling.
+    Pause {
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Resume sampling after a pause.
+    Resume {
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Stop the monitor and leave the monitored programs alone.
+    Stop {
+        #[arg(long)]
+        output: PathBuf,
+    },
+}
+
+impl Monitor {
+    pub fn run(self, limits: InputLimits) -> Result<()> {
+        match self.action {
+            Action::Status { output } => request(&output, b'?'),
+            Action::Pause { output } => request(&output, b'p'),
+            Action::Resume { output } => request(&output, b'r'),
+            Action::Stop { output } => request(&output, b'q'),
+            Action::Start {
+                executable,
+                output,
+                allowlist,
+                foreground,
+            } => {
+                let mut targets = BTreeSet::new();
+                for path in executable {
+                    if !path.is_absolute()
+                        || !path.is_file()
+                        || path.metadata()?.permissions().mode() & 0o111 == 0
+                    {
+                        return Err(
+                            "--executable requires an absolute path to an executable file".into(),
+                        );
+                    }
+                    let path = path.canonicalize()?;
+                    if path == std::env::current_exe()? {
+                        return Err("cannot monitor Flowveil itself".into());
+                    }
+                    targets.insert(
+                        path.into_os_string()
+                            .into_string()
+                            .map_err(|_| "executable paths must be UTF-8")?,
+                    );
+                }
+                let rules = FileAllowlist::load(allowlist.as_deref())?;
+                if !foreground {
+                    if output.try_exists()? {
+                        return Err("monitor output directory already exists".into());
+                    }
+                    return launch(&output);
+                }
+                let mut worker = Worker::new(targets, rules, limits);
+                std::fs::DirBuilder::new().mode(0o700).create(&output)?;
+                // A short relative socket path works even under long home paths.
+                std::env::set_current_dir(&output)?;
+                let listener = UnixListener::bind(SOCKET)?;
+                let inode = std::fs::symlink_metadata(SOCKET)?.ino();
+                let result = worker.serve(&listener, inode);
+                if std::fs::symlink_metadata(SOCKET).is_ok_and(|m| m.ino() == inode) {
+                    let _ = std::fs::remove_file(SOCKET);
+                }
+                result
+            }
+        }
+    }
+}
+
+fn launch(output: &Path) -> Result<()> {
+    let mut child = Command::new(std::env::current_exe()?)
+        .args(std::env::args_os().skip(1))
+        .arg("--foreground")
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    // The worker sends a single ready line after publishing the first page.
+    let mut ready = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut ready)?;
+    if ready.trim() != "Ready" {
+        let _ = child.wait();
+        return Err("monitor failed to start. Retry with --foreground and a new output directory for details".into());
+    }
+    display::line(format_args!(
+        "Monitor started (PID {}). Dashboard: {}",
+        child.id(),
+        display::visible(output.join("index.html").display())
+    ))?;
+    Ok(())
+}
+
+fn request(dir: &Path, command: u8) -> Result<()> {
+    std::env::set_current_dir(dir)?;
+    let mut socket =
+        UnixStream::connect(SOCKET).map_err(|_| "no active monitor in the selected directory")?;
+    socket.set_read_timeout(Some(Duration::from_secs(10)))?;
+    socket.write_all(&[command])?;
+    let mut reply = String::new();
+    socket.take(65536).read_to_string(&mut reply)?;
+    if reply.is_empty() {
+        return Err("monitor did not acknowledge the request".into());
+    }
+    display::line(format_args!("{}", display::visible(reply)))?;
+    Ok(())
+}
+
+struct Worker {
+    targets: BTreeSet<String>,
+    rules: FileAllowlist,
+    limits: InputLimits,
+    latest: Snapshot,
+    history: VecDeque<Sample>,
+    recent: VecDeque<(i64, String, String)>,
+    state: &'static str,
+    partial: bool,
+}
+
+impl Worker {
+    fn new(targets: BTreeSet<String>, rules: FileAllowlist, limits: InputLimits) -> Self {
+        Self {
+            targets,
+            rules,
+            limits,
+            latest: Snapshot::default(),
+            history: VecDeque::new(),
+            recent: VecDeque::new(),
+            state: "Waiting",
+            partial: false,
+        }
+    }
+
+    fn sample(&self) -> Result<Snapshot> {
+        let current = processes(self.limits.max_bytes)?;
+        let roots = current
+            .iter()
+            .filter_map(|(&id, p)| self.targets.contains(&p.executable).then_some(id))
+            .collect();
+        snapshot(current, &roots, &self.rules, self.limits)
+    }
+
+    fn tick(&mut self) {
+        let Ok(next) = self.sample() else {
+            self.state = "Unavailable";
+            self.partial = true;
+            return;
+        };
+        self.record(next);
+    }
+
+    fn record(&mut self, next: Snapshot) {
+        self.partial |= next.partial;
+        self.state = if next.current.is_empty() {
+            "Waiting"
+        } else {
+            "Sampling"
+        };
+        let at = chrono::Utc::now().timestamp_millis();
+        for (owner, path) in next.files.difference(&self.latest.files) {
+            self.recent
+                .push_front((at, next.current[owner].name().to_owned(), path.clone()));
+            self.recent.truncate(12);
+        }
+        self.history.push_back(Sample {
+            at,
+            files: next.files.len(),
+            connections: next.peers.len(),
+            processes: next.current.len(),
+        });
+        if self.history.len() > MAX_SAMPLES {
+            self.history.pop_front();
+        }
+        self.latest = next;
+    }
+
+    fn publish(&mut self) -> Result<()> {
+        let label = self
+            .targets
+            .iter()
+            .map(|s| s.rsplit('/').next().unwrap_or(s))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let at = chrono::Utc::now().timestamp_millis();
+        let visits = self.history.len() as u64;
+        publish(
+            Path::new("."),
+            &Frame {
+                series: self.history.make_contiguous(),
+                name: &label,
+                at,
+                remaining: u64::from(self.state != "Stopped"),
+                state: Some(self.state),
+                visits,
+                rules: self.rules.rule_count(),
+                partial: self.partial,
+                processes: self
+                    .latest
+                    .current
+                    .iter()
+                    .map(|(&id, p)| (id, (p.name(), p.parent)))
+                    .collect(),
+                files: &self.latest.files,
+                peers: &self.latest.peers,
+                recent: &self.recent,
+            },
+        )
+    }
+
+    fn serve(&mut self, listener: &UnixListener, inode: u64) -> Result<()> {
+        listener.set_nonblocking(true)?;
+        self.tick();
+        self.publish()?;
+        display::line(format_args!("Ready"))?;
+        let mut last_write = Instant::now();
+        let mut next = Instant::now() + Duration::from_secs(2);
+        loop {
+            if Instant::now() >= next {
+                if std::fs::symlink_metadata(SOCKET)?.ino() != inode {
+                    return Err("control socket changed".into());
+                }
+                let previous = self.state;
+                if self.state != "Paused" {
+                    self.tick();
+                }
+                // Preserve a heartbeat without constantly rewriting an idle page.
+                if self.state == "Sampling"
+                    || previous != self.state
+                    || last_write.elapsed() >= Duration::from_secs(60)
+                {
+                    self.publish()?;
+                    last_write = Instant::now();
+                }
+                next = Instant::now() + Duration::from_secs(2);
+            }
+            let mut stream = match listener.accept() {
+                Ok((stream, _)) => stream,
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(POLL);
+                    continue;
+                }
+                Err(err) => return Err(err.into()),
+            };
+            stream.set_read_timeout(Some(Duration::from_millis(500)))?;
+            stream.set_write_timeout(Some(Duration::from_millis(500)))?;
+            let mut cmd = [0];
+            if stream.read_exact(&mut cmd).is_err() {
+                continue;
+            }
+            match cmd[0] {
+                b'p' => self.state = "Paused",
+                b'r' if self.state == "Paused" => self.tick(),
+                b'q' => self.state = "Stopped",
+                b'?' | b'r' => (),
+                _ => continue,
+            }
+            if cmd[0] != b'?' {
+                self.publish()?;
+                last_write = Instant::now();
+            }
+            let _ = write!(
+                stream,
+                "{} · PID {} · {} processes · {}",
+                self.state,
+                std::process::id(),
+                self.latest.current.len(),
+                self.targets.iter().cloned().collect::<Vec<_>>().join(", ")
+            );
+            if self.state == "Stopped" {
+                return Ok(());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_a_bounded_window_across_launches() {
+        let mut worker = Worker::new(
+            BTreeSet::new(),
+            FileAllowlist::default(),
+            InputLimits::default(),
+        );
+        for pid in 1..=(MAX_SAMPLES + 1) as u32 {
+            let mut sample = Snapshot::default();
+            sample.current.insert(
+                pid,
+                Process {
+                    executable: "/agent".into(),
+                    parent: 1,
+                    started: pid.to_string(),
+                },
+            );
+            sample.files.insert((pid, format!("/file-{pid}")));
+            worker.record(sample);
+        }
+        worker.record(Snapshot::default());
+        assert_eq!(worker.state, "Waiting");
+        assert!(worker.latest.files.is_empty());
+        assert_eq!(worker.history.len(), MAX_SAMPLES);
+        assert_eq!(worker.recent.len(), 12);
+        assert_eq!(
+            worker.recent.front().unwrap().2,
+            format!("/file-{}", MAX_SAMPLES + 1)
+        );
+    }
+}

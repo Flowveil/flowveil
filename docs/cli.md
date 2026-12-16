@@ -16,6 +16,8 @@ ends quietly with status 0. Invalid inputs and other output failures still retur
 
 | Command | Purpose |
 | --- | --- |
+| `monitor start --executable PATH --output DIR` | Follow matching macOS programs and their descendants across launches |
+| `monitor ACTION --output DIR` | Control a running monitor with `status`, `pause`, `resume`, or `stop` |
 | `watch --pid PID --output DIR [--duration SECONDS]` | Sample an existing macOS process tree into a local HTML dashboard |
 | `record --output DIR [--duration SECONDS] -- COMMAND [ARGS...]` | Capture a new Linux command and descendants into a private bundle |
 | `report --events PATH` / `--db PATH` / `--capture DIR --output PATH` | Export a standalone offline HTML evidence report |
@@ -51,6 +53,48 @@ it excludes report framing and static capability text. A limit failure returns
 record. Paths that cannot be represented in UTF-8 are skipped with a warning.
 The JSON includes `entries_examined` and the limits used; missing or inaccessible
 roots remain explicit warnings, not evidence that no applications exist there.
+
+## Background monitor on macOS
+
+`flowveil monitor start --executable PATH --output DIRECTORY` starts a background
+process for the current user. Supply an absolute executable path and a new
+directory under an existing parent. Add `--foreground` to run attached to the
+terminal. The CLI does not register a login item, open a network port, or change
+system permissions. Start a fresh monitor after logging back in.
+
+The monitor resolves each `--executable` path once at startup and compares
+it with the executable path reported by macOS for the current user's processes.
+It follows all matching instances and their visible descendants. Matching
+uses paths, so it cannot authenticate a binary or distinguish prompts. Select
+the executable inside an app bundle. A script's process may appear under its
+interpreter. Selecting that interpreter can include unrelated applications.
+Use `watch --pid` to narrow the scope. If a software update changes the resolved
+path, start a new monitor for the new location.
+
+Open `DIRECTORY/index.html` locally. The monitor samples about every two seconds
+and keeps up to 600 samples, the latest snapshot, and up to 12 recent file
+appearances. It replaces this one page atomically. It never appends to SQLite
+or exports read events. The same sampling limits as `watch` apply.
+
+| Status | Meaning |
+| --- | --- |
+| Waiting | No target matched. The next scan can find new instances. |
+| Sampling | At least one matching process was visible at the last check. |
+| Paused | Collection is suspended. The last snapshot remains available. |
+| Unavailable | A snapshot failed. The monitor retries and retains earlier observations. |
+| Stopped | The monitor exited after a stop request. The final page remains on disk. |
+
+Run `flowveil monitor status --output DIRECTORY` for the state, monitor PID,
+observed process count, and target paths. Use `pause`, `resume`, or `stop` in
+place of `status` to control it. The commands communicate through a local Unix
+socket inside the owner-only output directory. Keep the directory in place
+while the monitor runs. If the page stops updating, check `status` to verify
+that the monitor is still reachable.
+
+Use `--allowlist FILE` at startup to exclude routine file activity. Rules
+remain fixed for the lifetime of the monitor. To change them, stop the
+monitor and restart with a new output directory. Existing dashboards remain
+private files until you remove them.
 
 ## Watch a running process on macOS
 
