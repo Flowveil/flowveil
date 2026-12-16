@@ -556,10 +556,18 @@ fn real_file_socket_and_thread_observations_preserve_privacy_and_fd_attribution(
             );
         }
         if matches!(mode, "thread_exec" | "thread_exec_busy") {
-            assert!(events
+            // /proc reports the resolved executable. On some distributions
+            // /bin/true is a symlink to a shared coreutils binary.
+            let expected = std::fs::canonicalize("/bin/true").unwrap();
+            let last_exec = events
                 .iter()
-                .any(|event| event.event_type == EventType::ProcessExec
-                    && event.resource.ends_with("/true")));
+                .rfind(|event| event.event_type == EventType::ProcessExec)
+                .expect("missing exec event");
+            assert_eq!(
+                std::path::Path::new(&last_exec.resource),
+                expected,
+                "mode {mode}"
+            );
             if mode == "thread_exec_busy" {
                 // Other threads must not monopolize waitpid while a ready
                 // thread is trying to exec. The old global-only polling
