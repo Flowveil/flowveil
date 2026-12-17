@@ -1,5 +1,6 @@
 // Licensed under the Apache License, Version 2.0.
 
+pub mod assets;
 use chrono::Duration;
 use flowveil_events::{
     batch::{event_order, precedes, validate_batch},

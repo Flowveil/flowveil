@@ -1,6 +1,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 //! Best-effort macOS snapshots. File descriptors never become read events.
+mod activity;
 pub mod monitor;
 mod review;
 

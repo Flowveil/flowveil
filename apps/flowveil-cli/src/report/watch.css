@@ -901,3 +901,90 @@ select {
     gap: 4px;
   }
 }
+#brief {
+  background: linear-gradient(105deg, #1b172d, #101015 72%);
+  border: 1px solid #3c3556;
+  margin-top: 22px;
+  padding: 18px 23px;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+  scroll-margin-top: 15px;
+}
+#brief h2 {
+  font-size: 19px;
+}
+#brief p {
+  font-size: 13px;
+}
+#daily {
+  color: #dedbea;
+  margin: 6px 0 14px;
+}
+#chain-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+#brief button {
+  font-size: 12px;
+  gap: 10px;
+  padding: 5px 10px;
+}
+#brief button[aria-expanded="true"] {
+  background: #393057;
+  border-color: #8876db;
+}
+#chain-tabs b {
+  font: 13px var(--mono);
+  color: #beafff;
+}
+#chain-tabs button:first-child b,
+.trace b {
+  color: #ffc084;
+}
+#chain-tabs button:nth-child(2) b,
+.follow-up {
+  color: #75e2d0;
+}
+#brief small {
+  font-size: 11px;
+}
+#trace-panel {
+  border-top: 1px solid #3c3556;
+  margin-top: 16px;
+  padding-top: 14px;
+}
+#trace-panel h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 550;
+}
+#trace-help {
+  margin: 5px 0 12px;
+}
+.trace {
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.trace b {
+  font-size: 13px;
+  margin-right: 15px;
+}
+.trace code {
+  display: block;
+  white-space: pre-wrap;
+  font: 12px/1.8 var(--mono);
+}
+@media (max-width: 600px) {
+  #brief {
+    padding: 16px;
+  }
+  #chain-tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    width: 100%;
+  }
+  #brief button {
+    justify-content: space-between;
+  }
+}

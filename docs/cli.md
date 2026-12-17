@@ -96,6 +96,52 @@ remain fixed for the lifetime of the monitor. To change them, stop the
 monitor and restart with a new output directory. Existing dashboards remain
 private files until you remove them.
 
+### Activity summary and process chains
+
+The monitor builds the English summary locally with deterministic rules.
+It starts at the first snapshot in this run or the first snapshot of a new
+local calendar day. Counts reset at that boundary. The summary shows sample
+coverage and counts new discoveries against the per-agent baseline. A pause,
+error, incomplete sample or long interval can leave gaps. An older dashboard
+keeps its original dates. The baseline file cannot reconstruct a previous day.
+
+**Process chains** shows parent and child names with PIDs from the latest
+snapshot. Each discovery also retains its chain at observation time, up to
+12 processes from the observed process back to the nearest selected ancestor.
+An ellipsis indicates truncation. The observed parent chain cannot identify a
+prompt or explain the user's intent.
+
+**Sensitive paths** uses the same file exclusions as the rest of the dashboard.
+Built-in filename hints cover common SSH key names under `.ssh`, AWS credentials,
+Google Cloud application default credentials, Kubernetes config, `.netrc`,
+`.git-credentials`, `.npmrc`, `.pypirc`, `.key`, `.p12`, `.pfx` and `.env`
+variants. Environment filenames ending in `.example`, `.sample`, `.template` or
+`.dist` are skipped. A match can be a harmless file, and a different filename
+can hide a secret. File contents are never inspected.
+
+Add `--sensitive-path PATH` to `monitor start` for each additional absolute
+file or directory. Use the spelling macOS reports. Matching is lexical by
+path component, without resolving aliases. The dashboard shows observed paths
+and the reason for a match. The configured path list stays out of the report.
+
+**Sensitive open now** lists current matches, even in a partial snapshot.
+Daily observations count one appearance per process and path in complete
+samples, including files visible at startup or after a gap. A continuously
+visible file counts once. Only the latest 64 observations are retained for
+inspection and correlation. Daily counts can exceed the retained rows.
+
+**File → TCP** shows the first subsequent snapshot within 30 seconds with a
+newly visible established TCP peer on the same process. Process matching
+uses PID, reported start time, executable and parent PID across consecutive
+complete snapshots. Gaps and process changes break the chain. Same-snapshot
+observations have no inferred order. If several peers appear together, one
+is shown. Several file observations can share that peer. The order describes
+when resources were visible to the sampler. It cannot establish a read,
+connection direction, data transfer or causation.
+
+Opening a detail panel pauses page refresh while sampling continues. Close
+the panel to resume updates. Treat the HTML as private, including after stop.
+
 ### Review and retention
 
 Use `--workspace DIR` to identify open files outside the selected directories.

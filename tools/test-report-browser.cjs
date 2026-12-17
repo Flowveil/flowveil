@@ -34,11 +34,37 @@ function watchFixture(root, repository) {
     at,
     series,
     remaining: 0,
+    state: "Sampling",
     name: "Synthetic fixture",
     rules: 0,
     recent: [],
     review: {
       started: at - 90000,
+      activity: {
+        date: "2026-12-16",
+        since: at - 90000,
+        samples: 46,
+        gaps: false,
+        programs: 0,
+        outside: 1,
+        peers: 1,
+        matches: 1,
+        linked: 1,
+        current: [[1, "Configured sensitive path"]],
+        traces: [
+          {
+            at: at - 4000,
+            pid: 102,
+            path: "/demo/test.rs",
+            hint: "Configured sensitive path",
+            chain: [
+              ["agent", 101],
+              ["helper", 102],
+            ],
+            peer: [at, "[2001:db8::1]:8080"],
+          },
+        ],
+      },
       workspaces: ["/demo"],
       persistent: true,
       outside: [0],
@@ -49,6 +75,10 @@ function watchFixture(root, repository) {
           agent: "agent #1",
           program: "helper",
           pid: 102,
+          chain: [
+            ["agent", 101],
+            ["helper", 102],
+          ],
           kind: "peer",
           resource: "[2001:db8::1]:8080",
         },
@@ -58,6 +88,7 @@ function watchFixture(root, repository) {
           agent: "agent #1",
           program: "agent",
           pid: 101,
+          chain: [["agent", 101]],
           kind: "outside",
           resource: "/other/base.txt",
         },
@@ -106,7 +137,28 @@ function watchFixture(root, repository) {
 }
 async function checkWatchCharts(page) {
   assert.equal(await page.locator("canvas").count(), 4);
+  assert.match(
+    await page.locator("#daily").innerText(),
+    /1 sensitive path observation/,
+  );
+  assert.match(
+    await page.locator("#summary").innerText(),
+    /helper .*4.0 seconds later/,
+  );
+  const details = page.locator("#trace-list");
+  await page.locator('#chain-tabs [value="linked"]').click();
+  assert.match(await details.innerText(), /agent \(101\) → helper \(102\)/);
+  assert.match(await details.innerText(), /8080.*4\.0 s/);
+  await page.locator('#chain-tabs [value="current"]').click();
+  assert.match(await details.innerText(), /test.rs/);
+  await page.locator('#chain-tabs [value="processes"]').click();
+  assert.equal(await details.locator(".trace").count(), 3);
+  await page.locator('#chain-tabs [value="sensitive"]').click();
+  assert.match(await details.innerText(), /Configured sensitive path/);
+  await page.locator("#close-traces").click();
+  assert(await page.locator("#trace-panel").isHidden());
   const findings = page.locator("#findings");
+  assert.match(await findings.innerText(), /agent \(101\) → helper \(102\)/);
   assert.match(await findings.innerText(), /New TCP peer/);
   assert.match(await page.locator("#profiles").innerText(), /2 of 7 days/);
   await page.locator('#range [value="month"]').click();

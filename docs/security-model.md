@@ -64,6 +64,13 @@ recent discoveries. The optional baseline file stores counts and unsalted
 digests. Someone with the file can test guesses about known paths or addresses.
 Browser tab storage holds review IDs and display preferences only.
 
+The macOS monitor classifies path names after file exclusions. Its local
+summary and time correlations are separate from the measured-read audit
+rules. A path hint can be wrong, and a visible TCP peer may be local or
+inbound. The HTML retains up to 64 recent sensitive path observations from
+the current local day, including process chains and any associated peer.
+This detail is never written into the baseline database.
+
 ## Rust storage and import behavior
 
 Normalized observations stay in local files, with optional SQLite history. Imports are transactional;

@@ -96,7 +96,15 @@ new matching processes and their children automatically. It does not install
 a login item. After logging back in, start a new monitor with a fresh output
 directory.
 
-**Start with Activity review.** The first complete snapshot for each agent
+**Start with Activity summary.** See which programs, outside paths and TCP
+peers were new during the monitored part of the local day. Open **Process
+chains** to follow an agent to a child process. **Sensitive paths** highlights
+open files with credential-like names. **File → TCP** shows when the same
+process gained a visible TCP peer within 30 seconds of a match. This sequence
+alone cannot confirm a read or transfer. [Add your own sensitive paths](docs/cli.md#activity-summary-and-process-chains)
+with `--sensitive-path`. The summary uses local rules and requires no model.
+
+**Activity review.** The first complete snapshot for each agent
 sets a starting point. Later discoveries show the program, PID, time and
 resource to check. **Outside workspace** also shows files already open when
 monitoring began. Set `--workspace` to the project the agent is working on.

@@ -41,6 +41,11 @@ enum Action {
         workspace: Vec<PathBuf>,
         #[arg(
             long,
+            help = "Additional sensitive absolute file or directory path. Repeatable"
+        )]
+        sensitive_path: Vec<PathBuf>,
+        #[arg(
+            long,
             help = "Private SQLite baseline for reuse across runs. Default is in memory"
         )]
         baseline: Option<PathBuf>,
@@ -84,6 +89,7 @@ impl Monitor {
                 output,
                 allowlist,
                 workspace,
+                sensitive_path,
                 baseline,
                 foreground,
             } => {
@@ -113,6 +119,15 @@ impl Monitor {
                 {
                     return Err("--workspace must point to an existing UTF-8 directory".into());
                 }
+                if sensitive_path.iter().any(|p| {
+                    !p.is_absolute()
+                        || p.to_str().is_none()
+                        || p.components().any(|c| c == std::path::Component::ParentDir)
+                }) {
+                    return Err(
+                        "--sensitive-path requires an absolute UTF-8 path without '..'".into(),
+                    );
+                }
                 let rules = FileAllowlist::load(allowlist.as_deref())?;
                 if !foreground {
                     if output.try_exists()? {
@@ -121,7 +136,11 @@ impl Monitor {
                     return launch(&output);
                 }
                 let mut worker = Worker::new(targets, rules, limits);
-                worker.tracker = Some(review::Tracker::new(workspace, baseline.as_deref())?);
+                worker.tracker = Some(review::Tracker::new(
+                    workspace,
+                    baseline.as_deref(),
+                    sensitive_path,
+                )?);
                 std::fs::DirBuilder::new().mode(0o700).create(&output)?;
                 // A short relative socket path works even under long home paths.
                 std::env::set_current_dir(&output)?;
@@ -232,9 +251,6 @@ impl Worker {
             "Sampling"
         };
         let at = chrono::Utc::now().timestamp_millis();
-        if let Some(t) = &mut self.tracker {
-            t.observe(&next, &self.targets, at);
-        }
         for (owner, path) in next.files.difference(&self.latest.files) {
             self.recent
                 .push_front((at, next.current[owner].name().to_owned(), path.clone()));
@@ -245,7 +261,16 @@ impl Worker {
             .back()
             .filter(|_| !self.gap)
             .map(|s| (&self.latest, s.at));
-        self.history.push_back(next.sample(at, prior));
+        let sample = next.sample(at, prior);
+        if let Some(t) = &mut self.tracker {
+            t.observe(
+                &next,
+                &self.targets,
+                at,
+                sample.appeared.map(|_| &self.latest),
+            );
+        }
+        self.history.push_back(sample);
         self.gap = false;
         if self.history.len() > MAX_SAMPLES {
             self.history.pop_front();

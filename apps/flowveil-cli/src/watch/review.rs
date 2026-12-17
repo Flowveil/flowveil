@@ -8,6 +8,7 @@ use std::path::Path;
 const MAX_REVIEWS: usize = 100;
 #[derive(Serialize)]
 pub(super) struct Review {
+    activity: activity::Activity,
     started: i64,
     workspaces: Vec<PathBuf>,
     persistent: bool,
@@ -28,6 +29,7 @@ struct Item {
     pid: u32,
     program: String,
     resource: String,
+    chain: activity::Lineage,
 }
 
 #[derive(Serialize)]
@@ -57,6 +59,7 @@ impl From<Average> for Window {
 
 pub(super) struct Tracker {
     store: BaselineStore,
+    sensitive: Vec<PathBuf>,
     pub view: Review,
 }
 
@@ -80,7 +83,11 @@ impl<'a> Group<'a> {
 }
 
 impl Tracker {
-    pub fn new(workspaces: Vec<PathBuf>, file: Option<&Path>) -> Result<Self> {
+    pub fn new(
+        workspaces: Vec<PathBuf>,
+        file: Option<&Path>,
+        sensitive: Vec<PathBuf>,
+    ) -> Result<Self> {
         let mut roots = BTreeSet::new();
         for root in workspaces {
             let dir = root.canonicalize()?;
@@ -90,8 +97,10 @@ impl Tracker {
             roots.insert(dir);
         }
         Ok(Self {
+            sensitive,
             store: BaselineStore::open(file)?,
             view: Review {
+                activity: activity::Activity::default(),
                 started: chrono::Utc::now().timestamp_millis(),
                 workspaces: roots.into_iter().collect(),
                 persistent: file.is_some(),
@@ -105,8 +114,16 @@ impl Tracker {
         })
     }
 
-    pub fn observe(&mut self, snapshot: &Snapshot, targets: &BTreeSet<String>, at: i64) {
+    pub fn observe(
+        &mut self,
+        snapshot: &Snapshot,
+        targets: &BTreeSet<String>,
+        at: i64,
+        previous: Option<&Snapshot>,
+    ) {
         let view = &mut self.view;
+        view.activity
+            .observe(snapshot, previous, targets, &self.sensitive, at);
         view.profiles.clear();
         view.outside.clear();
         view.incomplete = snapshot.partial;
@@ -148,6 +165,7 @@ impl Tracker {
                 id = p.parent;
             };
             let Some(root) = root else {
+                view.activity.gaps = true;
                 view.incomplete = true;
                 return;
             };
@@ -190,6 +208,7 @@ impl Tracker {
             .map(|g| std::mem::take(&mut g.input))
             .collect();
         let Ok(results) = self.store.observe(at.div_euclid(60000), &inputs) else {
+            view.activity.gaps = true;
             view.unavailable = true;
             return;
         };
@@ -207,6 +226,7 @@ impl Tracker {
             });
             for i in comparison.new {
                 let (kind, pid, resource) = group.resources[i];
+                view.activity.discovery(kind);
                 view.total += 1;
                 view.items.push_front(Item {
                     id: view.total,
@@ -216,6 +236,7 @@ impl Tracker {
                     pid,
                     program: snapshot.current[&pid].name().into(),
                     resource: resource.into(),
+                    chain: activity::lineage(&snapshot.current, targets, pid),
                 });
                 view.items.truncate(MAX_REVIEWS);
             }
@@ -237,14 +258,14 @@ mod tests {
     fn suppresses_initial_resources_and_groups_per_agent() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let mut tracker = Tracker::new(vec![root.clone()], None).unwrap();
+        let mut tracker = Tracker::new(vec![root.clone()], None, vec![]).unwrap();
         let targets = BTreeSet::from(["/a/agent".into(), "/b/agent".into()]);
         let mut snapshot = Snapshot::default();
         snapshot.current.insert(1, process(0, "/a/agent"));
         snapshot.current.insert(2, process(1, "/b/agent"));
         snapshot.files.insert((1, "/already/open".into()));
         snapshot.peers.insert((1, "192.0.2.10:443".into()));
-        tracker.observe(&snapshot, &targets, 0);
+        tracker.observe(&snapshot, &targets, 0, None);
         assert_eq!(tracker.view.outside.len(), 1);
         assert_eq!(tracker.view.total, 0);
         snapshot.current.insert(3, process(2, "/bin/helper"));
@@ -257,11 +278,11 @@ mod tests {
             .insert((3, format!("{}-sibling/private", root.display())));
         snapshot.peers.insert((3, "192.0.2.10:443".into()));
         snapshot.partial = true;
-        tracker.observe(&snapshot, &targets, 2000);
+        tracker.observe(&snapshot, &targets, 2000, None);
         assert_eq!(tracker.view.total, 0);
         snapshot.partial = false;
-        tracker.observe(&snapshot, &targets, 4000);
-        tracker.observe(&snapshot, &targets, 6000);
+        tracker.observe(&snapshot, &targets, 4000, None);
+        tracker.observe(&snapshot, &targets, 6000, None);
         assert_eq!(tracker.view.outside.len(), 2);
         assert_eq!(tracker.view.total, 3);
         assert!(tracker

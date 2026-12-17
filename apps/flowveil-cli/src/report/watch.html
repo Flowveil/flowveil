@@ -25,7 +25,7 @@
           >
             <path d="M4 7H29M4 16H22M4 25H13" /></svg
           >Flowveil</a
-        ><a id="review-link" href="#review" hidden>Review</a><a href="#history">Trends</a><a href="#breakdown">Breakdown</a
+        ><a id="review-link" href="#brief" hidden>Review</a><a href="#history">Trends</a><a href="#breakdown">Breakdown</a
         ><a href="#evidence">Evidence</a
         ><span class="status"
           ><span id="state"></span> <time><span id="time"></span></time
@@ -69,6 +69,28 @@
       </div>
     </div>
     <main id="observations">
+      <section id="brief" hidden>
+        <div class="line">
+          <h2>Activity summary</h2>
+          <small id="coverage"></small>
+        </div>
+        <p id="daily"></p>
+        <div class="line">
+          <div id="chain-tabs" role="group" aria-label="Activity details">
+            <button class="quiet" value="sensitive" aria-controls="trace-panel">Sensitive paths <b></b></button>
+            <button class="quiet" value="linked" aria-controls="trace-panel">File → TCP <b></b></button>
+            <button class="quiet" value="current" aria-controls="trace-panel">Sensitive open now <b></b></button>
+            <button class="quiet" value="processes" aria-controls="trace-panel">Process chains <b></b></button>
+          </div>
+          <small id="trace-status"></small>
+        </div>
+        <div id="trace-panel" hidden>
+          <div class="line"><h3 id="trace-title"></h3><button class="quiet" id="close-traces">Close</button></div>
+          <p id="trace-help"></p>
+          <div id="trace-list"></div>
+          <button class="quiet" id="trace-more" hidden>Show more</button>
+        </div>
+      </section>
       <section id="review" hidden>
         <div class="chart">
           <div class="line">

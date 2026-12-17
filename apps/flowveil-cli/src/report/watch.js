@@ -634,7 +634,227 @@
     scope.value = "0";
     updateScope();
   };
+  const chainText = (chain) =>
+    chain
+      .map(([name, pid]) => (pid ? name + " (" + pid + ")" : name))
+      .join(" → ");
+  function activitySummary(r) {
+    const a = r.activity;
+    $("brief").hidden = false;
+    const count = (n, label) => n + " " + label + (n === 1 ? "" : "s");
+    const missing =
+      a.gaps || data.state === "Unavailable" || r.incomplete || r.unavailable;
+    set(
+      "coverage",
+      a.date +
+        " · Since " +
+        time(a.since) +
+        " · " +
+        count(a.samples, "complete sample") +
+        (missing ? " · Gaps in coverage" : ""),
+    );
+    const discoveries = [
+      [a.programs, "child program"],
+      [a.outside, "outside path"],
+      [a.peers, "TCP peer"],
+    ]
+      .filter(([n]) => n)
+      .map(([n, label]) => count(n, label));
+    const summary = discoveries.length
+      ? "New for the monitored agents — " +
+        new Intl.ListFormat("en").format(discoveries) +
+        "."
+      : "No new child programs, outside paths or TCP peers recorded against the baseline.";
+    let note = a.matches
+      ? count(a.matches, "sensitive path observation") + "."
+      : "No sensitive paths matched in complete samples.";
+    if (a.linked)
+      note +=
+        " In " +
+        count(a.linked, "case") +
+        ", a TCP peer appeared on the same process within 30 seconds.";
+    set(
+      "daily",
+      a.samples
+        ? summary + " " + note
+        : "Waiting for a complete snapshot. Current file matches may be incomplete.",
+    );
+    // Lead with a concrete observation. Keep stale, paused and error messages.
+    if (
+      !stale &&
+      data.state === "Sampling" &&
+      !r.incomplete &&
+      !r.unavailable
+    ) {
+      const trace = a.traces.find((t) => t.peer) || a.traces[0];
+      const latest = r.items.find((i) => i.at >= a.since);
+      if (trace) {
+        const [name, pid] = trace.chain[trace.chain.length - 1];
+        const follow = trace.peer
+          ? " A TCP peer appeared " +
+            ((trace.peer[0] - trace.at) / 1000).toFixed(1) +
+            " seconds later. This does not confirm a transfer."
+          : " Inspect Sensitive paths to see why it matched. An open file alone cannot confirm a read.";
+        set(
+          "summary",
+          time(trace.at) +
+            " · " +
+            name +
+            " (PID " +
+            pid +
+            ") had a file open that matched a sensitive path rule." +
+            follow,
+        );
+      } else if (latest) {
+        const what = {
+          peer: " had a newly observed TCP peer.",
+          outside: " had a newly observed file open outside the workspace.",
+          program: " appeared as a new child program.",
+        };
+        set(
+          "summary",
+          time(latest.at) +
+            " · " +
+            latest.agent +
+            " · " +
+            latest.program +
+            " (PID " +
+            latest.pid +
+            ")" +
+            what[latest.kind] +
+            " See Activity review for the process chain.",
+        );
+      }
+    }
+    const caps =
+      a.matches > a.traces.length
+        ? " Only the latest " + a.traces.length + " observations are retained."
+        : "";
+    const roots = new Set(r.profiles.flatMap((p) => p.roots));
+    function currentChain(pid) {
+      const chain = [];
+      while (processes[pid]) {
+        if (chain.length === 12) {
+          chain.push(["…", 0]);
+          break;
+        }
+        const [program, parent] = processes[pid];
+        chain.push([program, pid]);
+        if (roots.has(pid)) break;
+        pid = parent;
+      }
+      return chain.reverse();
+    }
+    const panels = {
+      sensitive: [
+        a.matches,
+        "Sensitive path observations",
+        "Matched by path only. A file may already have been open at startup or after a sampling gap. No file contents were inspected." +
+          caps,
+      ],
+      linked: [
+        a.linked,
+        "Open file followed by a TCP peer",
+        "A later sample showed a newly visible peer on the same process within 30 seconds. Check whether both belong to the task. Timing cannot establish a read, a transfer or its direction." +
+          caps,
+      ],
+      current: [
+        a.current.length,
+        "Sensitive paths open now",
+        "One entry per process and matching path in the latest snapshot. Names can suggest sensitive data but cannot confirm it.",
+      ],
+      processes: [
+        Object.keys(processes).length,
+        "Process chains",
+        "Latest snapshot · Parent to child, with process IDs. Each row ends at one observed process. Shared processes may serve other tasks.",
+      ],
+    };
+    const buttons = Array.from($("chain-tabs").children);
+    let active = null;
+    function show(tab) {
+      active = active === tab ? null : tab;
+      for (const b of buttons)
+        b.setAttribute("aria-expanded", b.value === active);
+      $("trace-panel").hidden = !active;
+      set(
+        "trace-status",
+        active
+          ? "Refresh paused while inspecting"
+          : a.linked
+            ? "Review timing · No transfer confirmed"
+            : "Path rules · Local analysis",
+      );
+      if (!active) return;
+      const [, title, help] = panels[active];
+      set("trace-title", title);
+      set("trace-help", help);
+      const list = $("trace-list");
+      list.replaceChildren();
+      const entries =
+        active === "processes"
+          ? Object.keys(processes).map(Number)
+          : active === "current"
+            ? a.current
+            : active === "linked"
+              ? a.traces.filter((t) => t.peer)
+              : a.traces;
+      let offset = 0;
+      function appendRows() {
+        for (const entry of entries.slice(offset, offset + 8)) {
+          const row = text("div", "", "trace");
+          if (active === "processes") {
+            row.append(text("code", chainText(currentChain(entry))));
+          } else if (active === "current") {
+            const [index, hint] = entry,
+              [pid, path] = files[index];
+            row.append(
+              text("b", hint),
+              text("small", chainText(currentChain(pid))),
+              text("code", path),
+            );
+          } else {
+            row.append(
+              text("b", entry.hint),
+              text("small", chainText(entry.chain)),
+              text("code", time(entry.at) + "   Open file · " + entry.path),
+            );
+            if (entry.peer) {
+              const [at, peer] = entry.peer;
+              row.append(
+                text(
+                  "code",
+                  time(at) +
+                    "   TCP peer · " +
+                    peer +
+                    "   (+" +
+                    ((at - entry.at) / 1000).toFixed(1) +
+                    " s)",
+                  "follow-up",
+                ),
+              );
+            }
+          }
+          list.append(row);
+        }
+        offset += 8;
+        $("trace-more").hidden = offset >= entries.length;
+      }
+      if (!entries.length)
+        list.append(
+          text("p", "No matching observations in this view.", "empty-review"),
+        );
+      $("trace-more").onclick = appendRows;
+      appendRows();
+    }
+    for (const b of buttons) {
+      b.firstElementChild.textContent = panels[b.value][0];
+      b.onclick = () => show(b.value);
+    }
+    $("close-traces").onclick = () => show(null);
+    show(null);
+  }
   function reviewActivity(r) {
+    if (r.activity) activitySummary(r);
     $("review").hidden = $("review-link").hidden = false;
     const storageKey = "flowveil-review-" + r.started;
     let saved = {};
@@ -735,10 +955,7 @@
           info.append(
             title,
             text("code", item.resource),
-            text(
-              "small",
-              item.agent + " → " + item.program + " · PID " + item.pid,
-            ),
+            text("small", item.agent + " · " + chainText(item.chain)),
             text("p", help),
           );
           const action = text(
@@ -888,6 +1105,7 @@
     setInterval(() => {
       if (
         !frozen &&
+        $("trace-panel").hidden &&
         !selected &&
         scope.value === "0" &&
         !document.querySelector(

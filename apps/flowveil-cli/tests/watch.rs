@@ -90,6 +90,10 @@ fn background_monitor_tracks_restarts_and_obeys_controls() {
                 .arg(&workspace)
                 .arg("--baseline")
                 .arg(&baseline)
+                .arg("--sensitive-path")
+                .arg(&keep)
+                .arg("--sensitive-path")
+                .arg(&skip)
                 .arg("--allowlist")
                 .arg(&rules);
         }
@@ -131,6 +135,7 @@ fn background_monitor_tracks_restarts_and_obeys_controls() {
             wait_for("visible.txt");
             wait_for(r#""persistent":true,"outside":[0"#);
             wait_for(r#""unavailable":false"#);
+            wait_for(r#""hint":"Configured sensitive path""#);
             let bytes = std::fs::read(&baseline).unwrap();
             assert!(!String::from_utf8_lossy(&bytes).contains("visible.txt"));
             if attempt == 0 {
@@ -141,6 +146,11 @@ fn background_monitor_tracks_restarts_and_obeys_controls() {
                 ok("resume");
                 wait_for(r#""state":"Waiting""#);
             } else {
+                // Let the same fixture establish a loopback connection only
+                // after we have seen its open file in a previous sample.
+                std::fs::write(root.join("connect"), []).unwrap();
+                wait_for(r#""linked":1"#);
+                wait_for("127.0.0.1:");
                 ok("stop");
                 stopped = true;
                 assert!(child.try_wait().unwrap().is_none());
@@ -178,5 +188,13 @@ fn monitor_fixture() {
         .write(true)
         .open(root.join("excluded.txt"))
         .unwrap();
-    std::thread::sleep(std::time::Duration::from_secs(35));
+    let mut sockets = None;
+    for _ in 0..350 {
+        if sockets.is_none() && root.join("connect").exists() {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            sockets = Some((client, listener.accept().unwrap().0));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
