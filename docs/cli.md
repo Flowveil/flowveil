@@ -73,8 +73,8 @@ path, start a new monitor for the new location.
 
 Open `DIRECTORY/index.html` locally. The monitor samples about every two seconds
 and keeps up to 600 samples, the latest snapshot, and up to 12 recent file
-appearances. It replaces this one page atomically. It never appends to SQLite
-or exports read events. The same sampling limits as `watch` apply.
+appearances. It replaces this one page atomically. The same sampling limits as
+`watch` apply. An open file cannot establish a read.
 
 | Status | Meaning |
 | --- | --- |
@@ -95,6 +95,44 @@ Use `--allowlist FILE` at startup to exclude routine file activity. Rules
 remain fixed for the lifetime of the monitor. To change them, stop the
 monitor and restart with a new output directory. Existing dashboards remain
 private files until you remove them.
+
+### Review and retention
+
+Use `--workspace DIR` to identify open files outside the selected directories.
+Repeat the flag for multiple roots. Flowveil resolves the roots at startup
+and compares complete path components against the paths reported by macOS.
+This is a path comparison. Aliases and mounts can affect the result.
+Without a workspace, only program and peer discoveries are tracked.
+File exclusions run before workspace checks and baseline updates.
+
+- **Outside workspace** lists all visible open paths outside these roots in the
+  latest snapshot, once per process and path. Other projects, libraries and
+  caches may appear here.
+- **Needs review** tracks a new child executable path, established TCP peer
+  (IP and port), or outside file path per agent. The first complete observation
+  for an agent without history seeds its known resources. A resource seen in
+  the last 30 UTC calendar days, including today, is counted once even if
+  several processes use it. A new address can belong to a familiar service.
+- **Reviewed** holds marks for this browser tab and monitor run. Undo a mark
+  to return an item to the queue. If the browser blocks tab storage, marks
+  reset on reload. The page retains the latest 100 discoveries from this run
+  including reviewed items. Marking an item leaves future collection unchanged.
+- **Behavior baseline** groups all instances by resolved executable path.
+  The number after an agent name identifies its position in the sorted target
+  paths for this run. A helper belongs to the nearest selected ancestor.
+  Averages use the first complete active snapshot per UTC minute over the
+  selected 7 or 30 calendar days, including today. Counts cover processes,
+  process/path pairs and process/peer pairs. Coverage shows observed days and
+  sampled minutes. Incomplete snapshots do not update history.
+
+By default, comparisons use memory and end when the monitor stops. Pass
+`--baseline FILE` to create or reuse a private SQLite file under an existing
+directory. Keep it separate from event databases. The store contains counts
+and SHA-256 digests of agent and resource identifiers. It has a 128 MiB limit
+and prunes expired rows on complete observations. Start with a separate file
+if you change workspace or exclusion settings and want a fresh comparison.
+Stop the monitor before removing the file. The dashboard itself contains
+readable workspace paths and recent discoveries and remains on disk.
 
 ## Watch a running process on macOS
 

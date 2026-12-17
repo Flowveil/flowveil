@@ -37,13 +37,49 @@ function watchFixture(root, repository) {
     name: "Synthetic fixture",
     rules: 0,
     recent: [],
+    review: {
+      started: at - 90000,
+      workspaces: ["/demo"],
+      persistent: true,
+      outside: [0],
+      items: [
+        {
+          id: 2,
+          at,
+          agent: "agent #1",
+          program: "helper",
+          pid: 102,
+          kind: "peer",
+          resource: "[2001:db8::1]:8080",
+        },
+        {
+          id: 1,
+          at,
+          agent: "agent #1",
+          program: "agent",
+          pid: 101,
+          kind: "outside",
+          resource: "/other/base.txt",
+        },
+      ],
+      total: 2,
+      profiles: [
+        {
+          agent: "agent #1",
+          roots: [101],
+          counts: [3, 3, 2],
+          week: { days: 2, samples: 21, mean: [3, 2, 1] },
+          month: { days: 9, samples: 80, mean: [3, 4, 1] },
+        },
+      ],
+    },
     processes: {
       101: ["agent", 1],
       102: ["helper", 101],
       103: ["helper", 101],
     },
     files: [
-      [101, "/demo/base.txt"],
+      [101, "/other/base.txt"],
       [102, "/demo/test.rs"],
       [103, "/demo/extra.rs"],
     ],
@@ -70,6 +106,22 @@ function watchFixture(root, repository) {
 }
 async function checkWatchCharts(page) {
   assert.equal(await page.locator("canvas").count(), 4);
+  const findings = page.locator("#findings");
+  assert.match(await findings.innerText(), /New TCP peer/);
+  assert.match(await page.locator("#profiles").innerText(), /2 of 7 days/);
+  await page.locator('#range [value="month"]').click();
+  await findings.getByRole("button", { name: "Mark reviewed" }).first().click();
+  await page.reload();
+  assert.match(await page.locator("#profiles").innerText(), /9 of 30 days/);
+  assert.equal(await findings.locator(".finding").count(), 1);
+  await page.locator('#inbox [value="reviewed"]').click();
+  assert.match(await findings.innerText(), /8080/);
+  await findings.getByRole("button", { name: "Undo" }).click();
+  assert.match(await findings.innerText(), /No items reviewed/);
+  await page.locator('#inbox [value="outside"]').click();
+  assert.match(await findings.innerText(), /other\/base.txt/);
+  await page.locator('#inbox [value="pending"]').click();
+  assert.equal(await findings.locator(".finding").count(), 2);
   await page.locator("#mode").selectOption("appeared");
   assert.match(await page.locator("#readout").innerText(), /Files 1/);
   await page.locator("#period button").first().click();

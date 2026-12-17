@@ -2,6 +2,7 @@
 
 //! Best-effort macOS snapshots. File descriptors never become read events.
 pub mod monitor;
+mod review;
 
 use crate::{display, html_report, Result};
 use flowveil_collectors::allowlist::FileAllowlist;
@@ -171,6 +172,8 @@ struct Sample {
 }
 #[derive(Serialize)]
 struct Frame<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review: Option<&'a review::Review>,
     series: &'a [Sample],
     name: &'a str,
     at: i64,
@@ -353,6 +356,7 @@ pub fn run(
         let remaining = deadline.saturating_duration_since(Instant::now()).as_secs();
         series.push(snapshot.sample(at, previous.as_ref().zip(series.last().map(|s| s.at))));
         let frame = Frame {
+            review: None,
             series: &series,
             name: root.name(),
             at,

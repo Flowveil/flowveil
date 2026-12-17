@@ -1,0 +1,274 @@
+// Licensed under the Apache License, Version 2.0.
+
+use super::*;
+use flowveil_storage::baseline::{Average, BaselineStore, Observation};
+use sha2::{Digest, Sha256};
+use std::path::Path;
+
+const MAX_REVIEWS: usize = 100;
+#[derive(Serialize)]
+pub(super) struct Review {
+    started: i64,
+    workspaces: Vec<PathBuf>,
+    persistent: bool,
+    outside: Vec<usize>,
+    items: VecDeque<Item>,
+    total: u64,
+    profiles: Vec<Profile>,
+    unavailable: bool,
+    incomplete: bool,
+}
+
+#[derive(Serialize)]
+struct Item {
+    id: u64,
+    at: i64,
+    kind: &'static str,
+    agent: String,
+    pid: u32,
+    program: String,
+    resource: String,
+}
+
+#[derive(Serialize)]
+struct Profile {
+    agent: String,
+    roots: Vec<u32>,
+    counts: [usize; 3],
+    week: Window,
+    month: Window,
+}
+
+#[derive(Serialize)]
+struct Window {
+    days: usize,
+    samples: usize,
+    mean: [f64; 3],
+}
+impl From<Average> for Window {
+    fn from(value: Average) -> Self {
+        Self {
+            days: value.days,
+            samples: value.samples,
+            mean: value.mean,
+        }
+    }
+}
+
+pub(super) struct Tracker {
+    store: BaselineStore,
+    pub view: Review,
+}
+
+struct Group<'a> {
+    roots: Vec<u32>,
+    input: Observation,
+    resources: Vec<(&'static str, u32, &'a str)>,
+}
+
+impl<'a> Group<'a> {
+    fn add(&mut self, kind: &'static str, pid: u32, resource: &'a str) {
+        let token = Sha256::new()
+            .chain_update(kind)
+            .chain_update([0])
+            .chain_update(resource)
+            .finalize()
+            .into();
+        self.input.keys.push(token);
+        self.resources.push((kind, pid, resource));
+    }
+}
+
+impl Tracker {
+    pub fn new(workspaces: Vec<PathBuf>, file: Option<&Path>) -> Result<Self> {
+        let mut roots = BTreeSet::new();
+        for root in workspaces {
+            let dir = root.canonicalize()?;
+            if dir.to_str().is_none() {
+                return Err("workspace path must be UTF-8".into());
+            }
+            roots.insert(dir);
+        }
+        Ok(Self {
+            store: BaselineStore::open(file)?,
+            view: Review {
+                started: chrono::Utc::now().timestamp_millis(),
+                workspaces: roots.into_iter().collect(),
+                persistent: file.is_some(),
+                outside: vec![],
+                items: VecDeque::new(),
+                profiles: vec![],
+                total: 0,
+                unavailable: false,
+                incomplete: false,
+            },
+        })
+    }
+
+    pub fn observe(&mut self, snapshot: &Snapshot, targets: &BTreeSet<String>, at: i64) {
+        let view = &mut self.view;
+        view.profiles.clear();
+        view.outside.clear();
+        view.incomplete = snapshot.partial;
+        if !view.workspaces.is_empty() {
+            for (i, (_, file)) in snapshot.files.iter().enumerate() {
+                if !view
+                    .workspaces
+                    .iter()
+                    .any(|root| Path::new(file).starts_with(root))
+                {
+                    view.outside.push(i);
+                }
+            }
+        }
+        if snapshot.partial {
+            return;
+        }
+        // Attribute a helper to its nearest selected ancestor, never to a
+        // different agent just because the processes share a display name.
+        let mut owners = BTreeMap::new();
+        let mut groups = BTreeMap::new();
+        for (&pid, process) in &snapshot.current {
+            let mut id = pid;
+            let mut chain = Vec::new();
+            let root = loop {
+                if let Some(&owner) = owners.get(&id) {
+                    break Some(owner);
+                }
+                let Some(p) = snapshot.current.get(&id) else {
+                    break None;
+                };
+                if targets.contains(&p.executable) {
+                    break Some(id);
+                }
+                if chain.len() >= snapshot.current.len() {
+                    break None;
+                }
+                chain.push(id);
+                id = p.parent;
+            };
+            let Some(root) = root else {
+                view.incomplete = true;
+                return;
+            };
+            owners.insert(pid, root);
+            for child in chain {
+                owners.insert(child, root);
+            }
+            let target = snapshot.current[&root].executable.as_str();
+            let entry = groups.entry(target).or_insert_with(|| Group {
+                roots: Vec::new(),
+                input: Observation {
+                    agent: Sha256::digest(target.as_bytes()).into(),
+                    counts: [0; 3],
+                    keys: vec![],
+                },
+                resources: vec![],
+            });
+            entry.input.counts[0] += 1;
+            if pid == root {
+                entry.roots.push(root);
+            } else {
+                entry.add("program", pid, &process.executable);
+            }
+        }
+        let agent = |id: &u32| snapshot.current[&owners[id]].executable.as_str();
+        for (i, (pid, file)) in snapshot.files.iter().enumerate() {
+            let group = groups.get_mut(agent(pid)).unwrap();
+            group.input.counts[1] += 1;
+            if view.outside.binary_search(&i).is_ok() {
+                group.add("outside", *pid, file);
+            }
+        }
+        for (pid, peer) in &snapshot.peers {
+            let group = groups.get_mut(agent(pid)).unwrap();
+            group.input.counts[2] += 1;
+            group.add("peer", *pid, peer);
+        }
+        let inputs: Vec<_> = groups
+            .values_mut()
+            .map(|g| std::mem::take(&mut g.input))
+            .collect();
+        let Ok(results) = self.store.observe(at.div_euclid(60000), &inputs) else {
+            view.unavailable = true;
+            return;
+        };
+        view.unavailable = false;
+        for (((target, group), input), comparison) in groups.into_iter().zip(inputs).zip(results) {
+            let agent = snapshot.current[&group.roots[0]].name();
+            let ordinal = targets.iter().position(|v| v == target).unwrap() + 1;
+            let label = format!("{agent} #{ordinal}");
+            view.profiles.push(Profile {
+                agent: label.clone(),
+                roots: group.roots,
+                counts: input.counts,
+                week: comparison.week.into(),
+                month: comparison.month.into(),
+            });
+            for i in comparison.new {
+                let (kind, pid, resource) = group.resources[i];
+                view.total += 1;
+                view.items.push_front(Item {
+                    id: view.total,
+                    at,
+                    kind,
+                    agent: label.clone(),
+                    pid,
+                    program: snapshot.current[&pid].name().into(),
+                    resource: resource.into(),
+                });
+                view.items.truncate(MAX_REVIEWS);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn process(parent: u32, path: &str) -> Process {
+        Process {
+            parent,
+            executable: path.into(),
+            started: "now".into(),
+        }
+    }
+    #[test]
+    fn suppresses_initial_resources_and_groups_per_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let mut tracker = Tracker::new(vec![root.clone()], None).unwrap();
+        let targets = BTreeSet::from(["/a/agent".into(), "/b/agent".into()]);
+        let mut snapshot = Snapshot::default();
+        snapshot.current.insert(1, process(0, "/a/agent"));
+        snapshot.current.insert(2, process(1, "/b/agent"));
+        snapshot.files.insert((1, "/already/open".into()));
+        snapshot.peers.insert((1, "192.0.2.10:443".into()));
+        tracker.observe(&snapshot, &targets, 0);
+        assert_eq!(tracker.view.outside.len(), 1);
+        assert_eq!(tracker.view.total, 0);
+        snapshot.current.insert(3, process(2, "/bin/helper"));
+        snapshot.current.insert(4, process(2, "/bin/helper"));
+        snapshot
+            .files
+            .insert((3, root.join("inside").display().to_string()));
+        snapshot
+            .files
+            .insert((3, format!("{}-sibling/private", root.display())));
+        snapshot.peers.insert((3, "192.0.2.10:443".into()));
+        snapshot.partial = true;
+        tracker.observe(&snapshot, &targets, 2000);
+        assert_eq!(tracker.view.total, 0);
+        snapshot.partial = false;
+        tracker.observe(&snapshot, &targets, 4000);
+        tracker.observe(&snapshot, &targets, 6000);
+        assert_eq!(tracker.view.outside.len(), 2);
+        assert_eq!(tracker.view.total, 3);
+        assert!(tracker
+            .view
+            .items
+            .iter()
+            .all(|i| i.agent == "agent #2" && i.pid == 3));
+        assert_eq!(tracker.view.profiles[1].counts, [3, 2, 1]);
+    }
+}

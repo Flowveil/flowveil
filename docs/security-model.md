@@ -56,6 +56,14 @@ their original IDs; re-auditing creates IDs using the current scheme.
 Flowveil is experimental and does not replace validated endpoint protection
 or data loss prevention controls.
 
+The macOS monitor compares observations locally. A familiar resource can still
+be used inappropriately. A new resource or a path outside a workspace can be
+expected. The monitor cannot infer intent or confirm transfers from snapshots.
+Keep the dashboard private because it includes readable workspace paths and
+recent discoveries. The optional baseline file stores counts and unsalted
+digests. Someone with the file can test guesses about known paths or addresses.
+Browser tab storage holds review IDs and display preferences only.
+
 ## Rust storage and import behavior
 
 Normalized observations stay in local files, with optional SQLite history. Imports are transactional;

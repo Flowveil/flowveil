@@ -75,6 +75,9 @@ fn background_monitor_tracks_restarts_and_obeys_controls() {
     std::fs::copy(std::env::current_exe().unwrap(), &agent).unwrap();
     let skip = root.join("excluded.txt");
     let keep = root.join("visible.txt");
+    let workspace = root.join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let baseline = root.join("baseline.sqlite");
     let rules = root.join("rules.json");
     std::fs::write(&rules, serde_json::json!({"files":[skip]}).to_string()).unwrap();
     let control = |action: &str| {
@@ -83,6 +86,10 @@ fn background_monitor_tracks_restarts_and_obeys_controls() {
         if action == "start" {
             cmd.arg("--executable")
                 .arg(&agent)
+                .arg("--workspace")
+                .arg(&workspace)
+                .arg("--baseline")
+                .arg(&baseline)
                 .arg("--allowlist")
                 .arg(&rules);
         }
@@ -122,6 +129,10 @@ fn background_monitor_tracks_restarts_and_obeys_controls() {
                 .unwrap();
             wait_for(&format!(r#""{}":["fixture  agent""#, child.id()));
             wait_for("visible.txt");
+            wait_for(r#""persistent":true,"outside":[0"#);
+            wait_for(r#""unavailable":false"#);
+            let bytes = std::fs::read(&baseline).unwrap();
+            assert!(!String::from_utf8_lossy(&bytes).contains("visible.txt"));
             if attempt == 0 {
                 ok("pause");
                 assert!(ok("status").contains("Paused"));

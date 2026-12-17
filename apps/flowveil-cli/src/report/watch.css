@@ -788,3 +788,116 @@ select {
 .cta {
   flex-wrap: wrap;
 }
+#review {
+  display: grid;
+  grid-template-columns: minmax(0, 1.38fr) minmax(0, 1fr);
+  gap: 16px;
+  padding-top: 22px;
+  overflow-wrap: anywhere;
+}
+#inbox {
+  width: fit-content;
+  flex-wrap: wrap;
+  margin: 14px 0 10px;
+}
+#inbox button {
+  gap: 7px;
+  padding: 5px 9px;
+}
+#inbox b,
+.finding .program {
+  color: #c3b7ff;
+}
+#inbox button[value="outside"] b,
+.finding .outside {
+  color: #ffc084;
+}
+.finding .peer {
+  color: #75e2d0;
+}
+#review .quiet {
+  font-size: 12px;
+  padding: 5px 10px;
+  white-space: nowrap;
+}
+#findings,
+#profiles {
+  margin-top: 12px;
+  max-height: 372px;
+  overflow: auto;
+}
+.finding {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  justify-content: space-between;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+.finding > div {
+  flex: 1;
+  min-width: 0;
+}
+.finding code {
+  display: block;
+  font: 13px/1.5 var(--mono);
+  margin: 4px 0;
+  white-space: pre-wrap;
+}
+#review-note,
+#boundary {
+  border-top: 1px solid var(--line);
+  margin-top: 10px;
+  padding-top: 10px;
+}
+#baseline-help {
+  margin-top: 14px;
+}
+#profiles .line {
+  font-size: 13px;
+  padding: 10px 0 6px;
+  border-top: 1px solid var(--line);
+}
+#review small,
+#review time {
+  font-size: 11px;
+}
+.stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  margin: 0 0 12px;
+  gap: 8px;
+}
+.stats b {
+  font: 18px/1.5 var(--mono);
+  color: #b7abff;
+}
+.stats div:nth-child(2) b {
+  color: #ffc084;
+}
+.stats div:nth-child(3) b {
+  color: #75e2d0;
+}
+.empty-review {
+  font-size: 14px;
+  padding: 22px 0;
+  color: #cac6e4;
+}
+@media (max-width: 1000px) {
+  #review {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 600px) {
+  .finding {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  #inbox button {
+    flex: auto;
+    padding: 4px;
+    gap: 4px;
+  }
+}

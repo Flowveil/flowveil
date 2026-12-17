@@ -13,9 +13,9 @@ It must work without account setup, external services, mandatory AI, or a
 resident background process. Linux command sessions have an explicit command
 scope, duration, cancellation path, and resource limits.
 
-SQLite is an optional persistence path. It runs inside the CLI process and is
-opened only for explicit database operations; normal JSONL audits do not need a
-database. The SQLite library is currently bundled into the build, so optional
+SQLite runs inside the CLI process. Normal JSONL audits need no database.
+The macOS monitor uses a separate SQLite baseline in memory by default.
+Only an explicit `--baseline` path persists those comparisons. The SQLite library is currently bundled into the build, so optional
 use does not mean a build without the SQLite dependency. Keep this implementation
 simple; additional storage backends or service layers need a concrete personal
 use case and evidence that the current approach is insufficient.
@@ -50,7 +50,7 @@ flowchart TD
 | --- | --- | --- |
 | `flowveil-events` | Versioned observations, process context, source, outcome, validation | OS access, storage, risk decisions |
 | `flowveil-collectors` | Pull-based event interface, Linux command capture, JSONL and eslogger adapters, recording validation, inventory | Privilege escalation, blocking unrelated processes, risk scoring |
-| `flowveil-storage` | Transactional SQLite import, replay detection, chronological queries | Evidence attestation, classification |
+| `flowveil-storage` | Transactional SQLite import, replay detection, chronological queries, monitor baselines | Evidence attestation, classification |
 | `flowveil-detection` | Session-scoped correlation and explicit path policy | Collecting payloads, declaring verified exfiltration |
 | `flowveil` | CLI orchestration, private recording publication, timelines, reports | System-wide privileged monitoring |
 
@@ -66,6 +66,13 @@ discovers matching executable paths on each scan, keeps a bounded history
 of counts, and publishes a private local dashboard. A per-monitor Unix
 socket handles status, pause, resume, and stop. Sampling stays separate from
 the event stream because an open descriptor cannot establish a read.
+
+The monitor assigns descendants to the nearest selected executable and applies
+file exclusions before comparison. Complete snapshots update resource digests
+and daily aggregates in one transaction. The baseline has application ID
+`0x46564231` and cannot be used as an event store. The review queue is bounded
+and kept separately in the worker and its HTML output. A baseline error leaves
+snapshot collection active and marks comparisons unavailable.
 
 ## Observation and identity
 

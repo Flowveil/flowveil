@@ -16,6 +16,7 @@ on activity the operating system observed.
 
 | Question | Where to look |
 | --- | --- |
+| What changed while I was away? | Review newly observed child programs, TCP peers and open files outside the workspace on macOS. |
 | Which program touched a file? | Follow a file event to its process, parent, and session. |
 | Did it read private data? | Mark sensitive paths and review successful reads with measured byte counts. |
 | Did the same process connect or send data afterward? | Open a finding to inspect the file and network events together. |
@@ -85,7 +86,7 @@ selecting it, especially if the agent uses a shared interpreter.
 ```sh
 mkdir -p captures
 flowveil monitor start --executable "${AGENT_EXECUTABLE:?Set AGENT_EXECUTABLE first}" \
-  --output captures/monitor
+  --workspace "$PWD" --baseline captures/baseline.sqlite --output captures/monitor
 flowveil monitor status --output captures/monitor
 open captures/monitor/index.html
 ```
@@ -95,8 +96,18 @@ new matching processes and their children automatically. It does not install
 a login item. After logging back in, start a new monitor with a fresh output
 directory.
 
-The dashboard keeps the latest snapshot, up to 600 samples of activity counts,
-and up to 12 recent file appearances. It does not archive every session.
+**Start with Activity review.** The first complete snapshot for each agent
+sets a starting point. Later discoveries show the program, PID, time and
+resource to check. **Outside workspace** also shows files already open when
+monitoring began. Set `--workspace` to the project the agent is working on.
+Repeat it to include other directories.
+
+**Behavior baseline** compares the latest counts with 7-day and 30-day
+averages and shows how much history is available. Reuse the private
+`--baseline` file across restarts or omit it for memory-only comparisons.
+The dashboard retains the latest snapshot, up to 600 samples, 12 recent file
+appearances and 100 discoveries from this run.
+[Review and retention](docs/cli.md#review-and-retention) explains the limits.
 
 Use **Activity over time** to switch from totals to entries that appeared or
 disappeared between samples. Select a program or PID, then choose a file type

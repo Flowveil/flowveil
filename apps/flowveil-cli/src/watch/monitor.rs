@@ -37,6 +37,13 @@ enum Action {
         output: PathBuf,
         #[arg(long, help = "File exclusions applied before building snapshots")]
         allowlist: Option<PathBuf>,
+        #[arg(long, help = "Workspace directory. Repeat to include additional roots")]
+        workspace: Vec<PathBuf>,
+        #[arg(
+            long,
+            help = "Private SQLite baseline for reuse across runs. Default is in memory"
+        )]
+        baseline: Option<PathBuf>,
         #[arg(
             long,
             help = "Stay attached to the terminal instead of starting in the background"
@@ -76,6 +83,8 @@ impl Monitor {
                 executable,
                 output,
                 allowlist,
+                workspace,
+                baseline,
                 foreground,
             } => {
                 let mut targets = BTreeSet::new();
@@ -98,6 +107,12 @@ impl Monitor {
                             .map_err(|_| "executable paths must be UTF-8")?,
                     );
                 }
+                if workspace
+                    .iter()
+                    .any(|p| !p.is_dir() || p.to_str().is_none())
+                {
+                    return Err("--workspace must point to an existing UTF-8 directory".into());
+                }
                 let rules = FileAllowlist::load(allowlist.as_deref())?;
                 if !foreground {
                     if output.try_exists()? {
@@ -106,6 +121,7 @@ impl Monitor {
                     return launch(&output);
                 }
                 let mut worker = Worker::new(targets, rules, limits);
+                worker.tracker = Some(review::Tracker::new(workspace, baseline.as_deref())?);
                 std::fs::DirBuilder::new().mode(0o700).create(&output)?;
                 // A short relative socket path works even under long home paths.
                 std::env::set_current_dir(&output)?;
@@ -161,6 +177,7 @@ fn request(dir: &Path, command: u8) -> Result<()> {
 }
 
 struct Worker {
+    tracker: Option<review::Tracker>,
     targets: BTreeSet<String>,
     rules: FileAllowlist,
     limits: InputLimits,
@@ -175,6 +192,7 @@ struct Worker {
 impl Worker {
     fn new(targets: BTreeSet<String>, rules: FileAllowlist, limits: InputLimits) -> Self {
         Self {
+            tracker: None,
             targets,
             rules,
             limits,
@@ -214,6 +232,9 @@ impl Worker {
             "Sampling"
         };
         let at = chrono::Utc::now().timestamp_millis();
+        if let Some(t) = &mut self.tracker {
+            t.observe(&next, &self.targets, at);
+        }
         for (owner, path) in next.files.difference(&self.latest.files) {
             self.recent
                 .push_front((at, next.current[owner].name().to_owned(), path.clone()));
@@ -242,6 +263,7 @@ impl Worker {
         let at = chrono::Utc::now().timestamp_millis();
         let visits = self.history.len() as u64;
         dashboard.publish(&Frame {
+            review: self.tracker.as_ref().map(|t| &t.view),
             series: self.history.make_contiguous(),
             name: &label,
             at,

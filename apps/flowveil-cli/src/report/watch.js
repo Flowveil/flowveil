@@ -634,6 +634,243 @@
     scope.value = "0";
     updateScope();
   };
+  function reviewActivity(r) {
+    $("review").hidden = $("review-link").hidden = false;
+    const storageKey = "flowveil-review-" + r.started;
+    let saved = {};
+    try {
+      saved = JSON.parse(sessionStorage.getItem(storageKey)) || {};
+    } catch {
+      /* Local file storage may be disabled. */
+    }
+    const done = new Set(
+      r.items
+        .filter((i) => Array.isArray(saved.done) && saved.done.includes(i.id))
+        .map((i) => i.id),
+    );
+    let tab = ["reviewed", "outside"].includes(saved.tab)
+      ? saved.tab
+      : "pending";
+    let period = saved.period === "month" ? "month" : "week";
+    let limit =
+      Number.isSafeInteger(saved.limit) && saved.limit > 0 ? saved.limit : 3;
+    const explanations = {
+      outside: [
+        "Outside workspace",
+        "Check whether this task needs the file in another directory.",
+      ],
+      peer: [
+        "New TCP peer",
+        "Check whether the service is expected. A connection alone cannot show what was sent.",
+      ],
+      program: [
+        "New child program",
+        "Check whether the task needs this executable.",
+      ],
+    };
+    const owners = new Map();
+    for (const profile of r.profiles) {
+      for (const pid of profile.roots) owners.set(pid, profile.agent);
+    }
+    function owner(pid) {
+      const chain = new Set();
+      while (processes[pid] && !chain.has(pid)) {
+        if (owners.has(pid)) return owners.get(pid) + " → ";
+        chain.add(pid);
+        pid = processes[pid][1];
+      }
+      return "";
+    }
+    function render() {
+      const outside = tab === "outside";
+      const items = r.items.filter(
+        (i) => done.has(i.id) === (tab === "reviewed"),
+      );
+      const counts = {
+        pending: r.items.length - done.size,
+        reviewed: done.size,
+        outside: r.outside.length,
+      };
+      for (const button of $("inbox").children) {
+        button.setAttribute("aria-pressed", button.value === tab);
+        button.firstElementChild.textContent =
+          button.value === "outside" && !r.workspaces.length
+            ? "—"
+            : counts[button.value];
+      }
+      set(
+        "discovered",
+        r.total > r.items.length
+          ? "Latest " + r.items.length + " of " + r.total + " discoveries"
+          : r.total + " new this run",
+      );
+      set(
+        "review-help",
+        outside
+          ? r.workspaces.length
+            ? "Latest snapshot · One entry per process and open path, including files already open at startup."
+            : "Start the monitor with --workspace to compare open files with a project directory."
+          : "First seen per agent within the available 30-day history. The first complete snapshot sets the starting point.",
+      );
+      const list = $("findings");
+      list.replaceChildren();
+      const size = outside ? r.outside.length : items.length;
+      for (let i = 0; i < Math.min(size, limit); i++) {
+        const row = text("div", "", "finding"),
+          title = text("div", "", "line"),
+          info = text("div", "");
+        if (outside) {
+          const [pid, path] = files[r.outside[i]];
+          info.append(
+            text("small", owner(pid) + processes[pid][0] + " · PID " + pid),
+            text("code", path),
+          );
+        } else {
+          const item = items[i],
+            [reason, help] = explanations[item.kind];
+          title.append(
+            text("b", reason, item.kind),
+            text("time", new Date(item.at).toLocaleString("en-GB")),
+          );
+          info.append(
+            title,
+            text("code", item.resource),
+            text(
+              "small",
+              item.agent + " → " + item.program + " · PID " + item.pid,
+            ),
+            text("p", help),
+          );
+          const action = text(
+            "button",
+            done.has(item.id) ? "Undo" : "Mark reviewed",
+            "quiet",
+          );
+          action.onclick = () => {
+            if (done.has(item.id)) done.delete(item.id);
+            else done.add(item.id);
+            render();
+          };
+          row.append(action);
+        }
+        row.prepend(info);
+        list.append(row);
+      }
+      if (!size && (!outside || r.workspaces.length))
+        list.append(
+          text(
+            "div",
+            outside
+              ? "No outside files in this snapshot."
+              : tab === "reviewed"
+                ? "No items reviewed in this tab."
+                : "No new observations awaiting review.",
+            "empty-review",
+          ),
+        );
+      if (!size && tab === "pending" && r.outside.length) {
+        const inspect = text(
+          "button",
+          "Inspect open files outside the workspace →",
+          "quiet",
+        );
+        inspect.onclick = () =>
+          $("inbox").querySelector('[value="outside"]').click();
+        list.append(inspect);
+      }
+      $("more").hidden = size <= limit;
+      let note = outside
+        ? "An open file does not confirm a read."
+        : "Review marks stay in this tab. They do not change the allowlist.";
+      try {
+        sessionStorage.setItem(
+          storageKey,
+          JSON.stringify({ done: [...done], tab, period, limit }),
+        );
+      } catch {
+        note = "Tab storage unavailable. Review marks reset on reload.";
+      }
+      set("review-note", note);
+      for (const b of $("range").children)
+        b.setAttribute("aria-pressed", b.value === period);
+      const panel = $("profiles");
+      panel.replaceChildren();
+      set(
+        "baseline-help",
+        "Latest snapshot / active-minute average · " +
+          (r.persistent ? "Saved locally" : "This run only"),
+      );
+      const warning = r.incomplete
+        ? "Incomplete snapshot. Learning skipped."
+        : r.unavailable
+          ? "Baseline unavailable. New observations could not be checked."
+          : "";
+      if (warning) {
+        panel.append(text("div", warning, "empty-review"));
+        if (!outside)
+          set("review-help", warning + " Showing previous discoveries.");
+      } else if (!r.profiles.length)
+        panel.append(
+          text("div", "Waiting for a complete agent snapshot.", "empty-review"),
+        );
+      for (const profile of r.profiles) {
+        const w = profile[period],
+          header = text("div", "", "line"),
+          stats = text("div", "", "stats");
+        header.append(
+          text(
+            "b",
+            profile.agent +
+              (profile.roots.length === 1
+                ? " · PID " + profile.roots[0]
+                : " · " + profile.roots.length + " instances"),
+          ),
+          text(
+            "small",
+            w.days +
+              " of " +
+              (period === "week" ? 7 : 30) +
+              " days · " +
+              w.samples +
+              " min",
+          ),
+        );
+        ["Processes", "Open files", "TCP peers"].forEach((label, i) => {
+          const cell = text("div", "");
+          cell.append(
+            text("p", label),
+            text("b", profile.counts[i]),
+            text("small", " / " + w.mean[i].toFixed(1)),
+          );
+          stats.append(cell);
+        });
+        panel.append(header, stats);
+      }
+      set(
+        "boundary",
+        r.workspaces.length
+          ? "Workspace · " + r.workspaces.join(" · ")
+          : "Workspace boundary off",
+      );
+    }
+    for (const b of $("inbox").children)
+      b.onclick = () => {
+        tab = b.value;
+        limit = 3;
+        render();
+      };
+    for (const b of $("range").children)
+      b.onclick = () => {
+        period = b.value;
+        render();
+      };
+    $("more").onclick = () => {
+      limit += 10;
+      render();
+    };
+    render();
+  }
+  if (data.review) reviewActivity(data.review);
   trend();
   ranking();
   updateScope();
