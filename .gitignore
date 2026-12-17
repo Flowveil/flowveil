@@ -6,3 +6,4 @@
 *.db-*
 /captures/
 .DS_Store
+/tools/charts/node_modules/

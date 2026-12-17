@@ -29,30 +29,34 @@
   set("net", peers.length);
   set("procs", Object.keys(processes).length);
   set("visits", series.length);
-  set("state", stale ? "Last update" : data.state || (live ? "Sampling" : "Completed"));
+  set(
+    "state",
+    stale ? "Last update" : data.state || (live ? "Sampling" : "Completed"),
+  );
   set("time", time(data.at));
   document.querySelector(".status").classList.toggle("stopped", !live || idle);
-  const partial = data.partial
-    ? "Some snapshots may be incomplete. "
-    : "";
+  const partial = data.partial ? "Some snapshots may be incomplete. " : "";
   const messages = {
-    Waiting: "Waiting for a matching program to start. The monitor will follow it and its child processes.",
+    Waiting:
+      "Waiting for a matching program to start. The monitor will follow it and its child processes.",
     Paused: "Sampling is paused. The dashboard shows the last snapshot.",
     Stopped: "Monitoring has stopped. No further activity is being collected.",
-    Unavailable: "The latest snapshot failed. The monitor will retry. Any data below is from an earlier snapshot.",
+    Unavailable:
+      "The latest snapshot failed. The monitor will retry. Any data below is from an earlier snapshot.",
   };
   set(
     "summary",
-    (stale && "Updates have stopped. Check the monitor status in your terminal.") ||
+    (stale &&
+      "Updates have stopped. Check the monitor status in your terminal.") ||
       messages[data.state] ||
       partial +
-      (files.length
-        ? "The last snapshot shows " +
-          files.length +
-          " open file " +
-          (files.length === 1 ? "entry." : "entries.") +
-          " An open file alone cannot confirm a read."
-        : "No open files were visible after filtering in the last snapshot. Short reads can go unseen."),
+        (files.length
+          ? "The last snapshot shows " +
+            files.length +
+            " open file " +
+            (files.length === 1 ? "entry." : "entries.") +
+            " An open file alone cannot confirm a read."
+          : "No open files were visible after filtering in the last snapshot. Short reads can go unseen."),
   );
   set(
     "note",
@@ -121,272 +125,539 @@
       render();
     });
   }
-  const entries = (items) =>
-    items.map(([pid, path]) => [processes[pid][0], pid, path]);
-  section(
-    0,
-    "Open files",
-    "Each file is counted once per process. Permissions and intent are unknown.",
-    ["Program", "PID", "File"],
-    entries(files),
-  );
-  section(
-    1,
-    "TCP endpoints",
-    "One entry per process and peer. A connection cannot establish an upload.",
-    ["Program", "PID", "Peer"],
-    entries(peers),
-  );
-  section(
-    2,
-    "Running processes",
-    "The selected program and its visible descendants.",
-    ["Program", "PID", "Parent PID"],
-    Object.entries(processes).map(([id, [name, parent]]) => [name, id, parent]),
-  );
-  section(
-    3,
-    "Newly visible files",
-    "Up to 12 recent appearances since the first snapshot.",
-    ["Local time", "Program", "File"],
-    recent.map(([t, name, path]) => [time(t), name, path]),
-  );
-  const counts = new Map();
-  for (const [program] of Object.values(processes))
-    counts.set(program, (counts.get(program) || 0) + 1);
-  const groups = [...counts].sort((a, b) => b[1] - a[1]);
-  if (groups.length > 5)
-    groups.push([
-      "Other programs",
-      groups.splice(4).reduce((a, v) => a + v[1], 0),
-    ]);
-  for (const [label, n] of groups) {
-    const bar = text("div", "", "bar"),
-      line = text("div", ""),
-      meter = document.createElement("meter");
-    line.append(text("span", label), text("b", n));
-    meter.min = 0;
-    meter.max = Object.keys(processes).length;
-    meter.value = n;
-    meter.setAttribute("aria-label", visible(label));
-    bar.append(line, meter);
-    $("bars").append(bar);
-  }
-  if (!groups.length)
-    $("bars").append(text("p", series.length ? "No matching processes in this snapshot." : "No snapshot available."));
-  const metrics = [
-    ["processes", "Processes", "#a193ff"],
-    ["connections", "TCP endpoints", "#60d8ce"],
-    ["files", "Files", "#ffb374"],
+  const palette = [
+    "#a193ff",
+    "#60d8ce",
+    "#ffb374",
+    "#66aaff",
+    "#f38eae",
+    "#8890aa",
   ];
+  const metrics = [
+    ["processes", "Processes"],
+    ["connections", "TCP peers"],
+    ["files", "Files"],
+  ];
+  const latest = series.at(-1);
+  set(
+    "interval",
+    latest ? time(series[0].at) + " – " + time(latest.at) : "No samples",
+  );
+  set(
+    "sample-at",
+    latest
+      ? "Latest observation · " + new Date(latest.at).toLocaleString("en-GB")
+      : "Waiting for the first sample",
+  );
+  metrics.forEach((_, i) =>
+    set(
+      "change-" + i,
+      latest?.appeared
+        ? "+" +
+            latest.appeared[i] +
+            " / −" +
+            latest.disappeared[i] +
+            " vs prior"
+        : "No comparison",
+    ),
+  );
+  const charts = new Map();
+  function draw(id, option, click) {
+    const node = $(id);
+    let chart = charts.get(id);
+    if (!option) {
+      chart?.dispose();
+      charts.delete(id);
+      node.classList.add("empty-graph");
+      set(id, latest ? "No matching observations" : "No samples yet");
+      return;
+    }
+    if (!chart) {
+      node.replaceChildren();
+      node.classList.remove("empty-graph");
+      chart = echarts.init(node);
+      charts.set(id, chart);
+    }
+    chart.setOption(
+      {
+        animation: false,
+        textStyle: { fontFamily: "-apple-system, Arial, sans-serif" },
+        ...option,
+      },
+      true,
+    );
+    chart.off("click");
+    if (click) chart.on("click", (event) => click(event.dataIndex));
+    return chart;
+  }
+  const resize = new ResizeObserver(() =>
+    charts.forEach((chart) => chart.resize()),
+  );
+  for (const id of ["trend", "bars", "types", "ports"]) resize.observe($(id));
+
+  const params = new URLSearchParams(location.hash.slice(1));
+  let minutes = [1, 5].includes(Number(params.get("min")))
+    ? Number(params.get("min"))
+    : 0;
+  const mode = $("mode"),
+    rank = $("rank");
+  if (["appeared", "disappeared"].includes(params.get("mode")))
+    mode.value = params.get("mode");
+  if (metrics.some(([key]) => key === params.get("rank")))
+    rank.value = params.get("rank");
+  const enabled = metrics.map(
+    (_, i) => !params.get("hide")?.includes(String(i)),
+  );
+  if (!enabled.some(Boolean)) enabled.fill(true);
+  function persist() {
+    const hide = enabled.map((yes, i) => (yes ? "" : i)).join("");
+    // Store only public chart controls, never paths or process identities.
+    const query = new URLSearchParams({
+      min: minutes,
+      mode: mode.value,
+      rank: rank.value,
+      hide,
+    });
+    try {
+      history.replaceState(null, "", "#" + query);
+    } catch {}
+  }
+  metrics.forEach(([, label], i) => {
+    const b = text("button", label);
+    b.onclick = () => {
+      if (enabled[i] && enabled.filter(Boolean).length === 1) return;
+      enabled[i] = !enabled[i];
+      persist();
+      trend();
+    };
+    $("key").append(b);
+  });
+  for (const button of $("period").children)
+    button.onclick = () => {
+      minutes = Number(button.dataset.minutes);
+      persist();
+      trend();
+    };
+  mode.onchange = () => {
+    persist();
+    trend();
+  };
+  function trend() {
+    Array.from($("key").children).forEach((button, i) =>
+      button.setAttribute("aria-pressed", String(enabled[i])),
+    );
+    for (const b of $("period").children)
+      b.setAttribute("aria-pressed", String(+b.dataset.minutes === minutes));
+    const sample = minutes
+      ? series.filter((s) => s.at >= latest.at - minutes * 60000)
+      : series;
+    const total = mode.value === "total";
+    if (!sample.length || (!total && !sample.some((s) => s.appeared))) {
+      draw("trend", null);
+      set(
+        "readout",
+        total
+          ? "Waiting for a snapshot."
+          : "Changes require two consecutive complete snapshots.",
+      );
+      $("trend").onkeydown = null;
+      return;
+    }
+    const value = (s, i) =>
+      total ? s[metrics[i][0]] : (s[mode.value]?.[i] ?? null);
+    let position = sample.length - 1;
+    function inspect(i) {
+      if (!sample[i]) return;
+      position = i;
+      const values = metrics
+        .map(([, name], j) =>
+          enabled[j] ? name + " " + (value(sample[i], j) ?? "—") : "",
+        )
+        .filter(Boolean);
+      set("readout", [time(sample[i].at), ...values].join("  ·  "));
+    }
+    const chart = draw("trend", {
+      grid: {
+        top: 12,
+        bottom: 32,
+        left: 42,
+        right: 34,
+        outerBoundsMode: "none",
+      },
+      tooltip: {
+        trigger: "axis",
+        renderMode: "richText",
+        confine: true,
+        backgroundColor: "#20202c",
+        borderColor: "#4c466a",
+        textStyle: { color: "#efedff", fontSize: 12 },
+        axisPointer: { type: "line", lineStyle: { color: "#9e90ff" } },
+      },
+      xAxis: {
+        type: "time",
+        min: sample[0].at - (sample.length === 1 ? 1000 : 0),
+        max: latest.at + (sample.length === 1 ? 1000 : 0),
+        splitNumber: $("trend").clientWidth < 500 ? 3 : 6,
+        axisLabel: { color: "#9794aa", formatter: time, hideOverlap: true },
+        axisTick: { show: false },
+        axisLine: { lineStyle: { color: "#353442" } },
+      },
+      yAxis: {
+        type: "value",
+        min: 0,
+        minInterval: 1,
+        max: ({ max }) => (max < 3 ? 3 : null),
+        splitNumber: 4,
+        axisLabel: { color: "#a6a4b9" },
+        splitLine: { lineStyle: { type: "dashed", color: "#302f3d" } },
+      },
+      series: metrics.flatMap(([, name], i) => {
+        if (!enabled[i]) return [];
+        const points = [];
+        sample.forEach((s, j) => {
+          // Split the line across pauses, failed samples and long sleeps.
+          if (total && j > 0 && (!s.appeared || s.at - sample[j - 1].at > 7000))
+            points.push([(s.at + sample[j - 1].at) / 2, null]);
+          points.push([s.at, value(s, i)]);
+        });
+        return [
+          {
+            name,
+            type: total ? "line" : "bar",
+            symbol: "circle",
+            symbolSize: 6,
+            showSymbol: sample.length < 25,
+            barMaxWidth: 18,
+            itemStyle: { color: palette[i] },
+            lineStyle: { width: 2.4 },
+            areaStyle: {
+              color: {
+                type: "linear",
+                x: 0,
+                y: 0,
+                x2: 0,
+                y2: 1,
+                colorStops: [
+                  { offset: 0, color: palette[i] + "4a" },
+                  { offset: 1, color: palette[i] + "00" },
+                ],
+              },
+            },
+            data: points,
+          },
+        ];
+      }),
+    });
+    inspect(position);
+    chart.off("updateAxisPointer");
+    chart.on("updateAxisPointer", (event) => {
+      const at = event.axesInfo?.[0]?.value;
+      if (at !== undefined)
+        inspect(
+          sample.reduce(
+            (best, s, i) =>
+              Math.abs(s.at - at) < Math.abs(sample[best].at - at) ? i : best,
+            0,
+          ),
+        );
+    });
+    $("trend").onkeydown = (e) => {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+      e.preventDefault();
+      inspect(
+        e.key === "Home"
+          ? 0
+          : e.key === "End"
+            ? sample.length - 1
+            : Math.min(
+                sample.length - 1,
+                Math.max(0, position + (e.key === "ArrowLeft" ? -1 : 1)),
+              ),
+      );
+      chart.dispatchAction({
+        type: "showTip",
+        seriesIndex: 0,
+        dataIndex: chart
+          .getOption()
+          .series[0].data.findIndex(([t]) => t === sample[position].at),
+      });
+    };
+  }
+
+  const scope = $("scope");
+  const members = Object.entries(processes);
+  const programs = new Map();
+  const owners = new Map();
+  for (const [pid, [name]] of members) {
+    if (!programs.has(name))
+      programs.set(name, {
+        name,
+        ids: new Set(),
+        files: 0,
+        connections: 0,
+        processes: 0,
+      });
+    const group = programs.get(name);
+    group.ids.add(pid);
+    group.processes++;
+    owners.set(pid, group);
+  }
+  for (const [pid] of files) owners.get(String(pid)).files++;
+  for (const [pid] of peers) owners.get(String(pid)).connections++;
+  const options = [null];
+  function choice(parent, label, ids) {
+    const opt = text("option", label);
+    opt.value = String(options.length);
+    options.push(ids);
+    parent.append(opt);
+  }
+  scope.append(new Option("All programs", "0"));
+  const byName = document.createElement("optgroup"),
+    byPid = document.createElement("optgroup");
+  byName.label = "Programs";
+  byPid.label = "Process IDs";
+  for (const group of programs.values()) {
+    group.index = options.length;
+    choice(byName, group.name + " (" + group.processes + ")", group.ids);
+  }
+  for (const [pid, [name]] of members)
+    choice(byPid, name + " · PID " + pid, new Set([pid]));
+  scope.append(byName, byPid);
+  function ranking() {
+    const key = rank.value,
+      color = palette[metrics.findIndex(([id]) => id === key)];
+    const top = [...programs.values()]
+      .filter((p) => p[key] > 0)
+      .sort((a, b) => b[key] - a[key])
+      .slice(0, 7);
+    draw(
+      "bars",
+      top.length && {
+        grid: {
+          top: 6,
+          bottom: 5,
+          left: 114,
+          right: 35,
+          outerBoundsMode: "none",
+        },
+        xAxis: { type: "value", show: false },
+        yAxis: {
+          type: "category",
+          inverse: true,
+          axisTick: { show: false },
+          axisLine: { show: false },
+          axisLabel: {
+            color: "#d6d4e5",
+            width: 102,
+            overflow: "truncate",
+            interval: 0,
+          },
+          data: top.map((p) => visible(p.name)),
+        },
+        series: [
+          {
+            type: "bar",
+            data: top.map((p) => p[key]),
+            itemStyle: { color, borderRadius: 4 },
+            barMaxWidth: 14,
+            showBackground: true,
+            backgroundStyle: { color: "#252532", borderRadius: 4 },
+            label: { show: true, position: "right", color: "#dedcee" },
+          },
+        ],
+      },
+      (i) => {
+        scope.value = String(top[i].index);
+        updateScope();
+        $("breakdown").scrollIntoView();
+      },
+    );
+  }
+  rank.onchange = () => {
+    persist();
+    ranking();
+  };
+
+  const fileType = (path) => {
+    const file = path.split("/").pop(),
+      dot = file.lastIndexOf(".");
+    if (dot === 0) return "Dotfiles";
+    if (dot < 0 || dot === file.length - 1) return "No extension";
+    const ext = file.slice(dot + 1);
+    return /^[a-z0-9_+-]{1,12}$/i.test(ext)
+      ? "." + ext.toLowerCase()
+      : "Other suffixes";
+  };
+  const port = (peer) => "Port " + (peer.match(/:(\d+)$/)?.[1] || "unknown");
+  let frozen = false;
+  let selected = null;
+  const inScope = ([pid]) =>
+    !options[scope.value] || options[scope.value].has(String(pid));
+  function distribution(id, listId, items, groupBy, index) {
+    const counts = new Map();
+    for (const [, item] of items) {
+      const label = groupBy(item);
+      counts.set(label, (counts.get(label) || 0) + 1);
+    }
+    const groups = [...counts]
+      .sort((a, b) => b[1] - a[1])
+      .map(([name, value]) => ({ name, value, labels: new Set([name]) }));
+    if (groups.length > 6) {
+      const rest = groups.splice(5);
+      groups.push({
+        name: "Other",
+        value: rest.reduce((sum, g) => sum + g.value, 0),
+        labels: new Set(rest.map((g) => g.name)),
+      });
+    }
+    const legend = $(listId);
+    legend.replaceChildren();
+    legend.hidden = !groups.length;
+    function pick(i) {
+      const group = groups[i];
+      selected = {
+        index,
+        label: group.name,
+        matches: ([, value]) => group.labels.has(groupBy(value)),
+      };
+      evidence();
+      $("rows").children[index].open = true;
+      $("evidence").scrollIntoView();
+    }
+    draw(
+      id,
+      groups.length && {
+        color: palette,
+        series: [
+          {
+            type: "pie",
+            radius: ["59%", "85%"],
+            padAngle: groups.length > 1 ? 2 : 0,
+            label: {
+              show: true,
+              position: "center",
+              formatter: ({ dataIndex }) =>
+                dataIndex === 0 ? String(items.length) : "",
+              fontSize: 24,
+              fontWeight: 600,
+              color: "#f2f1fc",
+            },
+            emphasis: { scaleSize: 4 },
+            labelLine: { show: false },
+            data: groups.map(({ name, value }) => ({ name, value })),
+          },
+        ],
+      },
+      pick,
+    );
+    groups.forEach(({ name, value }, i) => {
+      const b = text("button", "");
+      const mark = text("i", "");
+      mark.style.backgroundColor = palette[i];
+      b.append(mark, text("span", name), text("b", value));
+      b.onclick = () => pick(i);
+      b.title = name + " · " + ((100 * value) / items.length).toFixed(1) + "%";
+      legend.append(b);
+    });
+  }
+  function evidence() {
+    $("rows").replaceChildren();
+    const filter = (rows, index) =>
+      rows
+        .filter(inScope)
+        .filter((row) => selected?.index !== index || selected.matches(row));
+    const entries = (rows) =>
+      rows.map(([pid, path]) => [processes[pid][0], pid, path]);
+    $("clear").hidden = !selected;
+    if (selected) set("clear", selected.label + "  ×");
+    for (const [i, id] of ["type-list", "port-list"].entries())
+      for (const b of $(id).children)
+        b.setAttribute(
+          "aria-pressed",
+          String(
+            i === selected?.index &&
+              b.querySelector("span").textContent === selected.label,
+          ),
+        );
+    section(
+      0,
+      "Open files",
+      "Each path is counted once per process. Open files may never be read.",
+      ["Program", "PID", "File"],
+      entries(filter(files, 0)),
+    );
+    section(
+      1,
+      "TCP endpoints",
+      "One entry per process and peer. A connection cannot establish an upload.",
+      ["Program", "PID", "Peer"],
+      entries(filter(peers, 1)),
+    );
+    section(
+      2,
+      "Running processes",
+      "Programs visible in the latest snapshot.",
+      ["Program", "PID", "Parent PID"],
+      members
+        .filter(inScope)
+        .map(([pid, [name, parent]]) => [name, pid, parent]),
+    );
+    section(
+      3,
+      "Newly visible files",
+      "All programs · Up to 12 recent appearances, independent of snapshot filters.",
+      ["Local time", "Program", "File"],
+      recent.map(([at, name, path]) => [time(at), name, path]),
+    );
+  }
+  function updateScope() {
+    selected = null;
+    distribution("types", "type-list", files.filter(inScope), fileType, 0);
+    distribution("ports", "port-list", peers.filter(inScope), port, 1);
+    evidence();
+    if (live && !frozen)
+      set(
+        "note",
+        scope.value !== "0"
+          ? "Refresh paused · Reset to follow live"
+          : "Refresh pauses while inspecting details",
+      );
+  }
+  $("clear").onclick = () => {
+    const index = selected.index;
+    selected = null;
+    evidence();
+    $("rows").children[index].open = true;
+  };
+  scope.onchange = updateScope;
+  $("reset").onclick = () => {
+    scope.value = "0";
+    updateScope();
+  };
+  trend();
+  ranking();
+  updateScope();
+  $("refresh").hidden = remaining === 0;
+  $("refresh").onclick = () => {
+    if (frozen) {
+      location.reload();
+      return;
+    }
+    frozen = true;
+    set("refresh", "Resume live");
+    set("note", "View frozen · Collection continues independently");
+  };
   if (live || (data.state && remaining > 0))
     setInterval(() => {
       if (
+        !frozen &&
+        !selected &&
+        scope.value === "0" &&
         !document.querySelector(
-          "dialog[open],details[open],#trend:hover,#trend:focus",
+          "dialog[open],details[open],.chart:hover,#trend:focus,select:focus",
         ) &&
         !window.getSelection().toString()
       )
         location.reload();
     }, 4000);
-  if (!series.length) {
-    set("readout", "No samples available yet.");
-    return;
-  }
-  const chart = $("trend"),
-    first = series[0].at,
-    last = series[series.length - 1].at;
-  set("interval", time(first) + " – " + time(last));
-  let active = new Set(metrics.map((m) => m[0]));
-  const param = location.hash.slice(1).split("-");
-  if (param[0] === "chart" && metrics.some(([id]) => param.includes(id)))
-    active = new Set(
-      metrics.filter(([id]) => param.includes(id)).map((m) => m[0]),
-    );
-  for (const [id, label] of metrics) {
-    const button = text("button", label);
-    button.setAttribute("aria-pressed", active.has(id));
-    button.onclick = () => {
-      if (active.has(id)) {
-        if (active.size === 1) return;
-        active.delete(id);
-      } else active.add(id);
-      button.setAttribute("aria-pressed", active.has(id));
-      draw();
-      try {
-        history.replaceState(null, "", "#chart-" + [...active].join("-"));
-      } catch {}
-    };
-    $("key").append(button);
-  }
-  let selected = series.length - 1;
-  function draw() {
-    chart.replaceChildren();
-    const width = chart.clientWidth,
-      height = chart.clientHeight,
-      left = 28,
-      right = width - 9,
-      bottom = height - 24,
-      top = 10;
-    const shown = metrics.filter(([id]) => active.has(id));
-    const max =
-      4 *
-      Math.ceil(
-        Math.max(1, ...series.flatMap((s) => shown.map(([id]) => s[id]))) / 4,
-      );
-    const x = (s) =>
-      left + ((right - left) * (s.at - first)) / Math.max(1, last - first);
-    const y = (v) => bottom - ((bottom - top) * v) / max;
-    const label = (v, px, py, anchor) => {
-      svg("text", { x: px, y: py, "text-anchor": anchor }, chart).textContent =
-        v;
-    };
-    for (let i = 0; i <= 4; i++) {
-      const v = (i * max) / 4;
-      svg(
-        "line",
-        {
-          x1: left,
-          x2: right,
-          y1: y(v),
-          y2: y(v),
-          stroke: "#302f3b",
-          "stroke-dasharray": "3 4",
-        },
-        chart,
-      );
-      label(v, left - 8, y(v) + 4, "end");
-    }
-    const ticks = Math.min(series.length, width < 420 ? 3 : 5);
-    for (let i = 0; i < ticks; i++) {
-      const point =
-        series[Math.round((i * (series.length - 1)) / Math.max(1, ticks - 1))];
-      label(
-        time(point.at),
-        x(point),
-        height - 3,
-        i === 0 ? "start" : i === ticks - 1 ? "end" : "middle",
-      );
-    }
-    const defs = svg("defs", {}, chart);
-    for (const [id, , color] of shown) {
-      const gradient = svg(
-        "linearGradient",
-        { id: "fill-" + id, x1: "0%", x2: "0%", y1: "0%", y2: "100%" },
-        defs,
-      );
-      svg(
-        "stop",
-        { offset: "0%", "stop-color": color, "stop-opacity": 0.22 },
-        gradient,
-      );
-      svg(
-        "stop",
-        { offset: "100%", "stop-color": color, "stop-opacity": 0 },
-        gradient,
-      );
-      let segment = [];
-      function flush() {
-        if (!segment.length) return;
-        const path = segment
-          .map((s, i) => (i ? "L" : "M") + x(s) + " " + y(s[id]))
-          .join(" ");
-        svg(
-          "path",
-          {
-            d:
-              path +
-              " L" +
-              x(segment[segment.length - 1]) +
-              " " +
-              bottom +
-              " L" +
-              x(segment[0]) +
-              " " +
-              bottom +
-              " Z",
-            fill: "url(#fill-" + id + ")",
-          },
-          chart,
-        );
-        svg(
-          "path",
-          {
-            d: path,
-            stroke: color,
-            "stroke-width": 2.3,
-            "stroke-linejoin": "round",
-            fill: "none",
-          },
-          chart,
-        );
-        if (segment.length === 1)
-          svg(
-            "circle",
-            { cx: x(segment[0]), cy: y(segment[0][id]), r: 3, fill: color },
-            chart,
-          );
-        segment = [];
-      }
-      for (const s of series) {
-        if (segment.length && s.at - segment[segment.length - 1].at > 5000)
-          flush();
-        segment.push(s);
-      }
-      flush();
-    }
-    const guide = svg(
-      "line",
-      { y1: top, y2: bottom, stroke: "#878495", "stroke-dasharray": "2 4" },
-      chart,
-    );
-    const dots = shown.map(([, , color]) =>
-      svg(
-        "circle",
-        { r: 4, fill: color, stroke: "#17151f", "stroke-width": 1.5 },
-        chart,
-      ),
-    );
-    function inspect(i) {
-      selected = i;
-      const s = series[i];
-      guide.setAttribute("x1", x(s));
-      guide.setAttribute("x2", x(s));
-      shown.forEach(([id], k) => {
-        dots[k].setAttribute("cx", x(s));
-        dots[k].setAttribute("cy", y(s[id]));
-      });
-      set(
-        "readout",
-        [time(s.at), ...shown.map(([id, name]) => name + " " + s[id])].join(
-          "  ·  ",
-        ),
-      );
-    }
-    chart.onpointermove = (e) => {
-      let best = 0;
-      const pos = e.clientX - chart.getBoundingClientRect().left;
-      for (let i = 1; i < series.length; i++)
-        if (Math.abs(x(series[i]) - pos) < Math.abs(x(series[best]) - pos))
-          best = i;
-      inspect(best);
-    };
-    chart.onpointerleave = () => inspect(series.length - 1);
-    chart.onkeydown = (e) => {
-      if (["ArrowLeft", "ArrowRight"].includes(e.key)) {
-        e.preventDefault();
-        inspect(
-          Math.max(
-            0,
-            Math.min(
-              series.length - 1,
-              selected + (e.key === "ArrowRight" ? 1 : -1),
-            ),
-          ),
-        );
-      }
-    };
-    inspect(selected);
-  }
-  new ResizeObserver(draw).observe(chart);
 })();

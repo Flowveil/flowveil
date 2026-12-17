@@ -6,7 +6,7 @@
   />
   <meta
     http-equiv="Content-Security-Policy"
-    content="default-src 'none';style-src '{{style_hash}}';script-src '{{script_hash}}';base-uri 'none'"
+    content="default-src 'none';style-src '{{style_hash}}';script-src '{{chart_hash}}' '{{script_hash}}';base-uri 'none'"
   />
   <title>Flowveil · Agent activity</title>
 
@@ -25,7 +25,8 @@
           >
             <path d="M4 7H29M4 16H22M4 25H13" /></svg
           >Flowveil</a
-        ><a href="#observations">Activity</a><a href="#limits">Coverage</a
+        ><a href="#observations">Trends</a><a href="#breakdown">Breakdown</a
+        ><a href="#evidence">Evidence</a
         ><span class="status"
           ><span id="state"></span> <time><span id="time"></span></time
         ></span>
@@ -36,61 +37,128 @@
         <section class="hero">
           <div>
             <div class="eyebrow"><span id="name"></span> / MACOS</div>
-            <h1>What did your<br /><em>AI agent do?</em></h1>
+            <h1>Agent <em>activity</em></h1>
             <p><span id="summary"></span></p>
             <div class="flex cta">
               <a class="button" href="#observations"
-                >Explore activity <span>↓</span></a
+                >Explore trends <span>↓</span></a
               ><button class="quiet" id="policy">Allowlist</button>
+              <button class="quiet" id="refresh" hidden>Freeze view</button>
             </div>
           </div>
           {{activity}}
         </section>
         <section class="metrics">
           <div>
-            Open files<b><span id="files"></span></b>
+            Open files<b><span id="files"></span></b
+            ><small id="change-2"></small>
           </div>
           <div>
-            TCP endpoints<b><span id="net"></span></b>
+            TCP endpoints<b><span id="net"></span></b
+            ><small id="change-1"></small>
           </div>
           <div>
-            Processes<b><span id="procs"></span></b>
+            Processes<b><span id="procs"></span></b
+            ><small id="change-0"></small>
           </div>
           <div>
-            Snapshots<b><span id="visits"></span></b>
+            Snapshots<b><span id="visits"></span></b
+            ><small id="interval"></small>
           </div>
         </section>
       </div>
     </div>
     <main id="observations">
       <section class="charts">
-        <div class="chart">
+        <div class="chart" id="history">
           <div class="line">
             <h2>Activity over time</h2>
-            <span id="interval"></span>
+            <div class="seg" id="period" role="group" aria-label="Time range">
+              <button data-minutes="1">1m</button
+              ><button data-minutes="5">5m</button
+              ><button data-minutes="0">All</button>
+            </div>
+          </div>
+          <div class="line">
+            <div
+              class="key"
+              id="key"
+              role="group"
+              aria-label="Chart series"
+            ></div>
+            <select id="mode" aria-label="Measure">
+              <option value="total">Totals</option>
+              <option value="appeared">Appeared</option>
+              <option value="disappeared">Disappeared</option>
+            </select>
           </div>
           <div
-            class="key"
-            id="key"
-            role="group"
-            aria-label="Chart series"
-          ></div>
-          <svg
             id="trend"
             role="img"
-            aria-label="Counts at each snapshot"
+            aria-label="Activity by sample. Use the left and right arrow keys to inspect snapshots."
             tabindex="0"
-          ></svg>
+          ></div>
           <div id="readout" aria-live="polite"></div>
         </div>
-        <div class="chart">
-          <h2>Processes by program</h2>
-          <p>Latest snapshot · grouped by name</p>
-          <div id="bars"></div>
+        <div class="chart" id="programs">
+          <div class="line">
+            <h2>Top programs</h2>
+            <select id="rank" aria-label="Rank programs by">
+              <option value="processes">Processes</option>
+              <option value="files">Open files</option>
+              <option value="connections">TCP peers</option>
+            </select>
+          </div>
+          <p>Latest snapshot · Select a bar to inspect</p>
+          <div
+            id="bars"
+            class="graph"
+            role="img"
+            aria-label="Top programs by selected measure"
+          ></div>
         </div>
       </section>
-      <div class="head">
+      <div class="head" id="breakdown">
+        <div>
+          <h2>Snapshot breakdown</h2>
+          <p id="sample-at"></p>
+        </div>
+        <div class="pick">
+          <select id="scope" aria-label="Filter by program or PID"></select>
+          <button class="quiet" id="reset">Reset</button>
+        </div>
+      </div>
+      <section class="splits">
+        <div class="chart">
+          <h2>Open files by type</h2>
+          <p>One path per process · Select a type to see paths</p>
+          <div class="category">
+            <div
+              class="graph"
+              id="types"
+              role="img"
+              aria-label="File types"
+            ></div>
+            <div class="legend" id="type-list"></div>
+          </div>
+        </div>
+        <div class="chart">
+          <h2>TCP peers by port</h2>
+          <p>Established connections · Select a port to see peers</p>
+          <div class="category">
+            <div
+              class="graph"
+              id="ports"
+              role="img"
+              aria-label="Remote TCP ports"
+            ></div>
+            <div class="legend" id="port-list"></div>
+          </div>
+        </div>
+      </section>
+      <div class="head" id="evidence">
         <h2>Evidence</h2>
+        <button id="clear" class="quiet" hidden></button>
         <small id="note"></small>
       </div>
       <div class="list" id="rows"></div>

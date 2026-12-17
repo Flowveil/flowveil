@@ -11,8 +11,94 @@ const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const { pathToFileURL } = require("node:url");
 
+// Linux CI cannot sample macOS processes. Exercise the same dashboard scripts
+// with controlled snapshots, including a replacement that leaves totals flat.
+function watchFixture(root, repository) {
+  const source = (name) =>
+    fs
+      .readFileSync(
+        path.join(repository, "apps/flowveil-cli/src/report", name),
+        "utf8",
+      )
+      .replaceAll("\r\n", "\n");
+  const at = Date.parse("2026-12-16T12:01:30Z");
+  const series = Array.from({ length: 46 }, (_, i) => ({
+    at: at - (45 - i) * 2000,
+    processes: 3,
+    connections: 2,
+    files: 3,
+    appeared: i ? [0, 0, i === 45 ? 1 : 0] : null,
+    disappeared: i ? [0, 0, i === 45 ? 1 : 0] : null,
+  }));
+  const frame = {
+    at,
+    series,
+    remaining: 0,
+    name: "Synthetic fixture",
+    rules: 0,
+    recent: [],
+    processes: {
+      101: ["agent", 1],
+      102: ["helper", 101],
+      103: ["helper", 101],
+    },
+    files: [
+      [101, "/demo/base.txt"],
+      [102, "/demo/test.rs"],
+      [103, "/demo/extra.rs"],
+    ],
+    peers: [
+      [101, "192.0.2.1:443"],
+      [102, "[2001:db8::1]:8080"],
+    ],
+  };
+  const js = source("watch.js"),
+    charts = source("echarts.min.js"),
+    css = source("watch.css");
+  const hash = (s) =>
+    "sha256-" + crypto.createHash("sha256").update(s).digest("base64");
+  const html = source("watch.html")
+    .replace("{{activity}}", source("activity.svg"))
+    .replace("{{style_hash}}", hash(css))
+    .replace("{{script_hash}}", hash(js))
+    .replace("{{chart_hash}}", hash(charts));
+  fs.writeFileSync(
+    path.join(root, "watch.html"),
+    html +
+      `<style>${css}</style><script id="evidence-data" type="application/json">${JSON.stringify(frame)}</script><script>${charts}</script><script>${js}</script></body></html>`,
+  );
+}
+async function checkWatchCharts(page) {
+  assert.equal(await page.locator("canvas").count(), 4);
+  await page.locator("#mode").selectOption("appeared");
+  assert.match(await page.locator("#readout").innerText(), /Files 1/);
+  await page.locator("#period button").first().click();
+  await page.locator("#trend").press("Home");
+  assert.match(await page.locator("#readout").innerText(), /Files 0/);
+  await page.locator("#rank").selectOption("files");
+  await page.locator("#scope").selectOption({ label: "helper (2)" });
+  await page.locator("#type-list button").first().click();
+  await page.waitForSelector("#rows details[open] td");
+  assert.equal(await page.locator("#rows details[open] tr").count(), 3);
+  assert(!(await page.locator("#rows").innerText()).includes("base.txt"));
+  await page.locator("#scope").selectOption({ label: "helper · PID 102" });
+  await page.locator("#port-list button").first().click();
+  await page.waitForSelector("#rows details[open] td");
+  assert.match(await page.locator("#rows details[open]").innerText(), /8080/);
+  await page.locator("#reset").click();
+  assert.equal(await page.locator("#type-list button").count(), 2);
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth + 1,
+    ),
+  );
+  await page.setViewportSize({ width: 1280, height: 960 });
+}
+
 function fixtures(binary, root) {
   const repository = path.resolve(__dirname, "..");
+  watchFixture(root, repository);
   const sample = path.join(repository, "samples", "synthetic-events.jsonl");
   const run = (...args) =>
     execFileSync(binary, args, {
@@ -180,6 +266,8 @@ async function main() {
       page.goto(pathToFileURL(path.join(root, name)).href, {
         waitUntil: "load",
       });
+    await open("watch.html");
+    await checkWatchCharts(page);
     await open("sample.html");
     assert.equal(await page.locator("#event-count").innerText(), "3");
     assert.equal(await page.locator("#finding-count").innerText(), "1");
@@ -281,6 +369,19 @@ async function main() {
       "split-2",
     );
 
+    assert.equal(await page.locator("#event-chart canvas").count(), 1);
+    assert.equal(await page.locator("#time-bucket option").count(), 9);
+    await page.locator("#time-bucket").selectOption({ index: 5 });
+    assert.equal(await page.locator("#timeline-rows tr").count(), 1);
+    assert.equal(
+      await page.locator("#timeline-rows tr").getAttribute("data-event-id"),
+      "split-2",
+    );
+    await page.locator("#reset-filters").click();
+    assert.equal(await page.locator("#timeline-rows tr").count(), 8);
+    await page
+      .locator("#event-chart")
+      .screenshot({ path: path.join(root, "timeline-chart.png") });
     await open("untrusted.html");
     assert.equal(
       await page.evaluate(() => globalThis.FLOWVEIL_INJECTED),
@@ -386,6 +487,7 @@ async function main() {
     assert(
       (await page.locator("#timeline-page").innerText()).includes("10,019"),
     );
+    assert((await page.locator("#time-bucket option").count()) <= 61);
     const loadMs = Date.now() - started;
     await page.locator("#timeline-next").click();
     assert((await page.locator("#timeline-page").innerText()).startsWith("51"));

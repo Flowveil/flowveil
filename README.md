@@ -69,7 +69,8 @@ flowveil report --events samples/synthetic-agent-audit.jsonl \
 
 Open `captures/review.html` in a browser. **Sensitive reads** should show three
 reads and **Findings** should show one candidate. Select **View in timeline**
-to inspect the events behind a result. Choose a fresh output name for each run.
+to inspect the events behind a result. Select a bar on the timeline to narrow
+the event table to that interval. Choose a fresh output name for each run.
 Flowveil leaves existing reports and recordings intact.
 
 ## Background monitor on macOS
@@ -96,6 +97,12 @@ directory.
 
 The dashboard keeps the latest snapshot, up to 600 samples of activity counts,
 and up to 12 recent file appearances. It does not archive every session.
+
+Use **Activity over time** to switch from totals to entries that appeared or
+disappeared between samples. Select a program or PID, then choose a file type
+or TCP port to inspect the matching paths or peers in the latest snapshot.
+[Dashboard controls](docs/cli.md#explore-the-dashboard) work offline in both
+macOS modes.
 
 **Check your scope.** Selecting a shared interpreter can include unrelated
 programs. If your agent runs inside one, use [single-PID watching](#watch-a-running-agent-on-macos)

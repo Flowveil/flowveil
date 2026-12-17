@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src '{{script_hash}}'; style-src '{{style_hash}}'; connect-src 'none'; img-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+      content="default-src 'none'; script-src '{{chart_hash}}' '{{script_hash}}'; style-src '{{style_hash}}'; connect-src 'none'; img-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
     />
     <title>Flowveil · Evidence report</title>
   </head>
@@ -193,6 +193,28 @@
               </select></label
             >
           </div>
+          <div id="event-activity" hidden>
+            <div class="activity-controls">
+              <span id="event-resolution"></span>
+              <span class="event-key"
+                ><span>Files</span><span>Network</span
+                ><span>Processes</span></span
+              >
+              <select
+                id="time-bucket"
+                aria-label="Filter event table by time interval"
+              ></select>
+            </div>
+            <div
+              id="event-chart"
+              role="img"
+              aria-label="Event counts by time. Select a bar or use the interval menu to filter the table."
+            ></div>
+            <small
+              >Select a bar to inspect that interval. Select it again to show
+              all intervals.</small
+            >
+          </div>
           <div id="timeline-focus" class="focus-note" hidden></div>
           <div class="table-wrap">
             <table>
@@ -278,5 +300,3 @@
       <p id="event-dialog-note" class="muted"></p>
       <pre id="event-json"></pre>
     </dialog>
-  </body>
-</html>

@@ -39,14 +39,8 @@ pub fn write(path: &Path, evidence: &Evidence<'_>, max_bytes: usize) -> Result<u
         .prefix(".flowveil-report-")
         .rand_bytes(16)
         .tempfile_in(parent)?;
-    let written = render(
-        temporary.as_file_mut(),
-        evidence,
-        max_bytes,
-        PAGE,
-        STYLE,
-        SCRIPT,
-    )?;
+    let size = header(temporary.as_file_mut(), PAGE, STYLE, SCRIPT, max_bytes)?;
+    let written = finish(temporary.as_file_mut(), evidence, size, max_bytes)?;
     temporary.as_file().sync_all()?;
     temporary
         .persist_noclobber(path)
@@ -54,44 +48,59 @@ pub fn write(path: &Path, evidence: &Evidence<'_>, max_bytes: usize) -> Result<u
     Ok(written)
 }
 
-pub(super) fn render(
+// Keep everything static before the data. Repeated dashboard updates can
+// reuse this prefix, including the chart library and its CSP digest.
+pub(super) fn header(
     writer: impl Write,
-    evidence: &impl Serialize,
-    max_bytes: usize,
     page: &str,
     style: &str,
     script: &str,
+    max_bytes: usize,
 ) -> Result<usize> {
-    // Normalize source line endings so HTML parsing cannot change the content
-    // covered by a CSP hash on a checkout that uses CRLF.
     let style = style.replace("\r\n", "\n");
-    let script = script.replace("\r\n", "\n");
+    let charts = include_str!("report/echarts.min.js").replace("\r\n", "\n");
+    let script = format!(
+        "document.addEventListener('DOMContentLoaded',()=>{{\n{}\n}});",
+        script.replace("\r\n", "\n")
+    );
     let page = page
         .replace("{{activity}}", include_str!("report/activity.svg"))
         .replace("{{style_hash}}", &source_hash(&style))
+        .replace("{{chart_hash}}", &source_hash(&charts))
         .replace("{{script_hash}}", &source_hash(&script));
-    let written;
-    {
-        let mut output = Bounded {
-            inner: BufWriter::new(writer),
-            bytes: 0,
-            max_bytes,
-        };
-        output.write_all(page.as_bytes())?;
-        writeln!(output, "<style>{style}</style>")?;
-        write!(
-            output,
-            "<script id=\"evidence-data\" type=\"application/json\">"
-        )?;
-        serde_json::to_writer(HtmlJson(&mut output), evidence)?;
-        write!(
-            output,
-            "</script>\n<script>{script}</script>\n</body></html>\n"
-        )?;
-        output.flush()?;
-        written = output.bytes;
-    }
-    Ok(written)
+    let mut output = Bounded {
+        inner: BufWriter::new(writer),
+        bytes: 0,
+        max_bytes,
+    };
+    writeln!(output, "{page}<style>{style}</style>")?;
+    writeln!(
+        output,
+        "<script>{charts}</script>\n<script>{script}</script>"
+    )?;
+    write!(
+        output,
+        "<script id=\"evidence-data\" type=\"application/json\">"
+    )?;
+    output.flush()?;
+    Ok(output.bytes)
+}
+
+pub(super) fn finish(
+    writer: impl Write,
+    evidence: &impl Serialize,
+    bytes: usize,
+    max_bytes: usize,
+) -> Result<usize> {
+    let mut output = Bounded {
+        inner: BufWriter::new(writer),
+        bytes,
+        max_bytes,
+    };
+    serde_json::to_writer(HtmlJson(&mut output), evidence)?;
+    writeln!(output, "</script>\n</body></html>")?;
+    output.flush()?;
+    Ok(output.bytes)
 }
 
 // CSP hashes use standard base64. Only a fixed 32-byte SHA-256 digest is encoded.

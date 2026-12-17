@@ -1017,3 +1017,50 @@ dialog::backdrop {
     display: none;
   }
 }
+#event-activity {
+  margin: 0 20px 20px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: var(--muted);
+  background: #0d0d13;
+}
+#event-chart {
+  height: 164px;
+}
+.activity-controls,
+.event-key {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+#time-bucket {
+  margin-left: auto;
+  max-width: 100%;
+  min-width: 0;
+}
+.event-key span:before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  background: #ffb374;
+  border-radius: 50%;
+  margin-right: 6px;
+}
+.event-key span:nth-child(2):before {
+  background: #60d8ce;
+}
+.event-key span:nth-child(3):before {
+  background: #a193ff;
+}
+@media (max-width: 600px) {
+  #event-activity {
+    margin: 0 12px 16px;
+  }
+  #time-bucket {
+    width: 100%;
+  }
+}

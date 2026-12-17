@@ -164,6 +164,10 @@ struct Sample {
     files: usize,
     connections: usize,
     processes: usize,
+    // Process instances, per-process TCP peers, per-process file paths.
+    // None marks a baseline or a gap in coverage.
+    appeared: Option<[usize; 3]>,
+    disappeared: Option<[usize; 3]>,
 }
 #[derive(Serialize)]
 struct Frame<'a> {
@@ -188,6 +192,39 @@ struct Snapshot {
     files: Entries,
     peers: Entries,
     partial: bool,
+}
+
+impl Snapshot {
+    fn additions(&self, old: &Self) -> [usize; 3] {
+        let same = |id: &u32| self.current.get(id) == old.current.get(id);
+        let added = |items: &Entries, previous: &Entries| {
+            items
+                .iter()
+                .filter(|item| !same(&item.0) || !previous.contains(item))
+                .count()
+        };
+        [
+            self.current.keys().filter(|id| !same(id)).count(),
+            added(&self.peers, &old.peers),
+            added(&self.files, &old.files),
+        ]
+    }
+
+    fn sample(&self, at: i64, previous: Option<(&Self, i64)>) -> Sample {
+        // A long sleep or a clock adjustment breaks the comparison window.
+        let baseline = previous.and_then(|(old, t)| {
+            (!old.partial && !self.partial && (1..=7000).contains(&at.saturating_sub(t)))
+                .then_some(old)
+        });
+        Sample {
+            at,
+            files: self.files.len(),
+            connections: self.peers.len(),
+            processes: self.current.len(),
+            appeared: baseline.map(|old| self.additions(old)),
+            disappeared: baseline.map(|old| old.additions(self)),
+        }
+    }
 }
 
 fn snapshot(
@@ -232,19 +269,46 @@ fn snapshot(
     })
 }
 
-fn publish(dir: &std::path::Path, frame: &Frame<'_>) -> Result<()> {
-    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-    html_report::render(
-        temp.as_file_mut(),
-        frame,
-        html_report::DEFAULT_MAX_REPORT_BYTES,
-        include_str!("report/watch.html"),
-        include_str!("report/watch.css"),
-        include_str!("report/watch.js"),
-    )?;
-    temp.persist(dir.join("index.html"))?;
-
-    Ok(())
+// macOS can clone the fixed prefix on APFS instead of streaming the
+// chart runtime to disk at every tick. Each published HTML stays portable.
+struct Dashboard {
+    scratch: tempfile::TempDir,
+    size: usize,
+}
+impl Dashboard {
+    fn new(dir: &std::path::Path) -> Result<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let scratch = tempfile::Builder::new()
+            .prefix(".flowveil-")
+            .tempdir_in(dir)?;
+        let file = std::fs::File::options()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(scratch.path().join("header"))?;
+        let size = html_report::header(
+            file,
+            include_str!("report/watch.html"),
+            include_str!("report/watch.css"),
+            include_str!("report/watch.js"),
+            html_report::DEFAULT_MAX_REPORT_BYTES,
+        )?;
+        Ok(Self { scratch, size })
+    }
+    fn publish(&self, frame: &Frame<'_>) -> Result<()> {
+        let dir = self.scratch.path();
+        let temp = dir.join("next");
+        std::fs::copy(dir.join("header"), &temp)?;
+        let file = std::fs::File::options().append(true).open(&temp)?;
+        html_report::finish(
+            file,
+            frame,
+            self.size,
+            html_report::DEFAULT_MAX_REPORT_BYTES,
+        )?;
+        std::fs::rename(temp, dir.parent().unwrap().join("index.html"))?;
+        Ok(())
+    }
 }
 
 pub fn run(
@@ -260,9 +324,10 @@ pub fn run(
         .ok_or("PID is not visible for the current user")?;
     std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
     let page = dir.join("index.html");
+    let dashboard = Dashboard::new(&dir)?;
     let deadline = Instant::now() + Duration::from_secs(seconds);
-    let mut series = Vec::new();
-    let mut previous = None;
+    let mut series: Vec<Sample> = Vec::new();
+    let mut previous: Option<Snapshot> = None;
     let mut recent = VecDeque::new();
     let mut partial = false;
     for visits in 1.. {
@@ -277,21 +342,16 @@ pub fn run(
             files,
             peers,
             ..
-        } = snapshot;
+        } = &snapshot;
         let at = chrono::Utc::now().timestamp_millis();
         if let Some(old) = &previous {
-            for (owner, path) in files.difference(old) {
+            for (owner, path) in files.difference(&old.files) {
                 recent.push_front((at, current[owner].name().to_owned(), path.clone()));
                 recent.truncate(12);
             }
         }
         let remaining = deadline.saturating_duration_since(Instant::now()).as_secs();
-        series.push(Sample {
-            at,
-            files: files.len(),
-            connections: peers.len(),
-            processes: current.len(),
-        });
+        series.push(snapshot.sample(at, previous.as_ref().zip(series.last().map(|s| s.at))));
         let frame = Frame {
             series: &series,
             name: root.name(),
@@ -305,11 +365,11 @@ pub fn run(
                 .iter()
                 .map(|(&id, p)| (id, (p.name(), p.parent)))
                 .collect(),
-            files: &files,
-            peers: &peers,
+            files,
+            peers,
             recent: &recent,
         };
-        publish(&dir, &frame)?;
+        dashboard.publish(&frame)?;
         if visits == 1 {
             display::line(format_args!(
                 "Local snapshot: {}",
@@ -319,7 +379,7 @@ pub fn run(
         if remaining == 0 {
             break;
         }
-        previous = Some(files);
+        previous = Some(snapshot);
         std::thread::sleep(Duration::from_secs(remaining.min(2)));
     }
     Ok(())
@@ -337,5 +397,49 @@ mod tests {
             1 << 20,
         );
         assert!(snapshot.unwrap().1);
+    }
+}
+
+#[cfg(test)]
+mod changes_tests {
+    use super::*;
+    fn frame(started: &str, file: &str, peer: &str) -> Snapshot {
+        Snapshot {
+            current: BTreeMap::from([(
+                9,
+                Process {
+                    parent: 2,
+                    started: started.into(),
+                    executable: "/agent".into(),
+                },
+            )]),
+            files: BTreeSet::from([(9, file.into())]),
+            peers: BTreeSet::from([(9, peer.into())]),
+            partial: false,
+        }
+    }
+    #[test]
+    fn counts_replacements_with_flat_totals_and_skips_gaps() {
+        let old = frame("one", "/old", "192.0.2.1:443");
+        let next = frame("one", "/new", "192.0.2.2:443");
+        let after = frame("two", "/new", "192.0.2.2:443");
+        let sample = next.sample(2000, Some((&old, 0)));
+        assert_eq!(sample.appeared, Some([0, 1, 1]));
+        assert_eq!(sample.disappeared, Some([0, 1, 1]));
+        assert_eq!(
+            after.sample(4000, Some((&next, 2000))).appeared,
+            Some([1, 1, 1])
+        );
+        assert_eq!(after.sample(4000, None).appeared, None);
+        assert_eq!(after.sample(12000, Some((&next, 2000))).appeared, None);
+        let unavailable = Snapshot {
+            partial: true,
+            ..next
+        };
+        assert_eq!(unavailable.sample(3000, Some((&old, 1000))).appeared, None);
+        assert_eq!(
+            after.sample(4000, Some((&unavailable, 2000))).disappeared,
+            None
+        );
     }
 }

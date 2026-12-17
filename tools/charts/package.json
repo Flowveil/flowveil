@@ -1,0 +1,6 @@
+{
+  "name": "flowveil-offline-charts",
+  "private": true,
+  "scripts": { "build": "node build.mjs" },
+  "devDependencies": { "echarts": "6.1.0", "esbuild": "0.25.12" }
+}

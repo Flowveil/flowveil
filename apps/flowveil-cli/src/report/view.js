@@ -32,6 +32,7 @@
     process: "",
     kind: "",
     focus: "",
+    bucket: "",
     pages: { findings: 0, reads: 0, timeline: 0, processes: 0 },
   };
   const pageSizes = { findings: 12, reads: 12, timeline: 50, processes: 12 };
@@ -234,6 +235,7 @@
     state.search = "";
     state.process = "";
     state.kind = "";
+    state.bucket = "";
     state.focus = event.event_id;
     state.pages.timeline = Math.floor(
       data.events.indexOf(event) / pageSizes.timeline,
@@ -410,8 +412,149 @@
       );
     announce(`${findings.length} candidate findings in this view`);
   }
+  // Keep the histogram bounded independently of the number of admitted events.
+  // Use the same filtered collection as the table, before pagination.
+  let activityChart;
+  const bucketPicker = $("time-bucket");
+  function chooseBucket(value) {
+    state.bucket = value;
+    state.pages.timeline = 0;
+    state.focus = "";
+    renderTimeline();
+  }
+  bucketPicker.onchange = () => chooseBucket(bucketPicker.value);
+  function timelineActivity(events) {
+    const box = $("event-activity");
+    const stamps = events.map((e) => Date.parse(e.timestamp));
+    box.hidden = !events.length || stamps.some((t) => !Number.isFinite(t));
+    if (box.hidden) return events;
+    let start = stamps[0],
+      end = stamps[0];
+    for (const stamp of stamps) {
+      start = Math.min(start, stamp);
+      end = Math.max(end, stamp);
+    }
+    const span = end - start;
+    const step =
+      [
+        1, 10, 100, 1000, 5000, 10000, 30000, 60000, 300000, 900000, 3600000,
+        86400000,
+      ].find((ms) => span <= ms * 59) || Math.ceil(span / 59);
+    const index = (i) => Math.floor((stamps[i] - start) / step);
+    const groups = Array.from(
+      { length: Math.floor(span / step) + 1 },
+      (_, i) => {
+        const utc = new Date(start + i * step).toISOString();
+        const label =
+          span >= 86400000
+            ? utc.slice(0, 19).replace("T", " ")
+            : utc.slice(11, step < 1000 ? 23 : 19);
+        return { label, counts: [0, 0, 0], total: 0 };
+      },
+    );
+    const types = ["File", "Network", "Process"];
+    events.forEach((event, i) => {
+      const bucket = groups[index(i)];
+      const type = event.event_type.startsWith("file.")
+        ? 0
+        : event.event_type.startsWith("network.")
+          ? 1
+          : 2;
+      bucket.counts[type]++;
+      bucket.total++;
+    });
+    const period =
+      step < 1000
+        ? step + " ms"
+        : step < 60000
+          ? step / 1000 + " s"
+          : step < 3600000
+            ? step / 60000 + " min"
+            : step < 86400000
+              ? step / 3600000 + " h"
+              : (step / 86400000).toFixed(1) + " days";
+    $("event-resolution").textContent =
+      groups.length === 1 ? "One timestamp · UTC" : period + " intervals · UTC";
+    bucketPicker.replaceChildren(
+      new Option("All intervals (" + count(events.length) + ")", ""),
+    );
+    groups.forEach((g, i) => {
+      if (g.total)
+        bucketPicker.add(
+          new Option(g.label + " (" + count(g.total) + ")", String(i)),
+        );
+    });
+    bucketPicker.value = state.bucket;
+    if (!activityChart) {
+      const node = $("event-chart");
+      activityChart = echarts.init(node);
+      new ResizeObserver(() => {
+        if (node.clientWidth) activityChart.resize();
+      }).observe(node);
+      activityChart.on("click", (event) =>
+        chooseBucket(
+          String(event.dataIndex) === state.bucket
+            ? ""
+            : String(event.dataIndex),
+        ),
+      );
+    }
+    activityChart.setOption(
+      {
+        animation: false,
+        color: ["#ffb374", "#60d8ce", "#a193ff"],
+        grid: {
+          top: 15,
+          left: 48,
+          right: 34,
+          bottom: 29,
+          outerBoundsMode: "none",
+        },
+        tooltip: {
+          trigger: "axis",
+          confine: true,
+          renderMode: "richText",
+          backgroundColor: "#20202c",
+          borderColor: "#4c466a",
+          textStyle: { color: "#efedff", fontSize: 12 },
+        },
+        xAxis: {
+          type: "category",
+          data: groups.map((g) => g.label),
+          axisTick: { show: false },
+          axisLabel: { color: "#aaa6bd", hideOverlap: true },
+          axisLine: { lineStyle: { color: "#343344" } },
+        },
+        yAxis: {
+          type: "value",
+          minInterval: 1,
+          splitNumber: 3,
+          axisLabel: { color: "#aaa6bd" },
+          splitLine: { lineStyle: { type: "dashed", color: "#302f3d" } },
+        },
+        series: types.map((name, i) => ({
+          name,
+          type: "bar",
+          stack: "events",
+          barMaxWidth: 38,
+          data: groups.map((g, j) => ({
+            value: g.counts[i],
+            itemStyle: {
+              opacity: state.bucket && String(j) !== state.bucket ? 0.26 : 1,
+            },
+          })),
+        })),
+      },
+      true,
+    );
+    return state.bucket === ""
+      ? events
+      : events.filter((_, i) => index(i) === Number(state.bucket));
+  }
   function renderTimeline() {
-    const events = data.events.filter((event) => matches(event, true));
+    const events = timelineActivity(
+      data.events.filter((event) => matches(event, true)),
+    );
     const body = $("timeline-rows");
     body.replaceChildren();
     for (const event of page(events, "timeline")) {
@@ -509,6 +652,7 @@
           state.app = "";
           state.search = "";
           state.kind = "";
+          state.bucket = "";
           state.focus = "";
           state.pages.timeline = 0;
           $("application-filter").value = "";
@@ -670,6 +814,7 @@
     render();
   }
   function resetPages() {
+    state.bucket = "";
     for (const name of Object.keys(pageSizes)) state.pages[name] = 0;
     state.focus = "";
   }
@@ -716,6 +861,7 @@
     state.search = "";
     state.process = "";
     state.kind = "";
+    state.bucket = "";
     resetPages();
     $("application-filter").value = "";
     $("search-filter").value = "";

@@ -122,9 +122,38 @@ changes between samples may be missed. Process identity checks use PID, parent,
 executable and start time at second precision. Snapshots cannot confirm reads,
 transfers or intent. They do not feed the network correlation rules.
 
+## Explore the dashboard
+
+Both macOS modes embed Apache ECharts and their data in one HTML file. Opening
+a dashboard requires no server, JavaScript installation, or internet access.
+
+- **Activity over time** shows all monitored programs. Select the last minute,
+  five minutes, or all retained points. Use the legend to hide a series. Hover
+  or use the arrow keys, Home, and End to inspect individual samples.
+- **Appeared** and **Disappeared** compare consecutive snapshots. Replacing
+  one file with another changes both counts even if the open-file total stays
+  flat. Entries are distinct per process. The first sample, incomplete pairs,
+  pauses, failed samples, and gaps longer than seven seconds have no comparison.
+  These counts describe visibility, so a disappearance does not prove a close.
+- **Top programs** groups the latest snapshot by executable name. Rank up to
+  seven programs by process count, open files, or established TCP peers. Click
+  a bar or choose a program or PID in **Snapshot breakdown**. Names can be
+  shared by unrelated executables.
+- **Open files by type** groups names by suffix. **TCP peers by port** groups
+  remote endpoints by port. Select a slice or its legend entry to inspect the
+  matching evidence. Use **Reset** to clear snapshot filters. The history and
+  recent file appearances always cover the whole monitored scope.
+- **Freeze view** holds the browser page without stopping the monitor.
+  **Resume live** reloads the latest snapshot. To suspend collection itself,
+  use `flowveil monitor pause`.
+
+The retained samples contain totals and change counts. The dashboard keeps
+the current file and peer lists and a small recent-file list. Selecting a
+historical point cannot reconstruct the full file or peer list at that time.
+
 ## File exclusions before recording
 
-`watch`, `record` and `normalize` accept an optional `--allowlist FILE`. With
+`monitor start`, `watch`, `record` and `normalize` accept an optional `--allowlist FILE`. With
 no file specified nothing is excluded. See the [example configuration](../samples/agent-allowlist.json).
 
 ```json

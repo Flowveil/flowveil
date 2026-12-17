@@ -17,3 +17,12 @@ These files retain their upstream license terms. The top-level Flowveil license
 does not replace third-party licenses. The bundled SQLite disclaimer is copied
 from `libsqlite3-sys`'s SQLite source during packaging, alongside its Rust binding
 license; SQLCipher is not enabled.
+
+## Dashboard charts
+
+The [offline chart bundle](../apps/flowveil-cli/src/report/echarts.min.js)
+includes Apache ECharts 6.1.0, zrender 6.1.0, and tslib 2.3.0. Its header
+preserves the ECharts notice and license, the d3 license for the included
+subcomponents, and the zrender and tslib license texts. These notices also
+travel with the embedded JavaScript in each generated HTML file. The
+[build script](../tools/charts/build.mjs) selects the chart modules.

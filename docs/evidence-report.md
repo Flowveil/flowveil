@@ -32,6 +32,11 @@ or serialization failure.
   so macOS eslogger imports cannot establish a measured read.
 - **Timeline** preserves the validated event order. Open an event for its full
   metadata, or jump to a finding's event and inspect surrounding context.
+  The stacked chart groups file, network, and process events into at most 60
+  UTC intervals. It follows the current filters across all pages. Select a bar
+  or choose an interval from the menu to narrow the table. Click the same bar
+  again or choose **All intervals** to restore the full filtered timeline.
+  Bar heights count events, regardless of byte counts or success.
 - **Processes** groups observed process instances within their sessions, shows
   executable identities and reported parents, and links to each process timeline.
 - **Coverage & policy** preserves the audit scope, sensitive-path policy, known

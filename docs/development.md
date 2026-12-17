@@ -243,3 +243,21 @@ application/search/type/process filters, keyboard tabs, mobile widths, exact
 rejects page errors and HTTP requests. Screenshots and measured browser timing
 are retained in the printed artifact directory. Local inspection also used a
 real 10,019-event Linux recording: only 50 timeline rows were rendered at once.
+
+## Rebuild the offline charts
+
+The CLI embeds a pinned Apache ECharts build from
+`apps/flowveil-cli/src/report/echarts.min.js`. Normal Rust builds and report
+viewing use the checked-in asset. To regenerate it after changing the chart
+modules or updating the pinned dependencies, run the following from the root.
+
+```sh
+cd tools/charts
+npm ci --ignore-scripts
+npm run build
+```
+
+Review the lockfile, version banner, and upstream notices together. The build
+script includes the notices in the asset and rejects unsafe script terminators.
+Rebuild the CLI before running the Chromium checks. The browser tests exercise
+time windows, process and resource filters, and offline report navigation.

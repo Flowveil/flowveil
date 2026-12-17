@@ -169,6 +169,7 @@ struct Worker {
     recent: VecDeque<(i64, String, String)>,
     state: &'static str,
     partial: bool,
+    gap: bool,
 }
 
 impl Worker {
@@ -182,6 +183,7 @@ impl Worker {
             recent: VecDeque::new(),
             state: "Waiting",
             partial: false,
+            gap: true,
         }
     }
 
@@ -198,6 +200,7 @@ impl Worker {
         let Ok(next) = self.sample() else {
             self.state = "Unavailable";
             self.partial = true;
+            self.gap = true;
             return;
         };
         self.record(next);
@@ -216,19 +219,20 @@ impl Worker {
                 .push_front((at, next.current[owner].name().to_owned(), path.clone()));
             self.recent.truncate(12);
         }
-        self.history.push_back(Sample {
-            at,
-            files: next.files.len(),
-            connections: next.peers.len(),
-            processes: next.current.len(),
-        });
+        let prior = self
+            .history
+            .back()
+            .filter(|_| !self.gap)
+            .map(|s| (&self.latest, s.at));
+        self.history.push_back(next.sample(at, prior));
+        self.gap = false;
         if self.history.len() > MAX_SAMPLES {
             self.history.pop_front();
         }
         self.latest = next;
     }
 
-    fn publish(&mut self) -> Result<()> {
+    fn publish(&mut self, dashboard: &Dashboard) -> Result<()> {
         let label = self
             .targets
             .iter()
@@ -237,34 +241,32 @@ impl Worker {
             .join(", ");
         let at = chrono::Utc::now().timestamp_millis();
         let visits = self.history.len() as u64;
-        publish(
-            Path::new("."),
-            &Frame {
-                series: self.history.make_contiguous(),
-                name: &label,
-                at,
-                remaining: u64::from(self.state != "Stopped"),
-                state: Some(self.state),
-                visits,
-                rules: self.rules.rule_count(),
-                partial: self.partial,
-                processes: self
-                    .latest
-                    .current
-                    .iter()
-                    .map(|(&id, p)| (id, (p.name(), p.parent)))
-                    .collect(),
-                files: &self.latest.files,
-                peers: &self.latest.peers,
-                recent: &self.recent,
-            },
-        )
+        dashboard.publish(&Frame {
+            series: self.history.make_contiguous(),
+            name: &label,
+            at,
+            remaining: u64::from(self.state != "Stopped"),
+            state: Some(self.state),
+            visits,
+            rules: self.rules.rule_count(),
+            partial: self.partial,
+            processes: self
+                .latest
+                .current
+                .iter()
+                .map(|(&id, p)| (id, (p.name(), p.parent)))
+                .collect(),
+            files: &self.latest.files,
+            peers: &self.latest.peers,
+            recent: &self.recent,
+        })
     }
 
     fn serve(&mut self, listener: &UnixListener, inode: u64) -> Result<()> {
         listener.set_nonblocking(true)?;
+        let dashboard = Dashboard::new(Path::new("."))?;
         self.tick();
-        self.publish()?;
+        self.publish(&dashboard)?;
         display::line(format_args!("Ready"))?;
         let mut last_write = Instant::now();
         let mut next = Instant::now() + Duration::from_secs(2);
@@ -282,7 +284,7 @@ impl Worker {
                     || previous != self.state
                     || last_write.elapsed() >= Duration::from_secs(60)
                 {
-                    self.publish()?;
+                    self.publish(&dashboard)?;
                     last_write = Instant::now();
                 }
                 next = Instant::now() + Duration::from_secs(2);
@@ -302,14 +304,17 @@ impl Worker {
                 continue;
             }
             match cmd[0] {
-                b'p' => self.state = "Paused",
+                b'p' => {
+                    self.state = "Paused";
+                    self.gap = true;
+                }
                 b'r' if self.state == "Paused" => self.tick(),
                 b'q' => self.state = "Stopped",
                 b'?' | b'r' => (),
                 _ => continue,
             }
             if cmd[0] != b'?' {
-                self.publish()?;
+                self.publish(&dashboard)?;
                 last_write = Instant::now();
             }
             let _ = write!(
