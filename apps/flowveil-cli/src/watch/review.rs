@@ -17,6 +17,7 @@ pub(super) struct Review {
     items: VecDeque<Item>,
     total: u64,
     profiles: Vec<Profile>,
+    applications: BTreeMap<String, &'static str>,
     unavailable: bool,
     incomplete: bool,
 }
@@ -111,6 +112,7 @@ impl Tracker {
                 candidates: BTreeMap::new(),
                 items: VecDeque::new(),
                 profiles: vec![],
+                applications: BTreeMap::new(),
                 total: 0,
                 unavailable: false,
                 incomplete: false,
@@ -243,6 +245,9 @@ impl Tracker {
             let agent = snapshot.current[&group.roots[0]].name();
             let ordinal = targets.iter().position(|v| v == target).unwrap() + 1;
             let label = format!("{agent} #{ordinal}");
+            if let Some(app) = application::label(target) {
+                view.applications.insert(label.clone(), app);
+            }
             view.profiles.push(Profile {
                 agent: label.clone(),
                 roots: group.roots,

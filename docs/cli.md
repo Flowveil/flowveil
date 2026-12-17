@@ -150,7 +150,18 @@ sample continuity and cannot measure what happened between samples.
 
 ### Activity summary and process chains
 
-The monitor builds the English summary locally with deterministic rules.
+**Applications** groups the latest complete snapshot by monitored executable.
+Expand an application to see its role when known, its process name and its
+root PIDs. **View files and connections** filters the evidence to that target
+and its helpers. A nested monitored target has a separate row.
+
+Flowveil infers familiar Copilot and Codex labels from installation paths.
+Other programs keep their executable names. The labels do not verify code
+signatures or affect trust rules. File categories come from visible paths
+after exclusions. A snapshot with no TCP peers cannot establish that an
+application is idle.
+
+The monitor builds the summary locally with deterministic rules.
 It starts at the first snapshot in this run or the first snapshot of a new
 local calendar day. Counts reset at that boundary. The summary shows sample
 coverage and counts new discoveries against the per-agent baseline. A pause,

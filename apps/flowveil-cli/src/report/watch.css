@@ -1090,3 +1090,56 @@ select {
     padding: 7px 9px;
   }
 }
+#applications {
+  margin-bottom: 14px;
+}
+#applications h3 {
+  font-size: 14px;
+  margin: 0;
+}
+#app-list {
+  margin-top: 6px;
+  border-block: 1px solid var(--line);
+  max-height: 540px;
+  overflow: auto;
+}
+#app-list summary {
+  display: grid;
+  grid-template-columns: minmax(190px, 1.1fr) 1.6fr 1fr 16px;
+  padding: 8px 0;
+  font-size: 13px;
+  color: #c1bfd2;
+}
+#app-list summary b {
+  color: #f0eef9;
+  font-size: 13px;
+}
+#app-list .connected {
+  color: #75e2d0;
+}
+#app-list .matched {
+  color: #ffc084;
+}
+.app-info {
+  display: grid;
+  justify-items: start;
+  gap: 7px;
+  padding: 0 0 14px;
+}
+.app-info code {
+  color: #c4baff;
+  font: 12px var(--mono);
+}
+@media (max-width: 720px) {
+  #app-list summary {
+    grid-template-columns: 1fr 16px;
+    gap: 3px;
+  }
+  #app-list summary span {
+    grid-column: 1;
+  }
+  #app-list summary:after {
+    grid-column: 2;
+    grid-row: 1;
+  }
+}

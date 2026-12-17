@@ -147,12 +147,62 @@ function watchFixture(root, repository) {
     .replace("{{style_hash}}", hash(css))
     .replace("{{script_hash}}", hash(js))
     .replace("{{chart_hash}}", hash(charts));
-  fs.writeFileSync(
-    path.join(root, "watch.html"),
-    html +
-      `<style>${css}</style><script id="evidence-data" type="application/json">${JSON.stringify(frame)}</script><script>${charts}</script><script>${js}</script></body></html>`,
+  const write = (name) =>
+    fs.writeFileSync(
+      path.join(root, name),
+      html +
+        `<style>${css}</style><script id="evidence-data" type="application/json">${JSON.stringify(frame)}</script><script>${charts}</script><script>${js}</script></body></html>`,
+    );
+  write("watch.html");
+  // Nested target, with its own helper. Its open files must not leak
+  // into the parent application's summary or evidence selection.
+  frame.review.applications = {
+    "copilot-runtime #2": "GitHub Copilot · VS Code",
+  };
+  frame.review.profiles.push({
+    ...frame.review.profiles[0],
+    agent: "copilot-runtime #2",
+    roots: [104],
+    counts: [2, 3, 0],
+  });
+  frame.processes[104] = ["copilot-runtime", 101];
+  frame.processes[105] = ["helper", 104];
+  frame.files.push(
+    [104, "/demo/.copilot/logs/process.log"],
+    [104, "/demo/.copilot/logs/worker.lock"],
+    [105, "/demo/.copilot/session-state/abc/inuse.105.hold"],
   );
+  write("applications.html");
 }
+
+async function checkApplications(page) {
+  const parent = page.locator("#app-list details").first();
+  const copilot = page.locator("#app-list details").last();
+  assert.match(await parent.innerText(), /agent #1/);
+  assert.match(await parent.innerText(), /1 open path matches/);
+  assert.match(await parent.innerText(), /2 TCP peers/);
+  assert.match(await copilot.innerText(), /GitHub Copilot · VS Code/);
+  assert.match(
+    await copilot.innerText(),
+    /Only logs, lock files, and session markers observed/,
+  );
+  assert.match(await copilot.innerText(), /No TCP peers observed/);
+  await copilot.locator("summary").click();
+  assert.match(await copilot.innerText(), /copilot-runtime #2 · PID 104/);
+  await language(page, "zh-CN");
+  assert.match(await copilot.innerText(), /会话占用标记/);
+  assert.match(await copilot.innerText(), /为 VS Code 运行/);
+  await copilot.locator("button").click();
+  await page.waitForSelector("#rows details[open] td");
+  const rows = page.locator("#rows details[open]");
+  assert.equal(await rows.locator("tr").count(), 4);
+  assert.match(await rows.innerText(), /inuse.105.hold/);
+  assert.doesNotMatch(await rows.innerText(), /test.rs/);
+  await language(page, "en");
+  await page.waitForSelector("#rows details[open] td");
+  assert.match(await rows.innerText(), /process.log/);
+}
+
 async function language(page, lang) {
   await page.locator('#language button[lang="' + lang + '"]').click();
   assert.equal(await page.locator("html").getAttribute("lang"), lang);
@@ -452,6 +502,8 @@ async function main() {
       });
     await open("watch.html");
     await checkWatchCharts(page);
+    await open("applications.html");
+    await checkApplications(page);
     await open("sample.html");
     assert.equal(await page.locator("#event-count").innerText(), "3");
     assert.equal(await page.locator("#finding-count").innerText(), "1");

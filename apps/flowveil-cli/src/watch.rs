@@ -2,6 +2,7 @@
 
 //! Best-effort macOS snapshots. File descriptors never become read events.
 mod activity;
+mod application;
 mod health;
 pub mod monitor;
 mod review;
@@ -376,7 +377,7 @@ pub fn run(
             controls: None,
             health: None,
             series: &series,
-            name: root.name(),
+            name: application::label(&root.executable).unwrap_or_else(|| root.name()),
             at,
             remaining,
             state: None,

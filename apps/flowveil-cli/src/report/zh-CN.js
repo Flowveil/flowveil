@@ -1,6 +1,28 @@
 // Licensed under the Apache License, Version 2.0.
 const zhCN = {
   Language: "语言",
+  Applications: "应用",
+  "Latest snapshot · Includes child processes": "最近快照 · 含子进程",
+  "Runs GitHub Copilot agent sessions for VS Code.":
+    "为 VS Code 运行 GitHub Copilot 智能体会话。",
+  "Provides GitHub Copilot language services for IntelliJ IDEA.":
+    "为 IntelliJ IDEA 提供 GitHub Copilot 代码补全等语言服务。",
+  "Provides GitHub Copilot language services for JetBrains IDEs.":
+    "为 JetBrains 开发工具提供 GitHub Copilot 代码补全等语言服务。",
+  "Runs Codex tasks from ChatGPT.": "运行从 ChatGPT 发起的 Codex 任务。",
+  "Runs the background service for Codex clients.":
+    "为 Codex 客户端提供后台服务。",
+  "Runs the command-line version of Codex installed via npm.":
+    "运行通过 npm 安装的 Codex 命令行工具。",
+  "Runs tasks for the Codex desktop app.": "为 Codex 桌面应用运行任务。",
+  "No open files observed": "未见打开的文件",
+  "No TCP peers observed": "未见 TCP 连接",
+  logs: "日志",
+  "lock files": "锁文件",
+  "session markers": "会话占用标记",
+  "Identified by installation path. Signature not checked.":
+    "应用名根据安装路径推断，Flowveil 未验证签名。",
+  "View files and connections": "查看文件和连接",
   "Flowveil · Agent activity": "Flowveil · 智能体活动",
   "Flowveil · Archived activity": "Flowveil · 历史活动",
   Agent: "智能体",

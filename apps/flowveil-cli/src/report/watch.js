@@ -24,7 +24,40 @@ mountViewer(({ zh, tr, previous }) => {
   const idle = ["Waiting", "Paused", "Unavailable"].includes(data.state);
   const stale = remaining > 0 && Date.now() - data.at > (idle ? 90000 : 12000);
   const live = remaining > 0 && !stale;
-  set("name", data.name);
+  const profiles = data.review?.profiles || [];
+  const titles = new Map(Object.entries(data.review?.applications || {}));
+  const appName = (agent) => titles.get(agent) || agent;
+  const roles = new Map([
+    [
+      "GitHub Copilot · VS Code",
+      "Runs GitHub Copilot agent sessions for VS Code.",
+    ],
+    [
+      "GitHub Copilot · IntelliJ IDEA",
+      "Provides GitHub Copilot language services for IntelliJ IDEA.",
+    ],
+    [
+      "GitHub Copilot · JetBrains",
+      "Provides GitHub Copilot language services for JetBrains IDEs.",
+    ],
+    ["Codex · ChatGPT", "Runs Codex tasks from ChatGPT."],
+    ["Codex · App Server", "Runs the background service for Codex clients."],
+    [
+      "Codex CLI · npm",
+      "Runs the command-line version of Codex installed via npm.",
+    ],
+    ["Codex · Desktop", "Runs tasks for the Codex desktop app."],
+  ]);
+  set(
+    "name",
+    profiles.length > 1
+      ? zh
+        ? profiles.length + " 个监控目标"
+        : profiles.length + " monitored targets"
+      : profiles.length
+        ? appName(profiles[0].agent)
+        : data.name,
+  );
   set("files", files.length);
   set("net", peers.length);
   set("procs", Object.keys(processes).length);
@@ -400,18 +433,57 @@ mountViewer(({ zh, tr, previous }) => {
 
   const scope = $("scope");
   const members = Object.entries(processes);
+  // Match the collector's nearest selected ancestor. A nested agent owns
+  // its own files, even if it shares a product name with its parent.
+  const rootsByPid = new Map(),
+    appByPid = new Map();
+  const apps = profiles.map((profile) => {
+    const app = { profile, ids: new Set(), paths: [], sensitive: 0 };
+    for (const id of profile.roots) rootsByPid.set(String(id), app);
+    return app;
+  });
+  for (const [pid] of members) {
+    if (!apps.length) break;
+    let id = pid;
+    const visited = new Set();
+    while (
+      processes[id] &&
+      !rootsByPid.has(id) &&
+      !appByPid.has(id) &&
+      !visited.has(id)
+    ) {
+      visited.add(id);
+      id = String(processes[id][1]);
+    }
+    const app = rootsByPid.get(id) || appByPid.get(id);
+    if (!app) continue;
+    visited.add(pid);
+    for (const member of visited) {
+      appByPid.set(member, app);
+      app.ids.add(member);
+    }
+  }
+  const sensitive = new Set(data.review?.activity?.current.map(([i]) => i));
+  files.forEach(([pid, path], index) => {
+    const app = appByPid.get(String(pid));
+    if (!app) return;
+    app.paths.push(path);
+    if (sensitive.has(index)) app.sensitive++;
+  });
   const programs = new Map();
   const owners = new Map();
   for (const [pid, [name]] of members) {
-    if (!programs.has(name))
-      programs.set(name, {
-        name,
+    const agent = rootsByPid.get(pid)?.profile.agent;
+    const key = titles.has(agent) ? rootsByPid.get(pid) : name;
+    if (!programs.has(key))
+      programs.set(key, {
+        name: titles.get(agent) || name,
         ids: new Set(),
         files: 0,
         connections: 0,
         processes: 0,
       });
-    const group = programs.get(name);
+    const group = programs.get(key);
     group.ids.add(pid);
     group.processes++;
     owners.set(pid, group);
@@ -435,8 +507,20 @@ mountViewer(({ zh, tr, previous }) => {
     choice(byName, group.name + " (" + group.processes + ")", group.ids);
   }
   for (const [pid, [name]] of members)
-    choice(byPid, name + " · PID " + pid, new Set([pid]));
+    choice(
+      byPid,
+      (titles.get(rootsByPid.get(pid)?.profile.agent) || name) +
+        " · PID " +
+        pid,
+      new Set([pid]),
+    );
   scope.append(byName, byPid);
+  // Keep the host visible on the narrow chart axis.
+  const shortLabels = new Map([
+    ["GitHub Copilot · VS Code", "Copilot · VS Code"],
+    ["GitHub Copilot · IntelliJ IDEA", "Copilot · IDEA"],
+    ["GitHub Copilot · JetBrains", "Copilot · JetBrains"],
+  ]);
   function ranking() {
     const key = rank.value,
       color = palette[metrics.findIndex(([id]) => id === key)];
@@ -466,7 +550,7 @@ mountViewer(({ zh, tr, previous }) => {
             overflow: "truncate",
             interval: 0,
           },
-          data: top.map((p) => visible(p.name)),
+          data: top.map((p) => visible(shortLabels.get(p.name) || p.name)),
         },
         series: [
           {
@@ -664,7 +748,89 @@ mountViewer(({ zh, tr, previous }) => {
     chain
       .map(([name, pid]) => (pid ? name + " (" + pid + ")" : name))
       .join(" → ");
+  function describeFiles(app) {
+    const n = app.paths.length;
+    if (app.sensitive)
+      return zh
+        ? app.sensitive + " 条打开的路径匹配敏感规则"
+        : app.sensitive +
+            (app.sensitive === 1 ? " open path matches" : " open paths match") +
+            " sensitive rules";
+    if (!n) return tr("No open files observed");
+    const kinds = new Set();
+    for (const path of app.paths) {
+      if (/\.log$/i.test(path)) kinds.add(tr("logs"));
+      else if (/\.lock$/i.test(path)) kinds.add(tr("lock files"));
+      else if (
+        /\/\.copilot\/session-state\/[^/]+\/inuse\.\d+\.hold$/.test(path)
+      )
+        kinds.add(tr("session markers"));
+      else
+        return zh
+          ? n + " 条打开文件记录"
+          : n + (n === 1 ? " open file entry" : " open file entries");
+    }
+    const list = new Intl.ListFormat(zh ? "zh-CN" : "en").format([...kinds]);
+    return zh ? "仅见" + list : "Only " + list + " observed";
+  }
+  function showApplications() {
+    if (!apps.length) return;
+    $("applications").hidden = false;
+    const filter = document.createElement("optgroup");
+    filter.label = tr("Applications");
+    scope.append(filter);
+    for (const app of apps) {
+      const { profile, ids } = app;
+      const title = appName(profile.agent);
+      const index = options.length;
+      choice(filter, title, ids);
+      const row = text("details", ""),
+        summary = text("summary", "");
+      const peers = profile.counts[2];
+      const network = peers
+        ? zh
+          ? peers + " 条 TCP 对端记录"
+          : peers + (peers === 1 ? " TCP peer" : " TCP peers")
+        : tr("No TCP peers observed");
+      summary.append(
+        text("b", title),
+        text("span", describeFiles(app), app.sensitive ? "matched" : ""),
+        text("span", network, peers ? "connected" : ""),
+      );
+      const body = text("div", "", "app-info");
+      const role = roles.get(titles.get(profile.agent));
+      if (role) body.append(text("p", tr(role)));
+      body.append(
+        text("code", profile.agent + " · PID " + profile.roots.join(", ")),
+      );
+      if (role)
+        body.append(
+          text(
+            "small",
+            tr("Identified by installation path. Signature not checked."),
+          ),
+        );
+      const inspect = text("button", tr("View files and connections"), "quiet");
+      inspect.onclick = () => {
+        row.open = false;
+        scope.value = String(index);
+        updateScope();
+        const sections = $("rows").children;
+        sections[0].open = app.paths.length > 0;
+        sections[1].open = peers > 0;
+        sections[2].open = !app.paths.length && !peers;
+        $("evidence").scrollIntoView();
+        $("rows")
+          .querySelector("details[open] summary")
+          .focus({ preventScroll: true });
+      };
+      body.append(inspect);
+      row.append(summary, body);
+      $("app-list").append(row);
+    }
+  }
   function activitySummary(r) {
+    showApplications();
     const a = r.activity;
     $("brief").hidden = false;
     const units = {
@@ -772,7 +938,7 @@ mountViewer(({ zh, tr, previous }) => {
           "summary",
           time(latest.at) +
             " · " +
-            latest.agent +
+            appName(latest.agent) +
             " · " +
             latest.program +
             " (PID " +
@@ -1251,7 +1417,8 @@ mountViewer(({ zh, tr, previous }) => {
         title,
         text(
           "small",
-          (first.agent ? first.agent + " · " : "") + chainText(first.chain),
+          (first.agent ? appName(first.agent) + " · " : "") +
+            chainText(first.chain),
         ),
       );
       if (items.length > 1) {
@@ -1284,18 +1451,9 @@ mountViewer(({ zh, tr, previous }) => {
       row.append(action);
       return row;
     }
-    const owners = new Map();
-    for (const profile of r.profiles) {
-      for (const pid of profile.roots) owners.set(pid, profile.agent);
-    }
     function owner(pid) {
-      const chain = new Set();
-      while (processes[pid] && !chain.has(pid)) {
-        if (owners.has(pid)) return owners.get(pid) + " → ";
-        chain.add(pid);
-        pid = processes[pid][1];
-      }
-      return "";
+      const app = appByPid.get(String(pid));
+      return app ? appName(app.profile.agent) + " → " : "";
     }
     function render() {
       renderRules();
@@ -1477,7 +1635,7 @@ mountViewer(({ zh, tr, previous }) => {
         header.append(
           text(
             "b",
-            profile.agent +
+            appName(profile.agent) +
               (profile.roots.length === 1
                 ? " · PID " + profile.roots[0]
                 : " · " + profile.roots.length + tr(" instances")),
