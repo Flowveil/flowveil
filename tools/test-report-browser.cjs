@@ -35,6 +35,17 @@ function watchFixture(root, repository) {
     series,
     remaining: 0,
     state: "Sampling",
+    health: {
+      complete: 46,
+      partial: 1,
+      failed: 0,
+      last_complete: at,
+      gaps: 1,
+      continuous_ms: 80000,
+      gap_ms: 10000,
+      open: null,
+      recent: [{ from: at - 30000, to: at - 20000, reason: "Manual pause" }],
+    },
     name: "Synthetic fixture",
     rules: 0,
     recent: [],
@@ -93,7 +104,7 @@ function watchFixture(root, repository) {
           resource: "/other/base.txt",
         },
       ],
-      total: 2,
+      total: 16,
       profiles: [
         {
           agent: "agent #1",
@@ -119,6 +130,13 @@ function watchFixture(root, repository) {
       [102, "[2001:db8::1]:8080"],
     ],
   };
+  for (let i = 0; i < 14; i++)
+    frame.review.items.push({
+      ...frame.review.items[1],
+      id: 3 + i,
+      resource: "/private/var/folders/xx/T/test-" + i,
+    });
+  frame.review.activity.outside += 14;
   const js = source("watch.js"),
     charts = source("echarts.min.js"),
     css = source("watch.css");
@@ -157,7 +175,30 @@ async function checkWatchCharts(page) {
   assert.match(await details.innerText(), /Configured sensitive path/);
   await page.locator("#close-traces").click();
   assert(await page.locator("#trace-panel").isHidden());
+  await page.locator("#health summary").click();
+  assert.match(await page.locator("#health").innerText(), /88.9% continuity/);
+  assert.match(await page.locator("#health").innerText(), /Manual pause/);
+  await page.locator("#health summary").click();
   const findings = page.locator("#findings");
+  assert.deepEqual(await page.locator("#priorities b").allTextContents(), [
+    "1",
+    "0",
+    "2",
+    "1",
+  ]);
+  await page.locator("#priorities .priority-3").click();
+  assert.equal(await findings.locator(".finding").count(), 1);
+  await findings.locator("summary").click();
+  assert.equal(await findings.locator("code").count(), 14);
+  assert.equal(await findings.locator(".trust").count(), 0);
+  await findings.getByRole("button", { name: "Mark reviewed" }).click();
+  assert.equal(await findings.locator(".finding").count(), 0);
+  await page.locator('#inbox [value="reviewed"]').click();
+  await findings.getByRole("button", { name: "Undo" }).click();
+  await page.locator("#priorities .priority-0").click();
+  assert.equal(await findings.locator(".finding").count(), 1);
+  assert.match(await findings.innerText(), /Timing alone cannot confirm/);
+  await page.locator('#inbox [value="pending"]').click();
   assert.match(await findings.innerText(), /agent \(101\) → helper \(102\)/);
   assert.match(await findings.innerText(), /New TCP peer/);
   assert.match(await page.locator("#profiles").innerText(), /2 of 7 days/);
@@ -165,7 +206,7 @@ async function checkWatchCharts(page) {
   await findings.getByRole("button", { name: "Mark reviewed" }).first().click();
   await page.reload();
   assert.match(await page.locator("#profiles").innerText(), /9 of 30 days/);
-  assert.equal(await findings.locator(".finding").count(), 1);
+  assert.equal(await findings.locator(".finding").count(), 2);
   await page.locator('#inbox [value="reviewed"]').click();
   assert.match(await findings.innerText(), /8080/);
   await findings.getByRole("button", { name: "Undo" }).click();
@@ -173,7 +214,7 @@ async function checkWatchCharts(page) {
   await page.locator('#inbox [value="outside"]').click();
   assert.match(await findings.innerText(), /other\/base.txt/);
   await page.locator('#inbox [value="pending"]').click();
-  assert.equal(await findings.locator(".finding").count(), 2);
+  assert.equal(await findings.locator(".finding").count(), 3);
   await page.locator("#mode").selectOption("appeared");
   assert.match(await page.locator("#readout").innerText(), /Files 1/);
   await page.locator("#period button").first().click();

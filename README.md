@@ -104,6 +104,18 @@ process gained a visible TCP peer within 30 seconds of a match. This sequence
 alone cannot confirm a read or transfer. [Add your own sensitive paths](docs/cli.md#activity-summary-and-process-chains)
 with `--sensitive-path`. The summary uses local rules and requires no model.
 
+**Review by priority.** Select a priority to inspect the evidence. Sensitive
+paths with a later non-loopback TCP peer appear first. Repeated temporary
+and cache files from one process in one sample collapse into **Routine**
+groups. Expand a group to inspect every retained path. **Monitor health**
+shows the time and duration of gaps between complete samples.
+
+To enable **Trust exact file** and **Undo trust**, add
+`--trust-store captures/trusted-files.json` to the start command. This enables
+a local write-only listener for changes to exact executable/file pairs.
+[Review priorities and trust controls](docs/cli.md#review-priorities-and-trust-controls)
+explains the matching rules and privacy tradeoffs.
+
 **Activity review.** The first complete snapshot for each agent
 sets a starting point. Later discoveries show the program, PID, time and
 resource to check. **Outside workspace** also shows files already open when
@@ -225,7 +237,9 @@ limited coverage.
 ## Privacy and storage
 
 Flowveil runs locally. Collection and analysis require no account, model calls,
-or cloud service. The HTML viewer embeds its assets and makes no network requests.
+or cloud service. The HTML viewer embeds its assets. By default it makes
+no network requests. Optional trust controls send rule changes to the local
+monitor on loopback only.
 The programs you monitor retain their own network access.
 
 - **Exclude routine activity before saving.** Pass `--allowlist FILE` to

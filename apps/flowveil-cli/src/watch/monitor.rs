@@ -51,6 +51,11 @@ enum Action {
         baseline: Option<PathBuf>,
         #[arg(
             long,
+            help = "Enable exact file trust controls on loopback with a private rule store"
+        )]
+        trust_store: Option<PathBuf>,
+        #[arg(
+            long,
             help = "Stay attached to the terminal instead of starting in the background"
         )]
         foreground: bool,
@@ -91,6 +96,7 @@ impl Monitor {
                 workspace,
                 sensitive_path,
                 baseline,
+                trust_store,
                 foreground,
             } => {
                 let mut targets = BTreeSet::new();
@@ -136,6 +142,7 @@ impl Monitor {
                     return launch(&output);
                 }
                 let mut worker = Worker::new(targets, rules, limits);
+                worker.trust = trust_store.map(trust::Trust::new).transpose()?;
                 worker.tracker = Some(review::Tracker::new(
                     workspace,
                     baseline.as_deref(),
@@ -196,6 +203,8 @@ fn request(dir: &Path, command: u8) -> Result<()> {
 }
 
 struct Worker {
+    health: health::Health,
+    trust: Option<trust::Trust>,
     tracker: Option<review::Tracker>,
     targets: BTreeSet<String>,
     rules: FileAllowlist,
@@ -212,6 +221,8 @@ impl Worker {
     fn new(targets: BTreeSet<String>, rules: FileAllowlist, limits: InputLimits) -> Self {
         Self {
             tracker: None,
+            trust: None,
+            health: health::Health::default(),
             targets,
             rules,
             limits,
@@ -230,11 +241,20 @@ impl Worker {
             .iter()
             .filter_map(|(&id, p)| self.targets.contains(&p.executable).then_some(id))
             .collect();
-        snapshot(current, &roots, &self.rules, self.limits)
+        let mut next = snapshot(current, &roots, &self.rules, self.limits)?;
+        if let (Some(trust), Some(tracker)) = (&self.trust, &self.tracker) {
+            next.files.retain(|(pid, path)| {
+                tracker.protected(path)
+                    || !trust::exact(&next.current[pid].executable, path)
+                        .is_some_and(|id| trust.controls.rules.contains_key(&id))
+            });
+        }
+        Ok(next)
     }
 
     fn tick(&mut self) {
         let Ok(next) = self.sample() else {
+            self.health.failure(chrono::Utc::now().timestamp_millis());
             self.state = "Unavailable";
             self.partial = true;
             self.gap = true;
@@ -251,6 +271,7 @@ impl Worker {
             "Sampling"
         };
         let at = chrono::Utc::now().timestamp_millis();
+        self.health.sample(at, next.partial);
         for (owner, path) in next.files.difference(&self.latest.files) {
             self.recent
                 .push_front((at, next.current[owner].name().to_owned(), path.clone()));
@@ -288,6 +309,12 @@ impl Worker {
         let at = chrono::Utc::now().timestamp_millis();
         let visits = self.history.len() as u64;
         dashboard.publish(&Frame {
+            health: Some(&self.health),
+            controls: self
+                .trust
+                .as_ref()
+                .filter(|_| self.state != "Stopped")
+                .map(|t| &t.controls),
             review: self.tracker.as_ref().map(|t| &t.view),
             series: self.history.make_contiguous(),
             name: &label,
@@ -311,7 +338,8 @@ impl Worker {
 
     fn serve(&mut self, listener: &UnixListener, inode: u64) -> Result<()> {
         listener.set_nonblocking(true)?;
-        let dashboard = Dashboard::new(Path::new("."))?;
+        let dashboard =
+            Dashboard::new(Path::new("."), self.trust.as_ref().map(|t| t.controls.port))?;
         self.tick();
         self.publish(&dashboard)?;
         display::line(format_args!("Ready"))?;
@@ -336,6 +364,12 @@ impl Worker {
                 }
                 next = Instant::now() + Duration::from_secs(2);
             }
+            if let (Some(trust), Some(tracker)) = (&mut self.trust, &self.tracker) {
+                if trust.poll(|id| tracker.eligible(id)) {
+                    self.publish(&dashboard)?;
+                    last_write = Instant::now();
+                }
+            }
             let mut stream = match listener.accept() {
                 Ok((stream, _)) => stream,
                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
@@ -352,6 +386,8 @@ impl Worker {
             }
             match cmd[0] {
                 b'p' => {
+                    self.health
+                        .interrupt(chrono::Utc::now().timestamp_millis(), "Manual pause");
                     self.state = "Paused";
                     self.gap = true;
                 }

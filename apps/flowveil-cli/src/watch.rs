@@ -2,8 +2,12 @@
 
 //! Best-effort macOS snapshots. File descriptors never become read events.
 mod activity;
+mod health;
 pub mod monitor;
 mod review;
+mod trust;
+
+const MAX_INTERVAL_MS: i64 = 7000;
 
 use crate::{display, html_report, Result};
 use flowveil_collectors::allowlist::FileAllowlist;
@@ -175,6 +179,10 @@ struct Sample {
 struct Frame<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     review: Option<&'a review::Review>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    health: Option<&'a health::Health>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    controls: Option<&'a trust::Controls>,
     series: &'a [Sample],
     name: &'a str,
     at: i64,
@@ -217,7 +225,7 @@ impl Snapshot {
     fn sample(&self, at: i64, previous: Option<(&Self, i64)>) -> Sample {
         // A long sleep or a clock adjustment breaks the comparison window.
         let baseline = previous.and_then(|(old, t)| {
-            (!old.partial && !self.partial && (1..=7000).contains(&at.saturating_sub(t)))
+            (!old.partial && !self.partial && (1..=MAX_INTERVAL_MS).contains(&at.saturating_sub(t)))
                 .then_some(old)
         });
         Sample {
@@ -280,7 +288,7 @@ struct Dashboard {
     size: usize,
 }
 impl Dashboard {
-    fn new(dir: &std::path::Path) -> Result<Self> {
+    fn new(dir: &std::path::Path, port: Option<u16>) -> Result<Self> {
         use std::os::unix::fs::OpenOptionsExt;
         let scratch = tempfile::Builder::new()
             .prefix(".flowveil-")
@@ -290,9 +298,16 @@ impl Dashboard {
             .write(true)
             .mode(0o600)
             .open(scratch.path().join("header"))?;
+        let mut page = include_str!("report/watch.html").to_owned();
+        if let Some(port) = port {
+            page = page.replace(
+                "base-uri 'none'",
+                &format!("base-uri 'none';connect-src http://127.0.0.1:{port}"),
+            );
+        }
         let size = html_report::header(
             file,
-            include_str!("report/watch.html"),
+            &page,
             include_str!("report/watch.css"),
             include_str!("report/watch.js"),
             html_report::DEFAULT_MAX_REPORT_BYTES,
@@ -328,7 +343,7 @@ pub fn run(
         .ok_or("PID is not visible for the current user")?;
     std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
     let page = dir.join("index.html");
-    let dashboard = Dashboard::new(&dir)?;
+    let dashboard = Dashboard::new(&dir, None)?;
     let deadline = Instant::now() + Duration::from_secs(seconds);
     let mut series: Vec<Sample> = Vec::new();
     let mut previous: Option<Snapshot> = None;
@@ -358,6 +373,8 @@ pub fn run(
         series.push(snapshot.sample(at, previous.as_ref().zip(series.last().map(|s| s.at))));
         let frame = Frame {
             review: None,
+            controls: None,
+            health: None,
             series: &series,
             name: root.name(),
             at,

@@ -71,6 +71,16 @@ inbound. The HTML retains up to 64 recent sensitive path observations from
 the current local day, including process chains and any associated peer.
 This detail is never written into the baseline database.
 
+With `--trust-store`, the worker listens on a random port on `127.0.0.1`.
+The dashboard sends the run token, action and rule fingerprint on an explicit
+click. Requests require a matching host, a null browser origin and a valid
+per-run token. A null origin alone cannot authenticate a local file. Only
+currently eligible pairs can be added, and only stored rules can be removed.
+The listener cannot return evidence or accept arbitrary paths. Someone with
+access to the live HTML can obtain the token. Keep it private and never share
+a running monitor's page. The rule store is user-controlled and unencrypted.
+An executable path does not authenticate the program occupying that path.
+
 ## Rust storage and import behavior
 
 Normalized observations stay in local files, with optional SQLite history. Imports are transactional;

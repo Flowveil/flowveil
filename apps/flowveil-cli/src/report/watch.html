@@ -75,6 +75,13 @@
           <small id="coverage"></small>
         </div>
         <p id="daily"></p>
+        <div id="priorities" role="group" aria-label="Review priority"></div>
+        <details id="health" hidden>
+          <summary><b>Monitor health</b><span id="continuity"></span></summary>
+          <div id="health-stats"></div>
+          <p>Continuity counts time between consecutive complete samples up to 7 seconds apart. Short actions can still go unseen.</p>
+          <div id="interruptions"></div>
+        </details>
         <div class="line">
           <div id="chain-tabs" role="group" aria-label="Activity details">
             <button class="quiet" value="sensitive" aria-controls="trace-panel">Sensitive paths <b></b></button>
@@ -99,6 +106,7 @@
           </div>
           <div class="seg" id="inbox" role="group" aria-label="Review filter">
             <button value="pending">Needs review <b></b></button>
+            <button value="routine">Routine <b></b></button>
             <button value="outside">Outside workspace <b></b></button>
             <button value="reviewed">Reviewed <b></b></button>
           </div>
@@ -228,5 +236,6 @@
         and network endpoints remain visible. The report omits rule paths for
         privacy.
       </p>
+      <div id="trusted"></div>
       <form method="dialog"><button>Close</button></form>
     </dialog>

@@ -59,8 +59,8 @@ roots remain explicit warnings, not evidence that no applications exist there.
 `flowveil monitor start --executable PATH --output DIRECTORY` starts a background
 process for the current user. Supply an absolute executable path and a new
 directory under an existing parent. Add `--foreground` to run attached to the
-terminal. The CLI does not register a login item, open a network port, or change
-system permissions. Start a fresh monitor after logging back in.
+terminal. The CLI does not register a login item or change system permissions.
+Only `--trust-store` enables a loopback port. Start a fresh monitor after logging back in.
 
 The monitor resolves each `--executable` path once at startup and compares
 it with the executable path reported by macOS for the current user's processes.
@@ -91,10 +91,62 @@ socket inside the owner-only output directory. Keep the directory in place
 while the monitor runs. If the page stops updating, check `status` to verify
 that the monitor is still reachable.
 
-Use `--allowlist FILE` at startup to exclude routine file activity. Rules
+Use `--allowlist FILE` at startup to exclude routine file activity. These rules
 remain fixed for the lifetime of the monitor. To change them, stop the
 monitor and restart with a new output directory. Existing dashboards remain
 private files until you remove them.
+
+### Review priorities and trust controls
+
+Priority buttons count unreviewed groups in the retained evidence. Daily
+summary counts and the current open-file list have different time ranges.
+Priorities help decide what to inspect. They cannot determine intent.
+
+| Priority | Why it appears |
+| --- | --- |
+| High priority | A sensitive path match was followed by a newly visible TCP peer on the same process within 30 seconds. Loopback peers stay in Needs attention. |
+| Needs attention | A sensitive file was observed, including at startup, without the higher-priority signal. |
+| Unusual | A new child program, TCP peer or other outside path was discovered against the agent's baseline. |
+| Routine | An outside path matched a temporary or cache location. Sensitive path hints take precedence. |
+
+Temporary locations include `/tmp`, `/var/tmp`, `/var/folders` and their
+`/private` equivalents. Cache locations include system and user
+`Library/Caches` directories. The dashboard groups each category by agent,
+process and sample time. Expand a group to see the retained paths. A group
+mark applies to its displayed members. **Routine** is a separate queue.
+No observations are discarded by priority or grouping.
+
+Add `--trust-store FILE` at startup to enable **Trust exact file** in the
+local dashboard. Pick a new private file or reuse the same trust store
+on a later run. Use one writer per store. Only observed outside paths from
+complete snapshots that have an unambiguous absolute executable and path
+can be trusted. This control skips built-in and configured sensitive matches.
+The startup allowlist is applied first and can still exclude sensitive files.
+
+One click excludes that exact executable and file path on subsequent scans,
+even when other agents launch that executable. Existing evidence remains.
+**Allowlist** shows the fingerprint and creation time for each saved pair.
+Choose **Undo trust** to resume future observation. The stored baseline may
+already recognize that path. This action does not remove startup rules.
+The owner-only file stores up to 512 SHA-256 fingerprints and timestamps.
+A guessed path pair can be checked against its fingerprint.
+
+Trust controls use a write-only HTTP listener on a random IPv4 loopback port.
+Only the active page needs its per-run token. Keep that file private.
+A browser may require local network access to submit a change. If a change
+cannot be confirmed, reload and inspect **Allowlist**. No monitoring data is
+served over HTTP. Omit `--trust-store` to disable the listener and its rules.
+
+### Monitor health
+
+Expand **Monitor health** for complete, partial and failed snapshot counts
+since startup, plus the latest 20 closed gaps and any current interruption.
+Continuity is the share of measured time between consecutive complete samples
+no more than seven seconds apart. The whole interval from the previous
+complete observation through recovery is unverified after a pause, failure,
+partial sample or excessive delay. A gap lists the first observed reason.
+Delays alone cannot determine whether the computer slept. The rate describes
+sample continuity and cannot measure what happened between samples.
 
 ### Activity summary and process chains
 
@@ -154,8 +206,8 @@ File exclusions run before workspace checks and baseline updates.
 - **Outside workspace** lists all visible open paths outside these roots in the
   latest snapshot, once per process and path. Other projects, libraries and
   caches may appear here.
-- **Needs review** tracks a new child executable path, established TCP peer
-  (IP and port), or outside file path per agent. The first complete observation
+- **Needs review** includes sensitive observations and prioritizes new child executable paths, established TCP peers
+  (IP and port), and outside file paths per agent. The first complete observation
   for an agent without history seeds its known resources. A resource seen in
   the last 30 UTC calendar days, including today, is counted once even if
   several processes use it. A new address can belong to a familiar service.

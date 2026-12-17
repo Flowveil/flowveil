@@ -1,0 +1,249 @@
+// Licensed under the Apache License, Version 2.0.
+
+//! Optional local write-only channel for exact file exclusions. A request
+//! contains a per-run nonce and a digest, never a path or command.
+use super::*;
+use sha2::{Digest, Sha256};
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
+const MAX_RULES: usize = 512;
+type Rules = BTreeMap<String, i64>;
+
+#[derive(serde::Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Store {
+    flowveil_exact_v1: Rules,
+}
+
+#[derive(Serialize)]
+pub(super) struct Controls {
+    pub port: u16,
+    pub nonce: String,
+    pub rules: Rules,
+}
+
+pub(super) struct Trust {
+    path: PathBuf,
+    listener: TcpListener,
+    pub controls: Controls,
+}
+
+pub(super) fn exact(executable: &str, path: &str) -> Option<String> {
+    // The snapshot parser renders malformed bytes with a replacement codepoint.
+    // An ambiguous spelling must never become a persistent exclusion.
+    [executable, path]
+        .iter()
+        .all(|s| {
+            s.starts_with('/')
+                && !s.contains(char::REPLACEMENT_CHARACTER)
+                && !s[1..]
+                    .split('/')
+                    .any(|part| matches!(part, "" | "." | ".."))
+        })
+        .then(|| key(executable, path))
+}
+
+fn key(executable: &str, path: &str) -> String {
+    format!(
+        "{:x}",
+        Sha256::new()
+            .chain_update(executable)
+            .chain_update([0])
+            .chain_update(path)
+            .finalize()
+    )
+}
+
+fn load(path: &Path) -> Result<Rules> {
+    let m = path.symlink_metadata()?;
+    if !m.is_file() || m.permissions().mode() & 0o077 != 0 || m.len() > 65536 {
+        return Err("trust store must be a private regular file under 64 KiB".into());
+    }
+    let store: Store = serde_json::from_slice(&std::fs::read(path)?)?;
+    let rules = store.flowveil_exact_v1;
+    if rules.len() > MAX_RULES
+        || rules
+            .keys()
+            .any(|k| k.len() != 64 || !k.bytes().all(|v| v.is_ascii_hexdigit()))
+    {
+        return Err("invalid trust store".into());
+    }
+    Ok(rules)
+}
+
+fn save(path: &Path, rules: &Rules, create: bool) -> Result<()> {
+    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+    serde_json::to_writer(
+        &mut tmp,
+        &Store {
+            flowveil_exact_v1: rules.clone(),
+        },
+    )?;
+    tmp.as_file().sync_all()?;
+    if create {
+        tmp.persist_noclobber(path)?;
+    } else {
+        tmp.persist(path)?;
+    }
+    Ok(())
+}
+
+struct LimitedRead<'a> {
+    stream: &'a mut TcpStream,
+    deadline: Instant,
+}
+impl Read for LimitedRead<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if Instant::now() >= self.deadline {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.stream.read(buf)
+    }
+}
+
+impl Trust {
+    pub fn new(path: PathBuf) -> Result<Self> {
+        let path = std::env::current_dir()?.join(path);
+        if !path.try_exists()? {
+            save(&path, &Rules::new(), true)?;
+        }
+        let rules = load(&path)?;
+        let mut bytes = [0; 32];
+        std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        listener.set_nonblocking(true)?;
+        let port = listener.local_addr()?.port();
+        Ok(Self {
+            path,
+            listener,
+            controls: Controls {
+                port,
+                nonce: format!("{:x}", Sha256::digest(bytes)),
+                rules,
+            },
+        })
+    }
+
+    fn change(&mut self, request: &str, eligible: impl FnOnce(&str) -> bool) -> Result<()> {
+        let mut parts = request.split(' ');
+        let (Some(nonce), Some(action), Some(id), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return Err("bad request".into());
+        };
+        if nonce != self.controls.nonce || id.len() != 64 {
+            return Err("bad token".into());
+        }
+        let mut rules = self.controls.rules.clone();
+        match action {
+            "trust" if rules.len() < MAX_RULES && eligible(id) => {
+                rules.insert(id.into(), chrono::Utc::now().timestamp_millis());
+            }
+            "undo" if rules.contains_key(id) => {
+                rules.remove(id);
+            }
+            _ => return Err("unknown rule".into()),
+        }
+        if load(&self.path)? != self.controls.rules {
+            return Err("trust store changed".into());
+        }
+        save(&self.path, &rules, false)?;
+        self.controls.rules = rules;
+        Ok(())
+    }
+
+    // A bounded read prevents an idle local client from blocking collection.
+    fn request(stream: &mut TcpStream, port: u16) -> Option<String> {
+        stream
+            .set_read_timeout(Some(Duration::from_millis(150)))
+            .ok()?;
+        let input = LimitedRead {
+            stream,
+            deadline: Instant::now() + Duration::from_millis(200),
+        };
+        let mut reader = BufReader::new(input.take(8192));
+        let mut line = String::new();
+        reader.read_line(&mut line).ok()?;
+        if line != "POST /rule HTTP/1.1\r\n" {
+            return None;
+        }
+        let mut length = None;
+        let mut host = false;
+        let mut origin = false;
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).ok()? == 0 {
+                return None;
+            }
+            if line == "\r\n" {
+                break;
+            }
+            let (name, value) = line.split_once(':')?;
+            let value = value.trim();
+            match name.to_ascii_lowercase().as_str() {
+                "content-length" if length.is_none() => length = Some(value.parse::<usize>().ok()?),
+                "host" if !host && value == format!("127.0.0.1:{port}") => host = true,
+                "origin" if !origin && value == "null" => origin = true,
+                "transfer-encoding" | "host" | "origin" | "content-length" => return None,
+                _ => (),
+            }
+        }
+        let length = length?;
+        if !host || !origin || !(130..=140).contains(&length) {
+            return None;
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).ok()?;
+        String::from_utf8(body).ok()
+    }
+
+    pub fn poll(&mut self, eligible: impl FnOnce(&str) -> bool) -> bool {
+        let Ok((mut stream, _)) = self.listener.accept() else {
+            return false;
+        };
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(150)));
+        let changed = Self::request(&mut stream, self.controls.port)
+            .is_some_and(|s| self.change(&s, eligible).is_ok());
+        let status = if changed {
+            "204 No Content"
+        } else {
+            "403 Forbidden"
+        };
+        let _=write!(stream,"HTTP/1.1 {status}\r\nAccess-Control-Allow-Origin: null\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
+        changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_observed_pairs_can_be_saved_and_revoked() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("private.json");
+        let mut t = Trust::new(path.clone()).unwrap();
+        let id = key("/app/helper", "/work/test.txt");
+        assert_eq!(exact("/app/helper", "/work/test.txt"), Some(id.clone()));
+        assert!(exact("/app/helper", "/work/�").is_none());
+        assert!(exact("helper", "/work/test.txt").is_none());
+        let request = format!("{} trust {id}", t.controls.nonce);
+        assert!(t.change(&request, |_| false).is_err());
+        assert!(t.change(&format!("wrong trust {id}"), |_| true).is_err());
+        t.change(&request, |candidate| candidate == id).unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("test.txt"));
+        let mut reopened = Trust::new(path.clone()).unwrap();
+        assert!(reopened.controls.rules.contains_key(&id));
+        assert!(!reopened
+            .controls
+            .rules
+            .contains_key(&key("/other/helper", "/work/test.txt")));
+        assert!(reopened.change(&request, |_| true).is_err());
+        reopened
+            .change(&format!("{} undo {id}", reopened.controls.nonce), |_| false)
+            .unwrap();
+        assert!(load(&path).unwrap().is_empty());
+    }
+}

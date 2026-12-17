@@ -687,7 +687,11 @@
       !r.unavailable
     ) {
       const trace = a.traces.find((t) => t.peer) || a.traces[0];
-      const latest = r.items.find((i) => i.at >= a.since);
+      const latest = r.items.find(
+        (i) =>
+          i.at >= a.since &&
+          (i.kind !== "outside" || i.hint || !routineFolder(i.resource)),
+      );
       if (trace) {
         const [name, pid] = trace.chain[trace.chain.length - 1];
         const follow = trace.peer
@@ -853,6 +857,195 @@
     $("close-traces").onclick = () => show(null);
     show(null);
   }
+  function monitorHealth(h) {
+    if (!h) return;
+    $("health").hidden = false;
+    const duration = (ms) =>
+      ms >= 60000
+        ? Math.floor(ms / 60000) + "m " + Math.floor((ms % 60000) / 1000) + "s"
+        : (ms / 1000).toFixed(1) + "s";
+    const missing =
+      h.gap_ms + (h.open ? Math.max(0, data.at - h.open.from) : 0);
+    const span = h.continuous_ms + missing;
+    const rate = span
+      ? ((100 * h.continuous_ms) / span).toFixed(1) + "% continuity"
+      : "Collecting";
+    set(
+      "continuity",
+      rate +
+        " · " +
+        h.gaps +
+        " gap" +
+        (h.gaps === 1 ? "" : "s") +
+        " · " +
+        duration(missing) +
+        " unverified",
+    );
+    set(
+      "health-stats",
+      "This run · " +
+        h.complete +
+        " complete · " +
+        h.partial +
+        " partial · " +
+        h.failed +
+        " failed · Last complete " +
+        (h.last_complete
+          ? new Date(h.last_complete).toLocaleString("en-GB")
+          : "—"),
+    );
+    const list = $("interruptions");
+    if (h.gaps)
+      list.append(text("p", "Latest interruptions · First observed reason"));
+    for (const g of [...(h.open ? [h.open] : []), ...h.recent]) {
+      const row = text("div", "", "line");
+      row.append(
+        text(
+          "small",
+          new Date(g.from).toLocaleString("en-GB") +
+            " → " +
+            (h.open === g ? "ongoing" : time(g.to)),
+        ),
+        text("span", g.reason),
+        text(
+          "b",
+          duration(Math.max(0, (h.open === g ? data.at : g.to) - g.from)),
+        ),
+      );
+      list.append(row);
+    }
+  }
+  monitorHealth(data.health);
+  const controls = data.controls;
+  let updating = false;
+  function trustButton(id, refresh) {
+    if (
+      !id ||
+      !controls ||
+      !live ||
+      window !== window.top ||
+      location.protocol !== "file:"
+    )
+      return null;
+    const revoke = Object.hasOwn(controls.rules, id);
+    const button = text(
+      "button",
+      revoke ? "Undo trust" : "Trust exact file",
+      "quiet trust",
+    );
+    button.title = revoke
+      ? "Resume future collection"
+      : "Exclude only this executable and exact path from future samples";
+    button.onclick = async () => {
+      if (updating) return;
+      updating = true;
+      button.disabled = true;
+      try {
+        const action = revoke ? "undo" : "trust";
+        const response = await fetch(
+          "http://127.0.0.1:" + controls.port + "/rule",
+          {
+            method: "POST",
+            credentials: "omit",
+            referrerPolicy: "no-referrer",
+            redirect: "error",
+            body: controls.nonce + " " + action + " " + id,
+            signal: AbortSignal.timeout(5000),
+          },
+        );
+        if (response.status !== 204) throw new Error();
+        if (revoke) delete controls.rules[id];
+        else controls.rules[id] = Date.now();
+        refresh();
+      } catch {
+        button.textContent = "Not confirmed · Reload to check";
+      } finally {
+        updating = false;
+      }
+    };
+    return button;
+  }
+  // Only collapse low-priority file bursts in the very same process sample.
+  function routineFolder(path) {
+    if (/^\/(?:private\/)?(?:tmp|var\/(?:tmp|folders))\//.test(path))
+      return "Temporary files";
+    if (/^\/(?:Users\/[^/]+\/)?Library\/Caches\//.test(path))
+      return "Cache files";
+    return null;
+  }
+  function reviewGroups(r) {
+    const rows = new Map();
+    const traces = r.activity?.traces || [];
+    const key = (at, pid, file) => JSON.stringify([at, pid, file]);
+    const sensitive = new Set(traces.map((t) => key(t.at, t.pid, t.path)));
+    for (const t of traces) {
+      const local = t.peer && /^(127\.|\[::1\]:)/.test(t.peer[1]);
+      const escalated = t.peer && !local;
+      const id = "trace-" + key(t.at, t.pid, t.path);
+      // Never use a raw path as a stored review mark.
+      const event =
+        "trace-" +
+        t.at +
+        "-" +
+        t.pid +
+        "-" +
+        (t.serial ?? traces.indexOf(t)) +
+        "-" +
+        (escalated ? 1 : 0);
+      rows.set(id, {
+        level: escalated ? 0 : 1,
+        title: t.hint,
+        help: t.peer
+          ? "A TCP peer appeared on the same process within 30 seconds. Check both observations. Timing alone cannot confirm a transfer."
+          : "Check whether the task needs this file. A name match cannot confirm a read.",
+        entries: [
+          {
+            id: event,
+            chain: t.chain,
+            at: t.at,
+            resource: t.path,
+            peer: t.peer,
+          },
+        ],
+      });
+    }
+    for (const i of r.items) {
+      const file = i.kind === "outside";
+      if (file && sensitive.has(key(i.at, i.pid, i.resource))) continue;
+      const folder = file && !i.hint && routineFolder(i.resource);
+      const level = i.hint ? 1 : folder ? 3 : 2;
+      const k = folder
+        ? JSON.stringify([i.at, i.pid, i.agent, i.program, folder])
+        : i.id;
+      const labels = {
+        outside: [
+          "Outside workspace",
+          "Check whether this task needs a file in another directory.",
+        ],
+        peer: [
+          "New TCP peer",
+          "Check whether this service is expected. An address can change for a familiar service.",
+        ],
+        program: [
+          "New child program",
+          "Check whether the task needs this executable.",
+        ],
+      };
+      if (!rows.has(k))
+        rows.set(k, {
+          level,
+          title: i.hint || folder || labels[i.kind][0],
+          help: folder
+            ? "Grouped by process and sample. Inspect paths before trusting a file."
+            : labels[i.kind][1],
+          entries: [],
+        });
+      rows.get(k).entries.push(i);
+    }
+    return [...rows.values()].sort(
+      (a, b) => a.level - b.level || b.entries[0].at - a.entries[0].at,
+    );
+  }
   function reviewActivity(r) {
     if (r.activity) activitySummary(r);
     $("review").hidden = $("review-link").hidden = false;
@@ -863,31 +1056,119 @@
     } catch {
       /* Local file storage may be disabled. */
     }
+    const groups = reviewGroups(r);
     const done = new Set(
-      r.items
+      groups
+        .flatMap((g) => g.entries)
         .filter((i) => Array.isArray(saved.done) && saved.done.includes(i.id))
         .map((i) => i.id),
     );
-    let tab = ["reviewed", "outside"].includes(saved.tab)
+    const levels = ["High priority", "Needs attention", "Unusual", "Routine"];
+    let tab = ["reviewed", "routine", "outside"].includes(saved.tab)
       ? saved.tab
       : "pending";
+    let filter =
+      [0, 1, 2].includes(saved.filter) && tab === "pending"
+        ? saved.filter
+        : null;
     let period = saved.period === "month" ? "month" : "week";
     let limit =
-      Number.isSafeInteger(saved.limit) && saved.limit > 0 ? saved.limit : 3;
-    const explanations = {
-      outside: [
-        "Outside workspace",
-        "Check whether this task needs the file in another directory.",
-      ],
-      peer: [
-        "New TCP peer",
-        "Check whether the service is expected. A connection alone cannot show what was sent.",
-      ],
-      program: [
-        "New child program",
-        "Check whether the task needs this executable.",
-      ],
-    };
+      Number.isSafeInteger(saved.limit) && saved.limit > 0 ? saved.limit : 4;
+    function selectTab(next, level = null) {
+      tab = next;
+      filter = level;
+      limit = 4;
+      render();
+    }
+    function renderRules() {
+      const box = $("trusted");
+      box.replaceChildren();
+      if (!controls) return;
+      box.append(
+        text("b", "Exact file rules · " + Object.keys(controls.rules).length),
+        text(
+          "p",
+          "Rules match one executable path and one file path. Rule fingerprints are stored locally. Sensitive matches are ineligible.",
+        ),
+      );
+      for (const [id, at] of Object.entries(controls.rules)) {
+        const row = text("div", "", "line");
+        row.append(
+          text(
+            "small",
+            id.slice(0, 10) + " · " + new Date(at).toLocaleString("en-GB"),
+          ),
+        );
+        const undo = trustButton(id, render);
+        if (undo) row.append(undo);
+        box.append(row);
+      }
+    }
+    function fileRow(entry) {
+      const line = text("div", "", "rule-row");
+      line.append(text("code", entry.resource));
+      const action = trustButton(entry.rule, render);
+      if (action) {
+        action.title += " · " + entry.rule.slice(0, 10);
+        line.append(action);
+      }
+      if (entry.peer)
+        line.append(
+          text(
+            "code",
+            time(entry.peer[0]) + " · TCP peer " + entry.peer[1],
+            "follow-up",
+          ),
+        );
+      return line;
+    }
+    function finding(group) {
+      const items = group.entries,
+        first = items[0],
+        row = text("div", "", "finding"),
+        info = text("div", ""),
+        title = text("div", "", "line");
+      title.append(
+        text(
+          "b",
+          levels[group.level] +
+            " · " +
+            group.title +
+            (items.length > 1 ? " × " + items.length : ""),
+          "priority-" + group.level,
+        ),
+        text("time", new Date(first.at).toLocaleString("en-GB")),
+      );
+      info.append(
+        title,
+        text(
+          "small",
+          (first.agent ? first.agent + " · " : "") + chainText(first.chain),
+        ),
+      );
+      if (items.length > 1) {
+        const detail = text("details", "", "bundle");
+        detail.append(text("summary", "Inspect " + items.length + " paths"));
+        for (const item of items) detail.append(fileRow(item));
+        info.append(detail);
+      } else info.append(fileRow(first));
+      info.append(text("p", group.help));
+      row.append(info);
+      const action = text(
+        "button",
+        tab === "reviewed" ? "Undo" : "Mark reviewed",
+        "quiet",
+      );
+      action.onclick = () => {
+        for (const item of items) {
+          if (tab === "reviewed") done.delete(item.id);
+          else done.add(item.id);
+        }
+        render();
+      };
+      row.append(action);
+      return row;
+    }
     const owners = new Map();
     for (const profile of r.profiles) {
       for (const pid of profile.roots) owners.set(pid, profile.agent);
@@ -902,76 +1183,89 @@
       return "";
     }
     function render() {
+      renderRules();
       const outside = tab === "outside";
-      const items = r.items.filter(
-        (i) => done.has(i.id) === (tab === "reviewed"),
-      );
-      const counts = {
-        pending: r.items.length - done.size,
-        reviewed: done.size,
-        outside: r.outside.length,
-      };
+      const buckets = { pending: [], reviewed: [], routine: [] };
+      const totals = [0, 0, 0, 0];
+      for (const group of groups) {
+        const reviewed = group.entries.filter((i) => done.has(i.id));
+        const open = group.entries.filter((i) => !done.has(i.id));
+        if (reviewed.length)
+          buckets.reviewed.push({ ...group, entries: reviewed });
+        if (open.length) {
+          totals[group.level]++;
+          buckets[group.level === 3 ? "routine" : "pending"].push({
+            ...group,
+            entries: open,
+          });
+        }
+      }
+      const cards = $("priorities");
+      cards.replaceChildren();
+      levels.forEach((label, index) => {
+        const b = text("button", "", "priority-" + index);
+        b.append(text("span", label), text("b", totals[index]));
+        b.setAttribute(
+          "aria-pressed",
+          index === 3
+            ? tab === "routine"
+            : tab === "pending" && filter === index,
+        );
+        b.onclick = () => {
+          if (index === 3) selectTab("routine");
+          else selectTab("pending", filter === index ? null : index);
+          $("review").scrollIntoView({ block: "nearest" });
+        };
+        cards.append(b);
+      });
       for (const button of $("inbox").children) {
         button.setAttribute("aria-pressed", button.value === tab);
         button.firstElementChild.textContent =
-          button.value === "outside" && !r.workspaces.length
-            ? "—"
-            : counts[button.value];
+          button.value === "outside"
+            ? r.workspaces.length
+              ? r.outside.length
+              : "—"
+            : buckets[button.value].length;
       }
       set(
         "discovered",
-        r.total > r.items.length
-          ? "Latest " + r.items.length + " of " + r.total + " discoveries"
-          : r.total + " new this run",
+        (r.total > r.items.length ? "Latest " + r.items.length + " of " : "") +
+          r.total +
+          " discoveries this run",
       );
       set(
         "review-help",
         outside
           ? r.workspaces.length
-            ? "Latest snapshot · One entry per process and open path, including files already open at startup."
-            : "Start the monitor with --workspace to compare open files with a project directory."
-          : "First seen per agent within the available 30-day history. The first complete snapshot sets the starting point.",
+            ? "Latest snapshot · One entry per process and open path."
+            : "Start with --workspace to check project boundaries."
+          : tab === "routine"
+            ? "Temporary and cache paths, grouped per process and sample. These are still recorded."
+            : tab === "reviewed"
+              ? "Reviewed in this tab. Undo returns a group to its previous priority."
+              : filter !== null
+                ? levels[filter] +
+                  " only · Select Needs review to see all priorities."
+                : "Prioritized groups from recent discoveries and sensitive path observations. Routine groups are separate.",
       );
       const list = $("findings");
       list.replaceChildren();
-      const size = outside ? r.outside.length : items.length;
-      for (let i = 0; i < Math.min(size, limit); i++) {
-        const row = text("div", "", "finding"),
-          title = text("div", "", "line"),
-          info = text("div", "");
+      const items = outside
+        ? r.outside
+        : buckets[tab].filter((g) => filter === null || g.level === filter);
+      const size = items.length;
+      for (const item of items.slice(0, limit)) {
         if (outside) {
-          const [pid, path] = files[r.outside[i]];
+          const [pid, path] = files[item];
+          const row = text("div", "", "finding"),
+            info = text("div", "");
           info.append(
             text("small", owner(pid) + processes[pid][0] + " · PID " + pid),
-            text("code", path),
+            fileRow({ resource: path, rule: r.candidates?.[item] }),
           );
-        } else {
-          const item = items[i],
-            [reason, help] = explanations[item.kind];
-          title.append(
-            text("b", reason, item.kind),
-            text("time", new Date(item.at).toLocaleString("en-GB")),
-          );
-          info.append(
-            title,
-            text("code", item.resource),
-            text("small", item.agent + " · " + chainText(item.chain)),
-            text("p", help),
-          );
-          const action = text(
-            "button",
-            done.has(item.id) ? "Undo" : "Mark reviewed",
-            "quiet",
-          );
-          action.onclick = () => {
-            if (done.has(item.id)) done.delete(item.id);
-            else done.add(item.id);
-            render();
-          };
-          row.append(action);
-        }
-        row.prepend(info);
-        list.append(row);
+          row.append(info);
+          list.append(row);
+        } else list.append(finding(item));
       }
       if (!size && (!outside || r.workspaces.length))
         list.append(
@@ -981,7 +1275,11 @@
               ? "No outside files in this snapshot."
               : tab === "reviewed"
                 ? "No items reviewed in this tab."
-                : "No new observations awaiting review.",
+                : tab === "routine"
+                  ? "No unreviewed routine groups."
+                  : filter !== null
+                    ? "No unreviewed items at this priority."
+                    : "No new observations awaiting review.",
             "empty-review",
           ),
         );
@@ -1002,12 +1300,18 @@
       try {
         sessionStorage.setItem(
           storageKey,
-          JSON.stringify({ done: [...done], tab, period, limit }),
+          JSON.stringify({ done: [...done], tab, filter, period, limit }),
         );
       } catch {
         note = "Tab storage unavailable. Review marks reset on reload.";
       }
-      set("review-note", note);
+      set(
+        "review-note",
+        note +
+          (controls
+            ? " Trust excludes this exact file for this executable from future samples. Undo in Allowlist."
+            : ""),
+      );
       for (const b of $("range").children)
         b.setAttribute("aria-pressed", b.value === period);
       const panel = $("profiles");
@@ -1072,9 +1376,7 @@
     }
     for (const b of $("inbox").children)
       b.onclick = () => {
-        tab = b.value;
-        limit = 3;
-        render();
+        selectTab(b.value);
       };
     for (const b of $("range").children)
       b.onclick = () => {
@@ -1105,6 +1407,7 @@
     setInterval(() => {
       if (
         !frozen &&
+        !updating &&
         $("trace-panel").hidden &&
         !selected &&
         scope.value === "0" &&

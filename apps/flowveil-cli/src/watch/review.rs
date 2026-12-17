@@ -13,6 +13,7 @@ pub(super) struct Review {
     workspaces: Vec<PathBuf>,
     persistent: bool,
     outside: Vec<usize>,
+    candidates: BTreeMap<usize, String>,
     items: VecDeque<Item>,
     total: u64,
     profiles: Vec<Profile>,
@@ -29,6 +30,8 @@ struct Item {
     pid: u32,
     program: String,
     resource: String,
+    rule: Option<String>,
+    hint: Option<&'static str>,
     chain: activity::Lineage,
 }
 
@@ -105,6 +108,7 @@ impl Tracker {
                 workspaces: roots.into_iter().collect(),
                 persistent: file.is_some(),
                 outside: vec![],
+                candidates: BTreeMap::new(),
                 items: VecDeque::new(),
                 profiles: vec![],
                 total: 0,
@@ -112,6 +116,19 @@ impl Tracker {
                 incomplete: false,
             },
         })
+    }
+
+    pub fn protected(&self, path: &str) -> bool {
+        flowveil_detection::assets::asset_hint(Path::new(path), &self.sensitive).is_some()
+    }
+
+    pub fn eligible(&self, id: &str) -> bool {
+        self.view.candidates.values().any(|v| v == id)
+            || self
+                .view
+                .items
+                .iter()
+                .any(|i| i.rule.as_deref() == Some(id))
     }
 
     pub fn observe(
@@ -126,15 +143,24 @@ impl Tracker {
             .observe(snapshot, previous, targets, &self.sensitive, at);
         view.profiles.clear();
         view.outside.clear();
+        view.candidates.clear();
         view.incomplete = snapshot.partial;
         if !view.workspaces.is_empty() {
-            for (i, (_, file)) in snapshot.files.iter().enumerate() {
+            for (i, (pid, file)) in snapshot.files.iter().enumerate() {
                 if !view
                     .workspaces
                     .iter()
                     .any(|root| Path::new(file).starts_with(root))
                 {
                     view.outside.push(i);
+                    if !snapshot.partial
+                        && flowveil_detection::assets::asset_hint(Path::new(file), &self.sensitive)
+                            .is_none()
+                    {
+                        if let Some(id) = trust::exact(&snapshot.current[pid].executable, file) {
+                            view.candidates.insert(i, id);
+                        }
+                    }
                 }
             }
         }
@@ -228,7 +254,18 @@ impl Tracker {
                 let (kind, pid, resource) = group.resources[i];
                 view.activity.discovery(kind);
                 view.total += 1;
+                let hint = if kind == "outside" {
+                    flowveil_detection::assets::asset_hint(Path::new(resource), &self.sensitive)
+                } else {
+                    None
+                };
                 view.items.push_front(Item {
+                    hint,
+                    rule: if kind == "outside" && hint.is_none() {
+                        trust::exact(&snapshot.current[&pid].executable, resource)
+                    } else {
+                        None
+                    },
                     id: view.total,
                     at,
                     kind,
@@ -253,6 +290,33 @@ mod tests {
             executable: path.into(),
             started: "now".into(),
         }
+    }
+    #[test]
+    fn trust_candidates_exclude_sensitive_and_in_workspace_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let mut tracker =
+            Tracker::new(vec![root.path().into()], None, vec!["/custom".into()]).unwrap();
+        let mut snap = Snapshot::default();
+        snap.current.insert(1, process(0, "/agent"));
+        let targets = BTreeSet::from(["/agent".into()]);
+        tracker.observe(&snap, &targets, 1, None);
+        for path in ["/work/.env", "/custom/file", "/work/normal"] {
+            snap.files.insert((1, path.into()));
+        }
+        snap.files.insert((
+            1,
+            root.path()
+                .canonicalize()
+                .unwrap()
+                .join("file")
+                .display()
+                .to_string(),
+        ));
+        tracker.observe(&snap, &targets, 2001, None);
+        assert_eq!(tracker.view.candidates.len(), 1);
+        assert!(tracker.eligible(&trust::exact("/agent", "/work/normal").unwrap()));
+        assert!(!tracker.eligible(&trust::exact("/agent", "/custom/file").unwrap()));
+        assert!(!tracker.eligible(&trust::exact("/agent", "/work/.env").unwrap()));
     }
     #[test]
     fn suppresses_initial_resources_and_groups_per_agent() {

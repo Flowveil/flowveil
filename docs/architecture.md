@@ -64,7 +64,10 @@ Audits remain batch operations. The optional macOS background monitor uses
 the same process snapshots and file exclusions as a single-PID watch. It
 discovers matching executable paths on each scan, keeps a bounded history
 of counts, and publishes a private local dashboard. A per-monitor Unix
-socket handles status, pause, resume, and stop. Sampling stays separate from
+socket handles status, pause, resume, and stop. The optional trust store adds
+a loopback-only rule writer. Its exact exclusions run after the startup
+allowlist and before comparison or retention. Priority grouping runs in the
+viewer over retained observations. Sampling stays separate from
 the event stream because an open descriptor cannot establish a read.
 
 The monitor assigns descendants to the nearest selected executable and applies

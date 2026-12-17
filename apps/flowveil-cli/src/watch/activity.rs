@@ -30,6 +30,7 @@ pub(super) fn lineage(current: &Processes, targets: &BTreeSet<String>, mut pid: 
 
 #[derive(Serialize)]
 struct Trace {
+    serial: u64,
     at: i64,
     pid: u32,
     path: String,
@@ -127,6 +128,7 @@ impl Activity {
             }
             self.matches += 1;
             self.traces.push_front(Trace {
+                serial: self.matches,
                 at,
                 pid: *pid,
                 path: path.clone(),
