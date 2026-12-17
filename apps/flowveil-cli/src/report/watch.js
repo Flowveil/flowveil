@@ -1,6 +1,7 @@
 // Licensed under the Apache License, Version 2.0.
 "use strict";
-(() => {
+mountViewer(({ zh, tr, previous }) => {
+  const locale = zh ? "zh-CN" : "en-GB";
   const $ = (id) => document.getElementById(id);
   const data = JSON.parse($("evidence-data").textContent);
   const { series, processes, files, peers, recent, remaining } = data;
@@ -16,8 +17,7 @@
     el.textContent = visible(s);
     return el;
   };
-  const time = (t) =>
-    new Date(t).toLocaleTimeString("en-GB", { hour12: false });
+  const time = (t) => new Date(t).toLocaleTimeString(locale, { hour12: false });
   const set = (id, value) => {
     $(id).textContent = visible(value);
   };
@@ -31,44 +31,56 @@
   set("visits", series.length);
   set(
     "state",
-    stale ? "Last update" : data.state || (live ? "Sampling" : "Completed"),
+    tr(stale ? "Last update" : data.state || (live ? "Sampling" : "Completed")),
   );
   set("time", time(data.at));
   document.querySelector(".status").classList.toggle("stopped", !live || idle);
-  const partial = data.partial ? "Some snapshots may be incomplete. " : "";
+  const partial = data.partial ? tr("Some snapshots may be incomplete. ") : "";
   const messages = {
-    Waiting:
+    Waiting: tr(
       "Waiting for a matching program to start. The monitor will follow it and its child processes.",
-    Paused: "Sampling is paused. The dashboard shows the last snapshot.",
-    Stopped: "Monitoring has stopped. No further activity is being collected.",
-    Unavailable:
+    ),
+    Paused: tr("Sampling is paused. The dashboard shows the last snapshot."),
+    Stopped: tr(
+      "Monitoring has stopped. No further activity is being collected.",
+    ),
+    Unavailable: tr(
       "The latest snapshot failed. The monitor will retry. Any data below is from an earlier snapshot.",
+    ),
   };
   set(
     "summary",
     (stale &&
-      "Updates have stopped. Check the monitor status in your terminal.") ||
+      tr("Updates have stopped. Check the monitor status in your terminal.")) ||
       messages[data.state] ||
       partial +
         (files.length
-          ? "The last snapshot shows " +
-            files.length +
-            " open file " +
-            (files.length === 1 ? "entry." : "entries.") +
-            " An open file alone cannot confirm a read."
-          : "No open files were visible after filtering in the last snapshot. Short reads can go unseen."),
+          ? zh
+            ? "最近一次快照有 " +
+              files.length +
+              " 条打开文件记录。文件处于打开状态并不能证明发生了读取。"
+            : "The last snapshot shows " +
+              files.length +
+              " open file " +
+              (files.length === 1 ? "entry." : "entries.") +
+              " An open file alone cannot confirm a read."
+          : tr(
+              "No open files were visible after filtering in the last snapshot. Short reads can go unseen.",
+            )),
   );
   set(
     "note",
     live
-      ? "Refresh pauses while inspecting details"
-      : "Snapshot from " + new Date(data.at).toLocaleString("en-GB"),
+      ? tr("Refresh pauses while inspecting details")
+      : tr("Snapshot from ") + new Date(data.at).toLocaleString(locale),
   );
   set(
     "policy-summary",
     data.rules
-      ? data.rules + " file exclusion rules were configured for this run."
-      : "No file exclusion rules were configured.",
+      ? zh
+        ? "本次监控配置了 " + data.rules + " 条文件排除规则。"
+        : data.rules + " file exclusion rules were configured for this run."
+      : tr("No file exclusion rules were configured."),
   );
   $("policy").onclick = () => $("rules").showModal();
   const iconPaths = [
@@ -101,7 +113,7 @@
     item.addEventListener("toggle", () => {
       if (!item.open || panel.childNodes.length) return;
       if (!rows.length) {
-        panel.append(text("p", "No matching observations in this view."));
+        panel.append(text("p", tr("No matching observations in this view.")));
         return;
       }
       const t = text("table", ""),
@@ -110,7 +122,7 @@
       t.append(head);
       panel.append(t);
       let start = 0;
-      const more = text("button", "Show more");
+      const more = text("button", tr("Show more"));
       function render() {
         for (const cells of rows.slice(start, start + 50)) {
           const tr = text("tr", "");
@@ -134,20 +146,20 @@
     "#8890aa",
   ];
   const metrics = [
-    ["processes", "Processes"],
-    ["connections", "TCP peers"],
-    ["files", "Files"],
+    ["processes", tr("Processes")],
+    ["connections", tr("TCP peers")],
+    ["files", tr("Files")],
   ];
   const latest = series.at(-1);
   set(
     "interval",
-    latest ? time(series[0].at) + " – " + time(latest.at) : "No samples",
+    latest ? time(series[0].at) + " – " + time(latest.at) : tr("No samples"),
   );
   set(
     "sample-at",
     latest
-      ? "Latest observation · " + new Date(latest.at).toLocaleString("en-GB")
-      : "Waiting for the first sample",
+      ? tr("Latest observation · ") + new Date(latest.at).toLocaleString(locale)
+      : tr("Waiting for the first sample"),
   );
   metrics.forEach((_, i) =>
     set(
@@ -157,8 +169,8 @@
             latest.appeared[i] +
             " / −" +
             latest.disappeared[i] +
-            " vs prior"
-        : "No comparison",
+            tr(" vs prior")
+        : tr("No comparison"),
     ),
   );
   const charts = new Map();
@@ -169,13 +181,13 @@
       chart?.dispose();
       charts.delete(id);
       node.classList.add("empty-graph");
-      set(id, latest ? "No matching observations" : "No samples yet");
+      set(id, latest ? tr("No matching observations") : tr("No samples yet"));
       return;
     }
     if (!chart) {
       node.replaceChildren();
       node.classList.remove("empty-graph");
-      chart = echarts.init(node);
+      chart = echarts.init(node, null, { locale: zh ? "ZH" : "EN" });
       charts.set(id, chart);
     }
     chart.setOption(
@@ -195,7 +207,7 @@
   );
   for (const id of ["trend", "bars", "types", "ports"]) resize.observe($(id));
 
-  const params = new URLSearchParams(location.hash.slice(1));
+  const params = new URLSearchParams(previous.params ?? location.hash.slice(1));
   let minutes = [1, 5].includes(Number(params.get("min")))
     ? Number(params.get("min"))
     : 0;
@@ -209,17 +221,19 @@
     (_, i) => !params.get("hide")?.includes(String(i)),
   );
   if (!enabled.some(Boolean)) enabled.fill(true);
-  function persist() {
+  function chartSettings() {
     const hide = enabled.map((yes, i) => (yes ? "" : i)).join("");
     // Store only public chart controls, never paths or process identities.
-    const query = new URLSearchParams({
+    return new URLSearchParams({
       min: minutes,
       mode: mode.value,
       rank: rank.value,
       hide,
     });
+  }
+  function persist() {
     try {
-      history.replaceState(null, "", "#" + query);
+      history.replaceState(history.state, "", "#" + chartSettings());
     } catch {}
   }
   metrics.forEach(([, label], i) => {
@@ -257,8 +271,8 @@
       set(
         "readout",
         total
-          ? "Waiting for a snapshot."
-          : "Changes require two consecutive complete snapshots.",
+          ? tr("Waiting for a snapshot.")
+          : tr("Changes require two consecutive complete snapshots."),
       );
       $("trend").onkeydown = null;
       return;
@@ -411,11 +425,11 @@
     options.push(ids);
     parent.append(opt);
   }
-  scope.append(new Option("All programs", "0"));
+  scope.append(new Option(tr("All programs"), "0"));
   const byName = document.createElement("optgroup"),
     byPid = document.createElement("optgroup");
-  byName.label = "Programs";
-  byPid.label = "Process IDs";
+  byName.label = tr("Programs");
+  byPid.label = tr("Process IDs");
   for (const group of programs.values()) {
     group.index = options.length;
     choice(byName, group.name + " (" + group.processes + ")", group.ids);
@@ -481,14 +495,15 @@
   const fileType = (path) => {
     const file = path.split("/").pop(),
       dot = file.lastIndexOf(".");
-    if (dot === 0) return "Dotfiles";
-    if (dot < 0 || dot === file.length - 1) return "No extension";
+    if (dot === 0) return tr("Dotfiles");
+    if (dot < 0 || dot === file.length - 1) return tr("No extension");
     const ext = file.slice(dot + 1);
     return /^[a-z0-9_+-]{1,12}$/i.test(ext)
       ? "." + ext.toLowerCase()
-      : "Other suffixes";
+      : tr("Other suffixes");
   };
-  const port = (peer) => "Port " + (peer.match(/:(\d+)$/)?.[1] || "unknown");
+  const port = (peer) =>
+    tr("Port ") + (peer.match(/:(\d+)$/)?.[1] || tr("unknown"));
   let frozen = false;
   let selected = null;
   const inScope = ([pid]) =>
@@ -505,7 +520,7 @@
     if (groups.length > 6) {
       const rest = groups.splice(5);
       groups.push({
-        name: "Other",
+        name: tr("Other"),
         value: rest.reduce((sum, g) => sum + g.value, 0),
         labels: new Set(rest.map((g) => g.name)),
       });
@@ -513,16 +528,17 @@
     const legend = $(listId);
     legend.replaceChildren();
     legend.hidden = !groups.length;
-    function pick(i) {
+    function pick(i, scroll = true) {
       const group = groups[i];
       selected = {
         index,
+        position: i,
         label: group.name,
         matches: ([, value]) => group.labels.has(groupBy(value)),
       };
       evidence();
       $("rows").children[index].open = true;
-      $("evidence").scrollIntoView();
+      if (scroll) $("evidence").scrollIntoView();
     }
     draw(
       id,
@@ -550,6 +566,10 @@
       },
       pick,
     );
+    if (previous.selection?.index === index) {
+      pick(previous.selection.position, false);
+      previous.selection = null;
+    }
     groups.forEach(({ name, value }, i) => {
       const b = text("button", "");
       const mark = text("i", "");
@@ -581,32 +601,38 @@
         );
     section(
       0,
-      "Open files",
-      "Each path is counted once per process. Open files may never be read.",
-      ["Program", "PID", "File"],
+      tr("Open files"),
+      tr(
+        "Each path is counted once per process. Open files may never be read.",
+      ),
+      [tr("Program"), "PID", tr("File")],
       entries(filter(files, 0)),
     );
     section(
       1,
-      "TCP endpoints",
-      "One entry per process and peer. A connection cannot establish an upload.",
-      ["Program", "PID", "Peer"],
+      tr("TCP endpoints"),
+      tr(
+        "One entry per process and peer. A connection cannot establish an upload.",
+      ),
+      [tr("Program"), "PID", tr("Peer")],
       entries(filter(peers, 1)),
     );
     section(
       2,
-      "Running processes",
-      "Programs visible in the latest snapshot.",
-      ["Program", "PID", "Parent PID"],
+      tr("Running processes"),
+      tr("Programs visible in the latest snapshot."),
+      [tr("Program"), "PID", tr("Parent PID")],
       members
         .filter(inScope)
         .map(([pid, [name, parent]]) => [name, pid, parent]),
     );
     section(
       3,
-      "Newly visible files",
-      "All programs · Up to 12 recent appearances, independent of snapshot filters.",
-      ["Local time", "Program", "File"],
+      tr("Newly visible files"),
+      tr(
+        "All programs · Up to 12 recent appearances, independent of snapshot filters.",
+      ),
+      [tr("Local time"), tr("Program"), tr("File")],
       recent.map(([at, name, path]) => [time(at), name, path]),
     );
   }
@@ -619,8 +645,8 @@
       set(
         "note",
         scope.value !== "0"
-          ? "Refresh paused · Reset to follow live"
-          : "Refresh pauses while inspecting details",
+          ? tr("Refresh paused · Reset to follow live")
+          : tr("Refresh pauses while inspecting details"),
       );
   }
   $("clear").onclick = () => {
@@ -641,17 +667,26 @@
   function activitySummary(r) {
     const a = r.activity;
     $("brief").hidden = false;
-    const count = (n, label) => n + " " + label + (n === 1 ? "" : "s");
+    const units = {
+      "complete sample": "次完整采样",
+      "child program": "个子程序",
+      "outside path": "条工作区外路径",
+      "TCP peer": "个 TCP 对端",
+      "sensitive path observation": "条敏感路径记录",
+      case: "条记录",
+    };
+    const count = (n, label) =>
+      zh ? n + " " + units[label] : n + " " + label + (n === 1 ? "" : "s");
     const missing =
       a.gaps || data.state === "Unavailable" || r.incomplete || r.unavailable;
     set(
       "coverage",
       a.date +
-        " · Since " +
+        (zh ? " · 开始于 " : " · Since ") +
         time(a.since) +
         " · " +
         count(a.samples, "complete sample") +
-        (missing ? " · Gaps in coverage" : ""),
+        (missing ? tr(" · Gaps in coverage") : ""),
     );
     const discoveries = [
       [a.programs, "child program"],
@@ -661,23 +696,36 @@
       .filter(([n]) => n)
       .map(([n, label]) => count(n, label));
     const summary = discoveries.length
-      ? "New for the monitored agents — " +
-        new Intl.ListFormat("en").format(discoveries) +
-        "."
-      : "No new child programs, outside paths or TCP peers recorded against the baseline.";
+      ? zh
+        ? "与基线相比，新发现 " +
+          new Intl.ListFormat("zh-CN").format(discoveries) +
+          "。"
+        : "New for the monitored agents — " +
+          new Intl.ListFormat("en").format(discoveries) +
+          "."
+      : tr(
+          "No new child programs, outside paths or TCP peers recorded against the baseline.",
+        );
     let note = a.matches
-      ? count(a.matches, "sensitive path observation") + "."
-      : "No sensitive paths matched in complete samples.";
+      ? zh
+        ? "共匹配 " + count(a.matches, "sensitive path observation") + "。"
+        : count(a.matches, "sensitive path observation") + "."
+      : tr("No sensitive paths matched in complete samples.");
     if (a.linked)
-      note +=
-        " In " +
-        count(a.linked, "case") +
-        ", a TCP peer appeared on the same process within 30 seconds.";
+      note += zh
+        ? "其中有 " +
+          a.linked +
+          " 条记录显示，同一进程在随后 30 秒内出现了新的 TCP 对端。"
+        : " In " +
+          count(a.linked, "case") +
+          ", a TCP peer appeared on the same process within 30 seconds.";
     set(
       "daily",
       a.samples
         ? summary + " " + note
-        : "Waiting for a complete snapshot. Current file matches may be incomplete.",
+        : tr(
+            "Waiting for a complete snapshot. Current file matches may be incomplete.",
+          ),
     );
     // Lead with a concrete observation. Keep stale, paused and error messages.
     if (
@@ -695,10 +743,15 @@
       if (trace) {
         const [name, pid] = trace.chain[trace.chain.length - 1];
         const follow = trace.peer
-          ? " A TCP peer appeared " +
-            ((trace.peer[0] - trace.at) / 1000).toFixed(1) +
-            " seconds later. This does not confirm a transfer."
-          : " Inspect Sensitive paths to see why it matched. An open file alone cannot confirm a read.";
+          ? zh
+            ? ((trace.peer[0] - trace.at) / 1000).toFixed(1) +
+              " 秒后出现了新的 TCP 对端。仅凭这一点无法确认发生了传输。"
+            : " A TCP peer appeared " +
+              ((trace.peer[0] - trace.at) / 1000).toFixed(1) +
+              " seconds later. This does not confirm a transfer."
+          : tr(
+              " Inspect Sensitive paths to see why it matched. An open file alone cannot confirm a read.",
+            );
         set(
           "summary",
           time(trace.at) +
@@ -706,14 +759,14 @@
             name +
             " (PID " +
             pid +
-            ") had a file open that matched a sensitive path rule." +
+            tr(") had a file open that matched a sensitive path rule.") +
             follow,
         );
       } else if (latest) {
         const what = {
-          peer: " had a newly observed TCP peer.",
-          outside: " had a newly observed file open outside the workspace.",
-          program: " appeared as a new child program.",
+          peer: tr(" had a newly observed TCP peer."),
+          outside: tr(" had a newly observed file open outside the workspace."),
+          program: tr(" appeared as a new child program."),
         };
         set(
           "summary",
@@ -726,13 +779,17 @@
             latest.pid +
             ")" +
             what[latest.kind] +
-            " See Activity review for the process chain.",
+            tr(" See Activity review for the process chain."),
         );
       }
     }
     const caps =
       a.matches > a.traces.length
-        ? " Only the latest " + a.traces.length + " observations are retained."
+        ? zh
+          ? "仅保留最近 " + a.traces.length + " 条记录。"
+          : " Only the latest " +
+            a.traces.length +
+            " observations are retained."
         : "";
     const roots = new Set(r.profiles.flatMap((p) => p.roots));
     function currentChain(pid) {
@@ -752,25 +809,31 @@
     const panels = {
       sensitive: [
         a.matches,
-        "Sensitive path observations",
-        "Matched by path only. A file may already have been open at startup or after a sampling gap. No file contents were inspected." +
-          caps,
+        tr("Sensitive path observations"),
+        tr(
+          "Matched by path only. A file may already have been open at startup or after a sampling gap. No file contents were inspected.",
+        ) + caps,
       ],
       linked: [
         a.linked,
-        "Open file followed by a TCP peer",
-        "A later sample showed a newly visible peer on the same process within 30 seconds. Check whether both belong to the task. Timing cannot establish a read, a transfer or its direction." +
-          caps,
+        tr("Open file followed by a TCP peer"),
+        tr(
+          "A later sample showed a newly visible peer on the same process within 30 seconds. Check whether both belong to the task. Timing cannot establish a read, a transfer or its direction.",
+        ) + caps,
       ],
       current: [
         a.current.length,
-        "Sensitive paths open now",
-        "One entry per process and matching path in the latest snapshot. Names can suggest sensitive data but cannot confirm it.",
+        tr("Sensitive paths open now"),
+        tr(
+          "One entry per process and matching path in the latest snapshot. Names can suggest sensitive data but cannot confirm it.",
+        ),
       ],
       processes: [
         Object.keys(processes).length,
-        "Process chains",
-        "Latest snapshot · Parent to child, with process IDs. Each row ends at one observed process. Shared processes may serve other tasks.",
+        tr("Process chains"),
+        tr(
+          "Latest snapshot · Parent to child, with process IDs. Each row ends at one observed process. Shared processes may serve other tasks.",
+        ),
       ],
     };
     const buttons = Array.from($("chain-tabs").children);
@@ -783,10 +846,10 @@
       set(
         "trace-status",
         active
-          ? "Refresh paused while inspecting"
+          ? tr("Refresh paused while inspecting")
           : a.linked
-            ? "Review timing · No transfer confirmed"
-            : "Path rules · Local analysis",
+            ? tr("Review timing · No transfer confirmed")
+            : tr("Path rules · Local analysis"),
       );
       if (!active) return;
       const [, title, help] = panels[active];
@@ -812,15 +875,15 @@
             const [index, hint] = entry,
               [pid, path] = files[index];
             row.append(
-              text("b", hint),
+              text("b", tr(hint)),
               text("small", chainText(currentChain(pid))),
               text("code", path),
             );
           } else {
             row.append(
-              text("b", entry.hint),
+              text("b", tr(entry.hint)),
               text("small", chainText(entry.chain)),
-              text("code", time(entry.at) + "   Open file · " + entry.path),
+              text("code", time(entry.at) + tr("   Open file · ") + entry.path),
             );
             if (entry.peer) {
               const [at, peer] = entry.peer;
@@ -828,11 +891,11 @@
                 text(
                   "code",
                   time(at) +
-                    "   TCP peer · " +
+                    tr("   TCP peer · ") +
                     peer +
                     "   (+" +
                     ((at - entry.at) / 1000).toFixed(1) +
-                    " s)",
+                    tr(" s)"),
                   "follow-up",
                 ),
               );
@@ -845,7 +908,11 @@
       }
       if (!entries.length)
         list.append(
-          text("p", "No matching observations in this view.", "empty-review"),
+          text(
+            "p",
+            tr("No matching observations in this view."),
+            "empty-review",
+          ),
         );
       $("trace-more").onclick = appendRows;
       appendRows();
@@ -855,58 +922,73 @@
       b.onclick = () => show(b.value);
     }
     $("close-traces").onclick = () => show(null);
-    show(null);
+    show(previous.trace || null);
   }
   function monitorHealth(h) {
     if (!h) return;
     $("health").hidden = false;
     const duration = (ms) =>
-      ms >= 60000
-        ? Math.floor(ms / 60000) + "m " + Math.floor((ms % 60000) / 1000) + "s"
-        : (ms / 1000).toFixed(1) + "s";
+      zh
+        ? ms >= 60000
+          ? Math.floor(ms / 60000) +
+            " 分 " +
+            Math.floor((ms % 60000) / 1000) +
+            " 秒"
+          : (ms / 1000).toFixed(1) + " 秒"
+        : ms >= 60000
+          ? Math.floor(ms / 60000) +
+            "m " +
+            Math.floor((ms % 60000) / 1000) +
+            "s"
+          : (ms / 1000).toFixed(1) + "s";
     const missing =
       h.gap_ms + (h.open ? Math.max(0, data.at - h.open.from) : 0);
     const span = h.continuous_ms + missing;
     const rate = span
-      ? ((100 * h.continuous_ms) / span).toFixed(1) + "% continuity"
-      : "Collecting";
+      ? ((100 * h.continuous_ms) / span).toFixed(1) +
+        (zh ? "% 采样连续率" : "% continuity")
+      : tr("Collecting");
     set(
       "continuity",
-      rate +
-        " · " +
-        h.gaps +
-        " gap" +
-        (h.gaps === 1 ? "" : "s") +
-        " · " +
-        duration(missing) +
-        " unverified",
+      zh
+        ? rate + " · " + h.gaps + " 次中断 · " + duration(missing) + " 未覆盖"
+        : rate +
+            " · " +
+            h.gaps +
+            " gap" +
+            (h.gaps === 1 ? "" : "s") +
+            " · " +
+            duration(missing) +
+            " unverified",
     );
     set(
       "health-stats",
-      "This run · " +
+      tr("This run · ") +
         h.complete +
-        " complete · " +
+        tr(" complete · ") +
         h.partial +
-        " partial · " +
+        tr(" partial · ") +
         h.failed +
-        " failed · Last complete " +
+        tr(" failed · Last complete ") +
         (h.last_complete
-          ? new Date(h.last_complete).toLocaleString("en-GB")
+          ? new Date(h.last_complete).toLocaleString(locale)
           : "—"),
     );
     const list = $("interruptions");
     if (h.gaps)
-      list.append(text("p", "Latest interruptions · First observed reason"));
+      list.append(
+        text("p", tr("Latest interruptions · First observed reason")),
+      );
     for (const g of [...(h.open ? [h.open] : []), ...h.recent]) {
       const row = text("div", "", "line");
       row.append(
         text(
           "small",
-          new Date(g.from).toLocaleString("en-GB") +
+          new Date(g.from).toLocaleString(locale) +
             " → " +
-            (h.open === g ? "ongoing" : time(g.to)),
+            (h.open === g ? tr("ongoing") : time(g.to)),
         ),
-        text("span", g.reason),
+        text("span", tr(g.reason)),
         text(
           "b",
           duration(Math.max(0, (h.open === g ? data.at : g.to) - g.from)),
@@ -930,15 +1012,18 @@
     const revoke = Object.hasOwn(controls.rules, id);
     const button = text(
       "button",
-      revoke ? "Undo trust" : "Trust exact file",
+      revoke ? tr("Undo trust") : tr("Trust exact file"),
       "quiet trust",
     );
     button.title = revoke
-      ? "Resume future collection"
-      : "Exclude only this executable and exact path from future samples";
+      ? tr("Resume future collection")
+      : tr("Exclude only this executable and exact path from future samples");
     button.onclick = async () => {
       if (updating) return;
       updating = true;
+      $("language")
+        .querySelectorAll("button")
+        .forEach((b) => (b.disabled = true));
       button.disabled = true;
       try {
         const action = revoke ? "undo" : "trust";
@@ -958,9 +1043,12 @@
         else controls.rules[id] = Date.now();
         refresh();
       } catch {
-        button.textContent = "Not confirmed · Reload to check";
+        button.textContent = tr("Not confirmed · Reload to check");
       } finally {
         updating = false;
+        $("language")
+          .querySelectorAll("button")
+          .forEach((b) => (b.disabled = false));
       }
     };
     return button;
@@ -968,9 +1056,9 @@
   // Only collapse low-priority file bursts in the very same process sample.
   function routineFolder(path) {
     if (/^\/(?:private\/)?(?:tmp|var\/(?:tmp|folders))\//.test(path))
-      return "Temporary files";
+      return tr("Temporary files");
     if (/^\/(?:Users\/[^/]+\/)?Library\/Caches\//.test(path))
-      return "Cache files";
+      return tr("Cache files");
     return null;
   }
   function reviewGroups(r) {
@@ -994,10 +1082,14 @@
         (escalated ? 1 : 0);
       rows.set(id, {
         level: escalated ? 0 : 1,
-        title: t.hint,
+        title: tr(t.hint),
         help: t.peer
-          ? "A TCP peer appeared on the same process within 30 seconds. Check both observations. Timing alone cannot confirm a transfer."
-          : "Check whether the task needs this file. A name match cannot confirm a read.",
+          ? tr(
+              "A TCP peer appeared on the same process within 30 seconds. Check both observations. Timing alone cannot confirm a transfer.",
+            )
+          : tr(
+              "Check whether the task needs this file. A name match cannot confirm a read.",
+            ),
         entries: [
           {
             id: event,
@@ -1019,24 +1111,28 @@
         : i.id;
       const labels = {
         outside: [
-          "Outside workspace",
-          "Check whether this task needs a file in another directory.",
+          tr("Outside workspace"),
+          tr("Check whether this task needs a file in another directory."),
         ],
         peer: [
-          "New TCP peer",
-          "Check whether this service is expected. An address can change for a familiar service.",
+          tr("New TCP peer"),
+          tr(
+            "Check whether this service is expected. An address can change for a familiar service.",
+          ),
         ],
         program: [
-          "New child program",
-          "Check whether the task needs this executable.",
+          tr("New child program"),
+          tr("Check whether the task needs this executable."),
         ],
       };
       if (!rows.has(k))
         rows.set(k, {
           level,
-          title: i.hint || folder || labels[i.kind][0],
+          title: tr(i.hint) || folder || labels[i.kind][0],
           help: folder
-            ? "Grouped by process and sample. Inspect paths before trusting a file."
+            ? tr(
+                "Grouped by process and sample. Inspect paths before trusting a file.",
+              )
             : labels[i.kind][1],
           entries: [],
         });
@@ -1046,6 +1142,7 @@
       (a, b) => a.level - b.level || b.entries[0].at - a.entries[0].at,
     );
   }
+  let reviewState = previous.review;
   function reviewActivity(r) {
     if (r.activity) activitySummary(r);
     $("review").hidden = $("review-link").hidden = false;
@@ -1056,6 +1153,7 @@
     } catch {
       /* Local file storage may be disabled. */
     }
+    if (reviewState) saved = reviewState;
     const groups = reviewGroups(r);
     const done = new Set(
       groups
@@ -1063,7 +1161,12 @@
         .filter((i) => Array.isArray(saved.done) && saved.done.includes(i.id))
         .map((i) => i.id),
     );
-    const levels = ["High priority", "Needs attention", "Unusual", "Routine"];
+    const levels = [
+      tr("High priority"),
+      tr("Needs attention"),
+      tr("Unusual"),
+      tr("Routine"),
+    ];
     let tab = ["reviewed", "routine", "outside"].includes(saved.tab)
       ? saved.tab
       : "pending";
@@ -1085,10 +1188,15 @@
       box.replaceChildren();
       if (!controls) return;
       box.append(
-        text("b", "Exact file rules · " + Object.keys(controls.rules).length),
+        text(
+          "b",
+          tr("Exact file rules · ") + Object.keys(controls.rules).length,
+        ),
         text(
           "p",
-          "Rules match one executable path and one file path. Rule fingerprints are stored locally. Sensitive matches are ineligible.",
+          tr(
+            "Rules match one executable path and one file path. Rule fingerprints are stored locally. Sensitive matches are ineligible.",
+          ),
         ),
       );
       for (const [id, at] of Object.entries(controls.rules)) {
@@ -1096,7 +1204,7 @@
         row.append(
           text(
             "small",
-            id.slice(0, 10) + " · " + new Date(at).toLocaleString("en-GB"),
+            id.slice(0, 10) + " · " + new Date(at).toLocaleString(locale),
           ),
         );
         const undo = trustButton(id, render);
@@ -1116,7 +1224,7 @@
         line.append(
           text(
             "code",
-            time(entry.peer[0]) + " · TCP peer " + entry.peer[1],
+            time(entry.peer[0]) + tr(" · TCP peer ") + entry.peer[1],
             "follow-up",
           ),
         );
@@ -1137,7 +1245,7 @@
             (items.length > 1 ? " × " + items.length : ""),
           "priority-" + group.level,
         ),
-        text("time", new Date(first.at).toLocaleString("en-GB")),
+        text("time", new Date(first.at).toLocaleString(locale)),
       );
       info.append(
         title,
@@ -1148,7 +1256,14 @@
       );
       if (items.length > 1) {
         const detail = text("details", "", "bundle");
-        detail.append(text("summary", "Inspect " + items.length + " paths"));
+        detail.append(
+          text(
+            "summary",
+            zh
+              ? "查看 " + items.length + " 条路径"
+              : "Inspect " + items.length + " paths",
+          ),
+        );
         for (const item of items) detail.append(fileRow(item));
         info.append(detail);
       } else info.append(fileRow(first));
@@ -1156,7 +1271,7 @@
       row.append(info);
       const action = text(
         "button",
-        tab === "reviewed" ? "Undo" : "Mark reviewed",
+        tab === "reviewed" ? tr("Undo") : tr("Mark reviewed"),
         "quiet",
       );
       action.onclick = () => {
@@ -1229,24 +1344,39 @@
       }
       set(
         "discovered",
-        (r.total > r.items.length ? "Latest " + r.items.length + " of " : "") +
-          r.total +
-          " discoveries this run",
+        zh
+          ? "本次新发现 " +
+              r.total +
+              " 条" +
+              (r.total > r.items.length
+                ? " · 显示最近 " + r.items.length + " 条"
+                : "")
+          : (r.total > r.items.length
+              ? "Latest " + r.items.length + " of "
+              : "") +
+              r.total +
+              " discoveries this run",
       );
       set(
         "review-help",
         outside
           ? r.workspaces.length
-            ? "Latest snapshot · One entry per process and open path."
-            : "Start with --workspace to check project boundaries."
+            ? tr("Latest snapshot · One entry per process and open path.")
+            : tr("Start with --workspace to check project boundaries.")
           : tab === "routine"
-            ? "Temporary and cache paths, grouped per process and sample. These are still recorded."
+            ? tr(
+                "Temporary and cache paths, grouped per process and sample. These are still recorded.",
+              )
             : tab === "reviewed"
-              ? "Reviewed in this tab. Undo returns a group to its previous priority."
+              ? tr(
+                  "Reviewed in this tab. Undo returns a group to its previous priority.",
+                )
               : filter !== null
                 ? levels[filter] +
-                  " only · Select Needs review to see all priorities."
-                : "Prioritized groups from recent discoveries and sensitive path observations. Routine groups are separate.",
+                  tr(" only · Select Needs review to see all priorities.")
+                : tr(
+                    "Prioritized groups from recent discoveries and sensitive path observations. Routine groups are separate.",
+                  ),
       );
       const list = $("findings");
       list.replaceChildren();
@@ -1272,21 +1402,21 @@
           text(
             "div",
             outside
-              ? "No outside files in this snapshot."
+              ? tr("No outside files in this snapshot.")
               : tab === "reviewed"
-                ? "No items reviewed in this tab."
+                ? tr("No items reviewed in this tab.")
                 : tab === "routine"
-                  ? "No unreviewed routine groups."
+                  ? tr("No unreviewed routine groups.")
                   : filter !== null
-                    ? "No unreviewed items at this priority."
-                    : "No new observations awaiting review.",
+                    ? tr("No unreviewed items at this priority.")
+                    : tr("No new observations awaiting review."),
             "empty-review",
           ),
         );
       if (!size && tab === "pending" && r.outside.length) {
         const inspect = text(
           "button",
-          "Inspect open files outside the workspace →",
+          tr("Inspect open files outside the workspace →"),
           "quiet",
         );
         inspect.onclick = () =>
@@ -1295,21 +1425,23 @@
       }
       $("more").hidden = size <= limit;
       let note = outside
-        ? "An open file does not confirm a read."
-        : "Review marks stay in this tab. They do not change the allowlist.";
+        ? tr("An open file does not confirm a read.")
+        : tr(
+            "Review marks stay in this tab. They do not change the allowlist.",
+          );
+      reviewState = { done: [...done], tab, filter, period, limit };
       try {
-        sessionStorage.setItem(
-          storageKey,
-          JSON.stringify({ done: [...done], tab, filter, period, limit }),
-        );
+        sessionStorage.setItem(storageKey, JSON.stringify(reviewState));
       } catch {
-        note = "Tab storage unavailable. Review marks reset on reload.";
+        note = tr("Tab storage unavailable. Review marks reset on reload.");
       }
       set(
         "review-note",
         note +
           (controls
-            ? " Trust excludes this exact file for this executable from future samples. Undo in Allowlist."
+            ? tr(
+                " Trust excludes this exact file for this executable from future samples. Undo in Allowlist.",
+              )
             : ""),
       );
       for (const b of $("range").children)
@@ -1318,21 +1450,25 @@
       panel.replaceChildren();
       set(
         "baseline-help",
-        "Latest snapshot / active-minute average · " +
-          (r.persistent ? "Saved locally" : "This run only"),
+        tr("Latest snapshot / active-minute average · ") +
+          (r.persistent ? tr("Saved locally") : tr("This run only")),
       );
       const warning = r.incomplete
-        ? "Incomplete snapshot. Learning skipped."
+        ? tr("Incomplete snapshot. Learning skipped.")
         : r.unavailable
-          ? "Baseline unavailable. New observations could not be checked."
+          ? tr("Baseline unavailable. New observations could not be checked.")
           : "";
       if (warning) {
         panel.append(text("div", warning, "empty-review"));
         if (!outside)
-          set("review-help", warning + " Showing previous discoveries.");
+          set("review-help", warning + tr(" Showing previous discoveries."));
       } else if (!r.profiles.length)
         panel.append(
-          text("div", "Waiting for a complete agent snapshot.", "empty-review"),
+          text(
+            "div",
+            tr("Waiting for a complete agent snapshot."),
+            "empty-review",
+          ),
         );
       for (const profile of r.profiles) {
         const w = profile[period],
@@ -1344,34 +1480,44 @@
             profile.agent +
               (profile.roots.length === 1
                 ? " · PID " + profile.roots[0]
-                : " · " + profile.roots.length + " instances"),
+                : " · " + profile.roots.length + tr(" instances")),
           ),
           text(
             "small",
-            w.days +
-              " of " +
-              (period === "week" ? 7 : 30) +
-              " days · " +
-              w.samples +
-              " min",
+            zh
+              ? "覆盖 " +
+                  w.days +
+                  " / " +
+                  (period === "week" ? 7 : 30) +
+                  " 天 · " +
+                  w.samples +
+                  " 分钟"
+              : w.days +
+                  " of " +
+                  (period === "week" ? 7 : 30) +
+                  " days · " +
+                  w.samples +
+                  " min",
           ),
         );
-        ["Processes", "Open files", "TCP peers"].forEach((label, i) => {
-          const cell = text("div", "");
-          cell.append(
-            text("p", label),
-            text("b", profile.counts[i]),
-            text("small", " / " + w.mean[i].toFixed(1)),
-          );
-          stats.append(cell);
-        });
+        [tr("Processes"), tr("Open files"), tr("TCP peers")].forEach(
+          (label, i) => {
+            const cell = text("div", "");
+            cell.append(
+              text("p", label),
+              text("b", profile.counts[i]),
+              text("small", " / " + w.mean[i].toFixed(1)),
+            );
+            stats.append(cell);
+          },
+        );
         panel.append(header, stats);
       }
       set(
         "boundary",
         r.workspaces.length
-          ? "Workspace · " + r.workspaces.join(" · ")
-          : "Workspace boundary off",
+          ? tr("Workspace · ") + r.workspaces.join(" · ")
+          : tr("Workspace boundary off"),
       );
     }
     for (const b of $("inbox").children)
@@ -1390,6 +1536,7 @@
     render();
   }
   if (data.review) reviewActivity(data.review);
+  scope.value = previous.scope || "0";
   trend();
   ranking();
   updateScope();
@@ -1400,11 +1547,17 @@
       return;
     }
     frozen = true;
-    set("refresh", "Resume live");
-    set("note", "View frozen · Collection continues independently");
+    set("refresh", tr("Resume live"));
+    set("note", tr("View frozen · Collection continues independently"));
   };
+  if (previous.frozen) $("refresh").onclick();
+  if (previous.expanded) {
+    const details = document.querySelectorAll("details");
+    for (const i of previous.expanded) if (details[i]) details[i].open = true;
+  }
+  let timer;
   if (live || (data.state && remaining > 0))
-    setInterval(() => {
+    timer = setInterval(() => {
       if (
         !frozen &&
         !updating &&
@@ -1418,4 +1571,20 @@
       )
         location.reload();
     }, 4000);
-})();
+  return () => {
+    clearInterval(timer);
+    resize.disconnect();
+    charts.forEach((chart) => chart.dispose());
+    return {
+      params: chartSettings(),
+      scope: scope.value,
+      selection: selected,
+      frozen,
+      review: reviewState,
+      trace: $("chain-tabs").querySelector('[aria-expanded="true"]')?.value,
+      expanded: Array.from(document.querySelectorAll("details")).flatMap(
+        (el, i) => (el.open ? [i] : []),
+      ),
+    };
+  };
+});

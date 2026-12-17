@@ -63,6 +63,8 @@ Keep the dashboard private because it includes readable workspace paths and
 recent discoveries. The optional baseline file stores counts and unsalted
 digests. Someone with the file can test guesses about known paths or addresses.
 Browser tab storage holds review IDs and display preferences only.
+The dashboard and evidence report save the language preference (`en` or
+`zh-CN`) under `flowveil-language` in browser local storage when available.
 
 The macOS monitor classifies path names after file exclusions. Its local
 summary and time correlations are separate from the measured-read audit

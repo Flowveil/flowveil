@@ -137,9 +137,9 @@ function watchFixture(root, repository) {
       resource: "/private/var/folders/xx/T/test-" + i,
     });
   frame.review.activity.outside += 14;
-  const js = source("watch.js"),
+  const js = ["locale.js", "zh-CN.js", "watch.js"].map(source).join("\n"),
     charts = source("echarts.min.js"),
-    css = source("watch.css");
+    css = source("watch.css") + "\n" + source("locale.css");
   const hash = (s) =>
     "sha256-" + crypto.createHash("sha256").update(s).digest("base64");
   const html = source("watch.html")
@@ -153,7 +153,33 @@ function watchFixture(root, repository) {
       `<style>${css}</style><script id="evidence-data" type="application/json">${JSON.stringify(frame)}</script><script>${charts}</script><script>${js}</script></body></html>`,
   );
 }
+async function language(page, lang) {
+  await page.locator('#language button[lang="' + lang + '"]').click();
+  assert.equal(await page.locator("html").getAttribute("lang"), lang);
+  assert.equal(
+    await page.locator('#language [aria-pressed="true"]').getAttribute("lang"),
+    lang,
+  );
+}
+
 async function checkWatchCharts(page) {
+  assert.equal(await page.locator("html").getAttribute("lang"), "en");
+  const original = await page.locator("#evidence-data").textContent();
+  await language(page, "zh-CN");
+  assert.equal(await page.locator("#state").innerText(), "采样中");
+  assert.match(await page.locator("#daily").innerText(), /敏感路径/);
+  assert.match(await page.locator("#continuity").innerText(), /采样连续率/);
+  await page.locator("#policy").click();
+  assert.match(await page.locator("#rules").innerText(), /白名单/);
+  await page.locator("#rules button").click();
+  await page.reload();
+  assert.equal(await page.locator("html").getAttribute("lang"), "zh-CN");
+  await page.locator('#chain-tabs [value="linked"]').click();
+  assert.match(await page.locator("#trace-list").innerText(), /自定义敏感路径/);
+  await language(page, "en");
+  assert(await page.locator("#trace-panel").isVisible());
+  await page.locator("#close-traces").click();
+  assert.equal(await page.locator("#evidence-data").textContent(), original);
   assert.equal(await page.locator("canvas").count(), 4);
   assert.match(
     await page.locator("#daily").innerText(),
@@ -230,14 +256,27 @@ async function checkWatchCharts(page) {
   await page.locator("#port-list button").first().click();
   await page.waitForSelector("#rows details[open] td");
   assert.match(await page.locator("#rows details[open]").innerText(), /8080/);
+  await language(page, "zh-CN");
+  assert.equal(await page.locator("#mode").inputValue(), "appeared");
+  assert.equal(await page.locator("#rank").inputValue(), "files");
+  assert.match(
+    await page.locator("#scope option:checked").innerText(),
+    /helper · PID 102/,
+  );
+  await page.waitForSelector("#rows details[open] td");
+  assert.match(await page.locator("#rows details[open]").innerText(), /8080/);
+  assert.match(await page.locator("#readout").innerText(), /文件/);
+  await language(page, "en");
   await page.locator("#reset").click();
   assert.equal(await page.locator("#type-list button").count(), 2);
   await page.setViewportSize({ width: 390, height: 844 });
+  await language(page, "zh-CN");
   assert(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= innerWidth + 1,
     ),
   );
+  await language(page, "en");
   await page.setViewportSize({ width: 1280, height: 960 });
 }
 
@@ -420,6 +459,18 @@ async function main() {
       .getByRole("button", { name: "Inspect evidence", exact: true })
       .click();
     assert.equal(await page.locator(".evidence-card").count(), 2);
+    const evidence = await page.locator("#evidence-data").textContent();
+    await language(page, "zh-CN");
+    assert.equal(
+      await page.locator(".finding-details").first().isVisible(),
+      true,
+    );
+    assert.match(
+      await page.locator(".finding-summary").first().innerText(),
+      /敏感文件/,
+    );
+    assert.equal(await page.locator("#evidence-data").textContent(), evidence);
+    await language(page, "en");
     await page
       .getByRole("button", { name: "Inspect metadata", exact: true })
       .first()
@@ -447,6 +498,14 @@ async function main() {
     await page.waitForFunction(
       () => document.querySelectorAll("#timeline-rows tr").length === 1,
     );
+    await language(page, "zh-CN");
+    assert.equal(
+      await page.locator("#search-filter").inputValue(),
+      "example.net",
+    );
+    assert.equal(await page.locator("#timeline-rows tr").count(), 1);
+    assert.match(await page.locator("#timeline-rows").innerText(), /网络连接/);
+    await language(page, "en");
     await page.locator("#kind-filter").selectOption("file.access");
     assert.equal(await page.locator("#timeline-rows tr").count(), 0);
     await page.locator("#reset-filters").click();
@@ -644,6 +703,25 @@ async function main() {
       ),
       rendered_rows: await page.locator("#timeline-rows tr").count(),
     };
+    // Local HTML files can run in browsers with storage disabled.
+    await page.addInitScript(() => {
+      Object.defineProperty(window, "localStorage", {
+        get() {
+          throw new DOMException("Storage disabled", "SecurityError");
+        },
+      });
+    });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open("sample.html");
+    await language(page, "zh-CN");
+    await page.reload();
+    assert.equal(await page.locator("html").getAttribute("lang"), "zh-CN");
+    assert(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth + 1,
+      ),
+    );
+    await language(page, "en");
     assert.deepEqual(errors, []);
     assert.deepEqual(requests, []);
     fs.writeFileSync(
@@ -661,6 +739,7 @@ async function main() {
             "inert untrusted markup",
             "exact u64 display",
             "mobile layout",
+            "English and Simplified Chinese with and without browser storage",
             "large recording pagination",
             "empty filtered cutoff context",
             "no HTTP requests",

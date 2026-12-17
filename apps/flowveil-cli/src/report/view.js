@@ -1,6 +1,6 @@
 // Licensed under the Apache License, Version 2.0.
 "use strict";
-(() => {
+mountViewer(({ zh, tr, previous }) => {
   const $ = (id) => document.getElementById(id);
   let largeIntegers = false;
   // Keep exact integer evidence even when a JSON u64 exceeds Number precision.
@@ -21,7 +21,7 @@
       },
     ),
   );
-  const state = {
+  const state = previous.state || {
     tab: data.findings.length
       ? "findings"
       : data.sensitive_reads.length
@@ -54,8 +54,8 @@
     );
   const count = (value) =>
     typeof value === "string" && /^\d+$/.test(value)
-      ? BigInt(value).toLocaleString("en-US")
-      : Number(value || 0).toLocaleString("en-US");
+      ? BigInt(value).toLocaleString(zh ? "zh-CN" : "en-US")
+      : Number(value || 0).toLocaleString(zh ? "zh-CN" : "en-US");
   const text = (tag, value, className) => {
     const node = document.createElement(tag);
     node.textContent = visible(value);
@@ -73,12 +73,16 @@
     String(path).split(/[\\/]/).filter(Boolean).pop() || String(path);
   const readableType = (event) =>
     ({
-      "file.access": `File ${event.attributes?.operation || "access"}`,
-      "network.connect": "Network connect",
-      "network.transfer": `Network ${event.attributes?.direction || "transfer"}`,
-      "process.exec": "Process exec",
-      "process.fork": "Process fork",
-      "process.exit": "Process exit",
+      "file.access": zh
+        ? "文件" + tr(event.attributes?.operation || "access")
+        : `File ${event.attributes?.operation || "access"}`,
+      "network.connect": tr("Network connect"),
+      "network.transfer": zh
+        ? "网络" + tr(event.attributes?.direction || "transfer")
+        : `Network ${event.attributes?.direction || "transfer"}`,
+      "process.exec": tr("Process exec"),
+      "process.fork": tr("Process fork"),
+      "process.exit": tr("Process exit"),
     })[event.event_type] || event.event_type;
   const time = (timestamp) => {
     const value = new Date(timestamp);
@@ -106,7 +110,9 @@
         event.process_instance_id,
         event.process?.pid,
         event.event_type,
+        readableType(event),
         event.outcome,
+        tr(event.outcome),
         event.source?.session_id,
       ].join(" ");
       const shown = visible(raw);
@@ -156,47 +162,65 @@
   $("generated-at").textContent = time(data.generated_at);
   $("report-subtitle").textContent = visible(
     recording
-      ? `${recording.capture.root_executable} · command and descendants`
+      ? zh
+        ? `${recording.capture.root_executable} · 命令及其后代进程`
+        : `${recording.capture.root_executable} · command and descendants`
       : data.policy.scope.application_id ||
-          "Imported observations · explicit audit scope",
+          tr("Imported observations · explicit audit scope"),
   );
   $("event-count").textContent = count(data.events.length);
   $("finding-count").textContent = count(data.findings.length);
   $("findings-tab-count").textContent = count(data.findings.length);
   $("reads-tab-count").textContent = count(data.sensitive_reads.length);
   $("process-count").textContent = count(processes.size);
-  $("footer-version").textContent =
-    `Report ${data.format_version} · ${count(data.events.length)} admitted events`;
+  $("footer-version").textContent = zh
+    ? `报告版本 ${data.format_version} · 共纳入 ${count(data.events.length)} 个事件`
+    : `Report ${data.format_version} · ${count(data.events.length)} admitted events`;
   const notices = [];
-  if (recording && recording.capture.stop_reason !== "exited") {
-    $("coverage-status").textContent =
-      `Cut off: ${recording.capture.stop_reason.replaceAll("_", " ")}`;
+  if (recording && recording.capture.stop_reason !== tr("exited")) {
+    $("coverage-status").textContent = zh
+      ? `采集中断 · ${tr(recording.capture.stop_reason)}`
+      : `Cut off: ${recording.capture.stop_reason.replaceAll("_", " ")}`;
     notices.push(
-      `Capture ended by ${recording.capture.stop_reason.replaceAll("_", " ")}.`,
+      zh
+        ? `采集结束原因是${tr(recording.capture.stop_reason)}。`
+        : `Capture ended by ${recording.capture.stop_reason.replaceAll("_", " ")}.`,
     );
   }
   if (recording?.capture.excluded_file_events)
     notices.push(
-      `${count(recording.capture.excluded_file_events)} file events excluded by the recording allowlist.`,
+      zh
+        ? `白名单排除了 ${count(recording.capture.excluded_file_events)} 个文件事件。`
+        : `${count(recording.capture.excluded_file_events)} file events excluded by the recording allowlist.`,
     );
   if (recording && BigInt(recording.capture.metadata_failures) > 0n)
     notices.push(
-      `${count(recording.capture.metadata_failures)} metadata observation(s) were omitted.`,
+      zh
+        ? `遗漏了 ${count(recording.capture.metadata_failures)} 条元数据记录。`
+        : `${count(recording.capture.metadata_failures)} metadata observation(s) were omitted.`,
     );
   if (BigInt(data.coverage.observed_sequence_gaps || 0) > 0n)
     notices.push(
-      `${count(data.coverage.observed_sequence_gaps)} observed sequence gap(s) remain relevant to this scope.`,
+      zh
+        ? `当前范围内发现 ${count(data.coverage.observed_sequence_gaps)} 个序列缺口。`
+        : `${count(data.coverage.observed_sequence_gaps)} observed sequence gap(s) remain relevant to this scope.`,
     );
   if (data.coverage.synthetic_events)
     notices.push(
-      `${count(data.coverage.synthetic_events)} event(s) are synthetic test evidence.`,
+      zh
+        ? `其中 ${count(data.coverage.synthetic_events)} 个事件来自模拟测试。`
+        : `${count(data.coverage.synthetic_events)} event(s) are synthetic test evidence.`,
     );
   if (!data.policy.sensitive_paths.length)
     notices.push(
-      "No explicit sensitive paths were configured; only imported sensitivity labels can match.",
+      tr(
+        "No explicit sensitive paths were configured; only imported sensitivity labels can match.",
+      ),
     );
   notices.push(
-    "Candidate findings show temporal correlation, not verified content transfer. No findings does not establish safety.",
+    tr(
+      "Candidate findings show temporal correlation, not verified content transfer. No findings does not establish safety.",
+    ),
   );
   $("coverage-notice").textContent = notices.join(" ");
 
@@ -217,14 +241,16 @@
     $(`${name}-previous`).disabled = state.pages[name] === 0;
     $(`${name}-next`).disabled = state.pages[name] >= last;
     $(`${name}-page`).textContent = items.length
-      ? `${count(start + 1)}–${count(Math.min(start + size, items.length))} of ${count(items.length)}`
-      : "0 results";
+      ? zh
+        ? `第 ${count(start + 1)}–${count(Math.min(start + size, items.length))} 条，共 ${count(items.length)} 条`
+        : `${count(start + 1)}–${count(Math.min(start + size, items.length))} of ${count(items.length)}`
+      : tr("0 results");
     return items.slice(start, start + size);
   }
   function showEvent(event) {
     $("event-dialog-title").textContent = visible(event.event_id);
     $("event-dialog-note").textContent = visible(
-      `${readableType(event)} · ${time(event.timestamp)}${largeIntegers ? ". Integers beyond JavaScript's exact range are shown as decimal strings." : ""}`,
+      `${readableType(event)} · ${time(event.timestamp)}${largeIntegers ? tr(". Integers beyond JavaScript's exact range are shown as decimal strings.") : ""}`,
     );
     $("event-json").textContent = jsonText(event);
     $("event-dialog").showModal();
@@ -261,7 +287,7 @@
     card.append(
       text(
         "p",
-        `${time(event.timestamp)} · ${event.outcome}${bytes !== undefined ? ` · ${count(bytes)} bytes` : ""}`,
+        `${time(event.timestamp)} · ${tr(event.outcome)}${bytes !== undefined ? (zh ? ` · ${count(bytes)} 字节` : ` · ${count(bytes)} bytes`) : ""}`,
       ),
     );
     card.append(
@@ -269,8 +295,8 @@
     );
     const actions = text("div", "", "actions");
     actions.append(
-      button("Inspect metadata", () => showEvent(event)),
-      button("View in timeline", () => focusEvent(event)),
+      button(tr("Inspect metadata"), () => showEvent(event)),
+      button(tr("View in timeline"), () => focusEvent(event)),
     );
     card.append(actions);
     return card;
@@ -281,31 +307,46 @@
     );
     const list = $("reads-list");
     list.replaceChildren();
-    $("reads-result-count").textContent = `${count(reads.length)} in this view`;
+    $("reads-result-count").textContent = zh
+      ? `当前视图共 ${count(reads.length)} 次敏感读取`
+      : `${count(reads.length)} in this view`;
     for (const read of page(reads, "reads")) {
       const event = eventById.get(read.event_id);
       const card = evidenceCard(
         event,
-        read.sensitivity_basis === "configured_path"
-          ? "Configured path"
-          : "Imported sensitivity label",
+        read.sensitivity_basis === tr("configured_path")
+          ? tr("Configured path")
+          : tr("Imported sensitivity label"),
       );
       card
         .querySelector(".resource")
         .after(
           text(
             "p",
-            `${read.application_id} · PID ${event.process?.pid ?? "unknown"}`,
+            `${read.application_id} · PID ${event.process?.pid ?? tr("unknown")}`,
           ),
-          text("p", `Session: ${read.session_id ?? "unknown"}`),
+          text(
+            "p",
+            zh
+              ? `会话 · ${read.session_id ?? tr("unknown")}`
+              : `Session: ${read.session_id ?? tr("unknown")}`,
+          ),
         );
       list.append(card);
     }
     $("reads-empty").hidden = reads.length !== 0;
     $("reads-empty").textContent = data.sensitive_reads.length
-      ? "No reads match these filters. Reset the view to see all sensitive reads."
-      : "No measured sensitive reads matched this policy. Check the timeline for opens or reads with missing byte counts.";
-    announce(`${reads.length} sensitive reads in this view`);
+      ? tr(
+          "No reads match these filters. Reset the view to see all sensitive reads.",
+        )
+      : tr(
+          "No measured sensitive reads matched this policy. Check the timeline for opens or reads with missing byte counts.",
+        );
+    announce(
+      zh
+        ? `当前视图共 ${reads.length} 次敏感读取`
+        : `${reads.length} sensitive reads in this view`,
+    );
   }
   function renderFindings() {
     const findings = data.findings.filter((finding) => {
@@ -323,6 +364,7 @@
         [
           finding.finding_id,
           finding.summary,
+          tr(finding.summary),
           finding.application_id,
           finding.rule_id,
         ]
@@ -336,8 +378,9 @@
     });
     const list = $("findings-list");
     list.replaceChildren();
-    $("finding-result-count").textContent =
-      `${count(findings.length)} in this view`;
+    $("finding-result-count").textContent = zh
+      ? `当前视图共 ${count(findings.length)} 条待核查线索`
+      : `${count(findings.length)} in this view`;
     for (const finding of page(findings, "findings")) {
       const article = text("article", "", "finding");
       const head = text("div", "", "finding-head");
@@ -345,7 +388,9 @@
       const title = text("div", "", "finding-title");
       title.append(
         tag(
-          `${finding.status} · ${finding.confidence} confidence`,
+          zh
+            ? `${tr(finding.status)} · ${tr(finding.confidence)}置信度`
+            : `${finding.status} · ${finding.confidence} confidence`,
           "candidate",
         ),
         text("span", finding.rule_id, "rule"),
@@ -363,28 +408,33 @@
       heading.append(
         title,
         text("h3", context, "finding-context"),
-        text("p", finding.summary, "finding-summary"),
+        text("p", tr(finding.summary), "finding-summary"),
         text("p", finding.application_id, "finding-app"),
       );
       const details = text("div", "", "finding-details");
       details.hidden = true;
-      const toggle = button("Inspect evidence", () => {
+      const toggle = button(tr("Inspect evidence"), () => {
         details.hidden = !details.hidden;
         toggle.textContent = details.hidden
-          ? "Inspect evidence"
-          : "Hide evidence";
+          ? tr("Inspect evidence")
+          : tr("Hide evidence");
         toggle.setAttribute("aria-expanded", String(!details.hidden));
       });
       toggle.setAttribute("aria-expanded", "false");
       head.append(heading, toggle);
-      details.append(text("p", finding.limitation));
+      details.append(text("p", tr(finding.limitation)));
       const evidence = text("div", "", "evidence-pair");
       finding.evidence_event_ids.forEach((id, index) => {
         const event = eventById.get(id);
         evidence.append(
           event
             ? evidenceCard(event, `${index + 1} · ${readableType(event)}`)
-            : text("p", `Referenced event unavailable: ${id}`),
+            : text(
+                "p",
+                zh
+                  ? `引用的事件不可用 · ${id}`
+                  : `Referenced event unavailable: ${id}`,
+              ),
         );
       });
       details.append(evidence);
@@ -392,7 +442,9 @@
       foot.append(
         text(
           "span",
-          `Sensitivity: ${finding.sensitivity_basis} · Severity: ${finding.severity}`,
+          zh
+            ? `敏感性依据 · ${tr(finding.sensitivity_basis)}　严重程度 · ${tr(finding.severity)}`
+            : `Sensitivity: ${finding.sensitivity_basis} · Severity: ${finding.severity}`,
         ),
         text("span", finding.finding_id, "mono"),
       );
@@ -405,16 +457,24 @@
         text(
           "div",
           data.findings.length
-            ? "No candidate findings match these view filters. Reset the view to inspect the full admitted scope."
-            : "No candidate findings matched this policy and input. Inspect the timeline and coverage before drawing conclusions; unsupported or missing observations can hide behavior.",
+            ? tr(
+                "No candidate findings match these view filters. Reset the view to inspect the full admitted scope.",
+              )
+            : tr(
+                "No candidate findings matched this policy and input. Inspect the timeline and coverage before drawing conclusions; unsupported or missing observations can hide behavior.",
+              ),
           "empty",
         ),
       );
-    announce(`${findings.length} candidate findings in this view`);
+    announce(
+      zh
+        ? `当前视图共 ${findings.length} 条待核查线索`
+        : `${findings.length} candidate findings in this view`,
+    );
   }
   // Keep the histogram bounded independently of the number of admitted events.
   // Use the same filtered collection as the table, before pagination.
-  let activityChart;
+  let activityChart, observer;
   const bucketPicker = $("time-bucket");
   function chooseBucket(value) {
     state.bucket = value;
@@ -452,7 +512,7 @@
         return { label, counts: [0, 0, 0], total: 0 };
       },
     );
-    const types = ["File", "Network", "Process"];
+    const types = [tr("File"), tr("Network"), tr("Process")];
     events.forEach((event, i) => {
       const bucket = groups[index(i)];
       const type = event.event_type.startsWith("file.")
@@ -465,18 +525,27 @@
     });
     const period =
       step < 1000
-        ? step + " ms"
+        ? step + (zh ? " 毫秒" : " ms")
         : step < 60000
-          ? step / 1000 + " s"
+          ? step / 1000 + (zh ? " 秒" : " s")
           : step < 3600000
-            ? step / 60000 + " min"
+            ? step / 60000 + (zh ? " 分钟" : " min")
             : step < 86400000
-              ? step / 3600000 + " h"
-              : (step / 86400000).toFixed(1) + " days";
+              ? step / 3600000 + (zh ? " 小时" : " h")
+              : (step / 86400000).toFixed(1) + (zh ? " 天" : " days");
     $("event-resolution").textContent =
-      groups.length === 1 ? "One timestamp · UTC" : period + " intervals · UTC";
+      groups.length === 1
+        ? tr("One timestamp · UTC")
+        : zh
+          ? "每 " + period + " · UTC"
+          : period + " intervals · UTC";
     bucketPicker.replaceChildren(
-      new Option("All intervals (" + count(events.length) + ")", ""),
+      new Option(
+        zh
+          ? "全部时段（" + count(events.length) + "）"
+          : "All intervals (" + count(events.length) + ")",
+        "",
+      ),
     );
     groups.forEach((g, i) => {
       if (g.total)
@@ -487,10 +556,11 @@
     bucketPicker.value = state.bucket;
     if (!activityChart) {
       const node = $("event-chart");
-      activityChart = echarts.init(node);
-      new ResizeObserver(() => {
+      activityChart = echarts.init(node, null, { locale: zh ? "ZH" : "EN" });
+      observer = new ResizeObserver(() => {
         if (node.clientWidth) activityChart.resize();
-      }).observe(node);
+      });
+      observer.observe(node);
       activityChart.on("click", (event) =>
         chooseBucket(
           String(event.dataIndex) === state.bucket
@@ -569,8 +639,8 @@
         text(
           "span",
           event.source?.synthetic
-            ? "synthetic"
-            : event.source?.collector || "no provenance",
+            ? tr("synthetic")
+            : event.source?.collector || tr("no provenance"),
           "row-subtitle",
         ),
       );
@@ -581,26 +651,33 @@
       );
       const process = text(
         "td",
-        event.process?.pid ? `PID ${event.process.pid}` : "PID unknown",
+        event.process?.pid ? `PID ${event.process.pid}` : tr("PID unknown"),
       );
       process.append(
         text("span", basename(event.application_id), "row-subtitle"),
       );
       const outcome = document.createElement("td");
-      outcome.append(tag(event.outcome, event.outcome));
+      outcome.append(tag(tr(event.outcome), event.outcome));
       row.append(date, type, resource, process, outcome);
       body.append(row);
     }
     $("timeline-empty").hidden = events.length !== 0;
-    $("timeline-empty").textContent =
-      "No events match this view. The report contains only its admitted audit scope; collection context remains available in Coverage & policy.";
+    $("timeline-empty").textContent = tr(
+      "No events match this view. The report contains only its admitted audit scope; collection context remains available in Coverage & policy.",
+    );
     $("timeline-focus").hidden = !state.focus;
     $("timeline-focus").textContent = visible(
       state.focus
-        ? `Referenced evidence: ${state.focus}. Surrounding rows are context, not additional proof of a causal relationship.`
+        ? zh
+          ? `引用的证据为 ${state.focus}。相邻事件仅提供背景信息，不能进一步证明因果关系。`
+          : `Referenced evidence: ${state.focus}. Surrounding rows are context, not additional proof of a causal relationship.`
         : "",
     );
-    announce(`${events.length} events in this view`);
+    announce(
+      zh
+        ? `当前视图共 ${events.length} 个事件`
+        : `${events.length} events in this view`,
+    );
   }
   function renderProcesses() {
     const selected = [...processes.values()].filter((process) =>
@@ -608,8 +685,9 @@
     );
     const list = $("process-list");
     list.replaceChildren();
-    $("process-result-count").textContent =
-      `${count(selected.length)} in this view`;
+    $("process-result-count").textContent = zh
+      ? `当前视图共 ${count(selected.length)} 个进程实例`
+      : `${count(selected.length)} in this view`;
     for (const process of page(selected, "processes")) {
       const card = text("article", "", "process-card");
       const aliases = [...process.aliases];
@@ -618,14 +696,16 @@
       card.append(
         text(
           "p",
-          `PID ${process.context?.pid ?? "unknown"} · ${process.id}`,
+          `PID ${process.context?.pid ?? tr("unknown")} · ${process.id}`,
           "mono",
         ),
       );
       card.append(
         text(
           "p",
-          `Session: ${process.session || "unknown (legacy evidence)"}`,
+          zh
+            ? `会话 · ${process.session || tr("unknown (legacy evidence)")}`
+            : `Session: ${process.session || tr("unknown (legacy evidence)")}`,
           "mono",
         ),
       );
@@ -633,20 +713,39 @@
         card.append(
           text(
             "p",
-            `Reported parent: ${process.context.parent_instance_id}`,
+            zh
+              ? `记录的父进程 · ${process.context.parent_instance_id}`
+              : `Reported parent: ${process.context.parent_instance_id}`,
             "mono",
           ),
         );
       const metrics = text("div", "", "process-metrics");
       metrics.append(
-        tag(`${count(process.events.length)} admitted events`),
-        tag(`${count(process.files)} file`),
-        tag(`${count(process.network)} network`),
-        tag(`${count(process.findings.size)} candidates`, "candidate"),
+        tag(
+          zh
+            ? `${count(process.events.length)} 个纳入事件`
+            : `${count(process.events.length)} admitted events`,
+        ),
+        tag(
+          zh
+            ? `${count(process.files)} 个文件事件`
+            : `${count(process.files)} file`,
+        ),
+        tag(
+          zh
+            ? `${count(process.network)} 个网络事件`
+            : `${count(process.network)} network`,
+        ),
+        tag(
+          zh
+            ? `${count(process.findings.size)} 条待核查线索`
+            : `${count(process.findings.size)} candidates`,
+          "candidate",
+        ),
       );
       card.append(
         metrics,
-        button("Inspect process timeline", () => {
+        button(tr("Inspect process timeline"), () => {
           clearTimeout(searchTimer);
           state.process = process.key;
           state.app = "";
@@ -665,9 +764,13 @@
     }
     if (!selected.length)
       list.append(
-        text("div", "No process instances match this view.", "empty"),
+        text("div", tr("No process instances match this view."), "empty"),
       );
-    announce(`${selected.length} process instances in this view`);
+    announce(
+      zh
+        ? `当前视图共 ${selected.length} 个进程实例`
+        : `${selected.length} process instances in this view`,
+    );
   }
   function detailsList(rows) {
     const list = document.createElement("dl");
@@ -677,7 +780,7 @@
         text("dt", name),
         text(
           "dd",
-          value === null || value === undefined ? "unknown" : String(value),
+          value === null || value === undefined ? tr("unknown") : String(value),
         ),
       );
       list.append(row);
@@ -695,94 +798,116 @@
     const root = $("coverage-content");
     root.replaceChildren();
     const policy = text("div", "", "coverage-card");
-    policy.append(text("h3", "Audit policy & admitted scope"));
+    policy.append(text("h3", tr("Audit policy & admitted scope")));
     policy.append(
       detailsList([
-        ["Correlation window", `${data.policy.window_seconds} seconds`],
         [
-          "Application",
-          data.policy.scope.application_id || "all admitted applications",
+          tr("Correlation window"),
+          zh
+            ? `${data.policy.window_seconds} 秒`
+            : `${data.policy.window_seconds} seconds`,
         ],
         [
-          "Process instance",
-          data.policy.scope.process_instance_id || "all admitted instances",
+          tr("Application"),
+          data.policy.scope.application_id || tr("all admitted applications"),
         ],
-        ["Session", data.policy.scope.session_id || "all admitted sessions"],
-        ["From (inclusive)", data.policy.scope.since || "unbounded"],
-        ["Until (exclusive)", data.policy.scope.until || "unbounded"],
         [
-          "Sensitive paths",
+          tr("Process instance"),
+          data.policy.scope.process_instance_id || tr("all admitted instances"),
+        ],
+        [
+          tr("Session"),
+          data.policy.scope.session_id || tr("all admitted sessions"),
+        ],
+        [tr("From (inclusive)"), data.policy.scope.since || tr("unbounded")],
+        [tr("Until (exclusive)"), data.policy.scope.until || tr("unbounded")],
+        [
+          tr("Sensitive paths"),
           data.policy.sensitive_paths.join(" · ") ||
-            "none configured; imported annotations only",
+            tr("none configured; imported annotations only"),
         ],
       ]),
     );
     policy.append(
       text(
         "p",
-        "View filters do not rerun detection or expand this audit scope. File opens and byte observations do not prove content transfer.",
+        tr(
+          "View filters do not rerun detection or expand this audit scope. File opens and byte observations do not prove content transfer.",
+        ),
       ),
     );
     const observations = text("div", "", "coverage-card");
-    observations.append(text("h3", "Available observations"));
+    observations.append(text("h3", tr("Available observations")));
     observations.append(
       detailsList([
-        ["Admitted events", count(data.events.length)],
-        ["Synthetic events", count(data.coverage.synthetic_events)],
-        ["No provenance", count(data.coverage.events_without_provenance)],
+        [tr("Admitted events"), count(data.events.length)],
+        [tr("Synthetic events"), count(data.coverage.synthetic_events)],
+        [tr("No provenance"), count(data.coverage.events_without_provenance)],
         [
-          "Observed gaps",
-          `${count(data.coverage.observed_sequence_gaps)}${data.coverage.gap_count_saturated ? " (saturated lower bound)" : ""}`,
+          tr("Observed gaps"),
+          `${count(data.coverage.observed_sequence_gaps)}${data.coverage.gap_count_saturated ? tr(" (saturated lower bound)") : ""}`,
         ],
-        ["Total missed events", "unknown"],
+        [tr("Total missed events"), tr("unknown")],
         [
-          "Source",
-          recording ? "recorded command bundle" : "imported observations",
+          tr("Source"),
+          recording
+            ? tr("recorded command bundle")
+            : tr("imported observations"),
         ],
       ]),
     );
-    observations.append(text("p", data.coverage.sequence_gap_scope));
+    observations.append(text("p", tr(data.coverage.sequence_gap_scope)));
     root.append(policy, observations);
     if (recording) {
       const capture = text("div", "", "coverage-card wide");
-      capture.append(text("h3", "Recording lifecycle"));
+      capture.append(text("h3", tr("Recording lifecycle")));
       capture.append(
         detailsList([
-          ["Session", recording.capture.session_id],
-          ["Collector", recording.capture.collector],
-          ["Ended by", recording.capture.stop_reason],
-          ["Root exit code", recording.capture.root_exit_code],
-          ["Root exit signal", recording.capture.root_exit_signal],
-          ["Detected omissions", count(recording.capture.metadata_failures)],
+          [tr("Session"), recording.capture.session_id],
+          [tr("Collector"), recording.capture.collector],
+          [tr("Ended by"), tr(recording.capture.stop_reason)],
+          [tr("Root exit code"), recording.capture.root_exit_code],
+          [tr("Root exit signal"), recording.capture.root_exit_signal],
           [
-            "Excluded file events",
+            tr("Detected omissions"),
+            count(recording.capture.metadata_failures),
+          ],
+          [
+            tr("Excluded file events"),
             count(recording.capture.excluded_file_events),
           ],
-          ["Tasks observed", count(recording.capture.tasks_observed)],
-          ["Duration limit", `${recording.limits.duration_seconds} seconds`],
-          ["Task limit", count(recording.limits.max_tasks)],
-          ["Recorded event bytes", count(recording.event_bytes)],
-          ["Event SHA-256", recording.event_sha256],
+          [tr("Tasks observed"), count(recording.capture.tasks_observed)],
+          [
+            tr("Duration limit"),
+            zh
+              ? `${recording.limits.duration_seconds} 秒`
+              : `${recording.limits.duration_seconds} seconds`,
+          ],
+          [tr("Task limit"), count(recording.limits.max_tasks)],
+          [tr("Recorded event bytes"), count(recording.event_bytes)],
+          [tr("Event SHA-256"), recording.event_sha256],
         ]),
       );
       capture.append(
         text(
           "p",
-          "The bundle digest establishes file consistency, not source authenticity. Its lifecycle remains visible even when event filters select nothing.",
+          tr(
+            "The bundle digest establishes file consistency, not source authenticity. Its lifecycle remains visible even when event filters select nothing.",
+          ),
         ),
-        rawDetails("Complete recording manifest", recording),
+        rawDetails(tr("Complete recording manifest"), recording),
       );
       root.append(capture);
     }
     const limits = text("div", "", "coverage-card wide");
-    limits.append(text("h3", "Limits of interpretation"));
+    limits.append(text("h3", tr("Limits of interpretation")));
     const list = document.createElement("ul");
     for (const limitation of data.coverage.limitations)
-      list.append(text("li", limitation));
+      list.append(text("li", tr(limitation)));
     limits.append(
       list,
-      rawDetails("Complete capture context", data.coverage.capture_context),
-      rawDetails("Complete policy", data.policy),
+      rawDetails(tr("Complete capture context"), data.coverage.capture_context),
+      rawDetails(tr("Complete policy"), data.policy),
     );
     root.append(limits);
   }
@@ -794,7 +919,9 @@
     $("active-process").hidden = !state.process || state.tab === "coverage";
     $("active-process-label").textContent = visible(
       state.process
-        ? `Process: ${processes.get(state.process)?.id || "unknown"}`
+        ? zh
+          ? `进程 · ${processes.get(state.process)?.id || tr("unknown")}`
+          : `Process: ${processes.get(state.process)?.id || tr("unknown")}`
         : "",
     );
     if (state.tab === "findings") return renderFindings();
@@ -895,5 +1022,26 @@
         event.target.close();
     }
   });
+  $("search-filter").value = previous.search || "";
+  $("kind-filter").value = state.kind;
+  $("application-filter").value = state.app;
   switchTab(state.tab);
-})();
+  for (const i of previous.expanded || [])
+    document.querySelectorAll(".finding-head button")[i]?.click();
+  return () => {
+    clearTimeout(searchTimer);
+    observer?.disconnect();
+    activityChart?.dispose();
+    const search = $("search-filter").value;
+    if (search.toLowerCase().trim() !== state.search) {
+      state.search = search.toLowerCase().trim();
+      resetPages();
+    }
+    const expanded = Array.from(
+      document.querySelectorAll(".finding-head button"),
+    ).flatMap((b, i) =>
+      b.getAttribute("aria-expanded") === "true" ? [i] : [],
+    );
+    return { state, search, expanded };
+  };
+});

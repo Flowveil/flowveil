@@ -57,12 +57,15 @@ pub(super) fn header(
     script: &str,
     max_bytes: usize,
 ) -> Result<usize> {
-    let style = style.replace("\r\n", "\n");
+    let style = format!("{style}\n{}", include_str!("report/locale.css")).replace("\r\n", "\n");
     let charts = include_str!("report/echarts.min.js").replace("\r\n", "\n");
     let script = format!(
-        "document.addEventListener('DOMContentLoaded',()=>{{\n{}\n}});",
-        script.replace("\r\n", "\n")
-    );
+        "document.addEventListener('DOMContentLoaded',()=>{{\n{}\n{}\n{}\n}});",
+        include_str!("report/locale.js"),
+        include_str!("report/zh-CN.js"),
+        script
+    )
+    .replace("\r\n", "\n");
     let page = page
         .replace("{{activity}}", include_str!("report/activity.svg"))
         .replace("{{style_hash}}", &source_hash(&style))

@@ -74,6 +74,11 @@ to inspect the events behind a result. Select a bar on the timeline to narrow
 the event table to that interval. Choose a fresh output name for each run.
 Flowveil leaves existing reports and recordings intact.
 
+Use **EN / 中文** in the top right of the dashboard or evidence report to switch
+between English and Simplified Chinese. English is the default. The browser
+remembers your choice when local storage is available. Paths, identifiers and
+raw events stay in their original form.
+
 ## Background monitor on macOS
 
 Start the monitor once to follow an agent across launches. Set `AGENT_EXECUTABLE`
