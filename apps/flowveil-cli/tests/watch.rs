@@ -88,6 +88,7 @@ fn background_monitor_tracks_restarts_and_obeys_controls() {
                 .arg(&agent)
                 .arg("--workspace")
                 .arg(&workspace)
+                .arg("--audit-workspace")
                 .arg("--baseline")
                 .arg(&baseline)
                 .arg("--daily-store")
@@ -142,6 +143,7 @@ fn background_monitor_tracks_restarts_and_obeys_controls() {
             assert!(!String::from_utf8_lossy(&bytes).contains("visible.txt"));
             if attempt == 0 {
                 ok("pause");
+                std::fs::write(workspace.join("paused.txt"), []).unwrap();
                 assert!(ok("status").contains("Paused"));
                 child.kill().unwrap();
                 child.wait().unwrap();
@@ -150,9 +152,13 @@ fn background_monitor_tracks_restarts_and_obeys_controls() {
             } else {
                 // Let the same fixture establish a loopback connection only
                 // after we have seen its open file in a previous sample.
+                std::fs::write(workspace.join("in-project.txt"), b"private fixture content")
+                    .unwrap();
                 std::fs::write(root.join("connect"), []).unwrap();
                 wait_for(r#""linked":1"#);
                 wait_for("127.0.0.1:");
+                wait_for("in-project.txt");
+                wait_for(r#""listener":{"pid":"#);
                 ok("stop");
                 stopped = true;
                 assert!(child.try_wait().unwrap().is_none());
@@ -175,6 +181,12 @@ fn background_monitor_tracks_restarts_and_obeys_controls() {
             .any(|e| e["hint"] == "Configured sensitive path"));
         assert!(replay.iter().any(|e| e["kind"] == "peer"));
         assert!(!raw.contains("excluded.txt"));
+        assert!(!raw.contains("private fixture content") && !raw.contains("paused.txt"));
+        assert_eq!(snapshot["changes"]["counts"], serde_json::json!([1, 0, 0]));
+        assert_eq!(
+            snapshot["changes"]["events"][0]["open"],
+            serde_json::json!([])
+        );
         let report = std::fs::read_to_string(dir.join("daily.html")).unwrap();
         let data = report
             .split_once(r#"<script id="evidence-data" type="application/json">"#)
@@ -226,7 +238,7 @@ fn monitor_fixture() {
         if sockets.is_none() && root.join("connect").exists() {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-            sockets = Some((client, listener.accept().unwrap().0));
+            sockets = Some((client, listener.accept().unwrap().0, listener));
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }

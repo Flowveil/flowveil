@@ -1379,3 +1379,135 @@ select {
     max-width: 100%;
   }
 }
+
+#audit {
+  margin-top: 14px;
+  overflow-wrap: anywhere;
+}
+#audit summary {
+  padding: 15px 22px;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+#audit > details > summary b {
+  min-width: 182px;
+  font-size: 16px;
+}
+#audit summary > span,
+.audit-body p,
+.audit-body .replay-actions,
+.metadata {
+  color: #b4b3c4;
+  font-size: 13px;
+}
+#audit strong {
+  color: var(--violet);
+  font-weight: 500;
+}
+#audit summary:after {
+  margin-left: auto;
+}
+#audit details:not([open]) > summary:after {
+  content: "+";
+}
+#audit summary:hover {
+  background: #1c1b26;
+}
+#audit .attention,
+.kind-2 {
+  color: #ffb58c;
+}
+.kind-0 {
+  color: #82dfc1;
+}
+.kind-1 {
+  color: #bbabff;
+}
+.audit-body {
+  padding: 0 22px 18px;
+}
+.audit-body h3 {
+  font-size: 14px;
+  font-weight: 550;
+  margin: 14px 0 5px;
+}
+.audit-body p {
+  margin: 4px 0;
+}
+.audit-body .replay-actions {
+  margin: 14px 0;
+}
+.audit-body select {
+  max-width: 100%;
+  min-width: 150px;
+}
+.audit-scroll {
+  max-height: 380px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.audit-scroll article {
+  padding: 11px 0;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+}
+.audit-scroll article > * {
+  margin-right: 14px;
+}
+.audit-scroll code {
+  font: 13px/1.6 var(--mono);
+  color: #e8e4fe;
+}
+#audit .audit-scroll summary {
+  padding: 11px 0;
+}
+.audit-scroll summary code {
+  flex: 1;
+  min-width: 120px;
+}
+.audit-scroll summary small {
+  font: 12px var(--mono);
+  color: var(--gray);
+}
+.audit-scroll summary span {
+  font-variant-numeric: tabular-nums;
+}
+.metadata {
+  background: #191920;
+  padding: 13px 16px;
+  border-radius: 8px;
+  margin-bottom: 12px;
+}
+.audit-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 6px 0;
+}
+.audit-line b {
+  min-width: 78px;
+  color: #dad8e4;
+  font-weight: 500;
+}
+@media (max-width: 650px) {
+  #audit > details > summary {
+    display: grid;
+    grid-template-columns: 1fr auto;
+  }
+  #audit > details > summary > span {
+    grid-column: 1/-1;
+  }
+  #audit > details > summary:after {
+    grid-area: 1/2;
+  }
+  .audit-body {
+    padding: 0 14px 14px;
+  }
+  #audit .audit-scroll summary {
+    gap: 4px 10px;
+  }
+  .audit-scroll summary code {
+    order: 2;
+    flex-basis: 100%;
+  }
+}

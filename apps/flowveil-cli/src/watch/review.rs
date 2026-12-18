@@ -10,6 +10,7 @@ const MAX_REVIEWS: usize = 100;
 pub(super) struct Review {
     activity: activity::Activity,
     replay: replay::Log,
+    pub listeners: network::Listeners,
     started: i64,
     workspaces: Vec<PathBuf>,
     persistent: bool,
@@ -113,6 +114,7 @@ impl Tracker {
             view: Review {
                 activity: activity::Activity::default(),
                 replay: replay::Log::default(),
+                listeners: network::Listeners::default(),
                 started: chrono::Utc::now().timestamp_millis(),
                 workspaces: roots.into_iter().collect(),
                 persistent: file.is_some(),
@@ -249,6 +251,7 @@ impl Tracker {
             replay::Context {
                 targets,
                 owners: &owners,
+                listeners: &view.listeners,
                 sensitive: &self.sensitive,
                 workspaces: &view.workspaces,
             },

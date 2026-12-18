@@ -42,6 +42,9 @@ enum Action {
         allowlist: Option<PathBuf>,
         #[arg(long, help = "Workspace directory. Repeat to include additional roots")]
         workspace: Vec<PathBuf>,
+        /// Compare workspace file metadata while a target is active.
+        #[arg(long, requires = "workspace")]
+        audit_workspace: bool,
         #[arg(
             long,
             help = "Additional sensitive absolute file or directory path. Repeatable"
@@ -101,6 +104,7 @@ impl Monitor {
                 output,
                 allowlist,
                 workspace,
+                audit_workspace,
                 sensitive_path,
                 baseline,
                 daily_store,
@@ -151,6 +155,18 @@ impl Monitor {
                 }
                 let mut worker = Worker::new(targets, rules, limits);
                 worker.follow_releases = follow_releases;
+                if audit_workspace {
+                    worker.audit = Some(changes::Audit::new(
+                        &workspace,
+                        &output,
+                        &[
+                            baseline.as_deref(),
+                            trust_store.as_deref(),
+                            daily_store.as_deref(),
+                            allowlist.as_deref(),
+                        ],
+                    )?);
+                }
                 worker.trust = trust_store.map(trust::Trust::new).transpose()?;
                 worker.tracker = Some(review::Tracker::new(
                     workspace,
@@ -216,6 +232,7 @@ fn request(dir: &Path, command: u8) -> Result<()> {
 
 struct Worker {
     health: health::Health,
+    audit: Option<changes::Audit>,
     trust: Option<trust::Trust>,
     tracker: Option<review::Tracker>,
     targets: BTreeSet<String>,
@@ -235,6 +252,7 @@ impl Worker {
     fn new(targets: BTreeSet<String>, rules: FileAllowlist, limits: InputLimits) -> Self {
         Self {
             tracker: None,
+            audit: None,
             trust: None,
             health: health::Health::default(),
             targets,
@@ -284,6 +302,9 @@ impl Worker {
             self.gap = true;
             return;
         };
+        if let Some(t) = &mut self.tracker {
+            t.view.listeners = network::observe(&next.peers, self.limits.max_bytes);
+        }
         self.record(next);
     }
 
@@ -310,6 +331,16 @@ impl Worker {
         if let Some(t) = &mut self.tracker {
             if !next.partial && self.selected.status.iter().any(|s| !s.active) {
                 t.journal.missed(at);
+            }
+            if let Some(audit) = &mut self.audit {
+                audit.observe(
+                    at,
+                    &next,
+                    sample.appeared.map(|_| &self.latest),
+                    &self.selected.paths,
+                    &self.rules,
+                    t,
+                );
             }
             t.observe(
                 &next,
@@ -341,6 +372,7 @@ impl Worker {
                 .publish(at, matches!(self.state, "Stopped" | "Paused"), dashboard);
         }
         dashboard.publish(&Frame {
+            changes: self.audit.as_ref(),
             daily: self.tracker.as_ref().map(|t| t.journal.ready),
             health: Some(&self.health),
             targets: Some(&self.selected.status),

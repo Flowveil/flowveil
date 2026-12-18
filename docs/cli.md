@@ -112,6 +112,51 @@ remain fixed for the lifetime of the monitor. To change them, stop the
 monitor and restart with a new output directory. Existing dashboards remain
 private files until you remove them.
 
+### TCP connections
+
+The macOS background monitor groups established TCP peers in the last
+snapshot and shows recent observations from replay separately. For observed
+loopback ports, it checks same-user listening sockets locally with `lsof`.
+The check sends no packets and performs no DNS lookups. It records a
+matching process name, PID and wildcard binding when applicable. Replay
+keeps the match from the observation time. A listener may change between
+samples. The monitor leaves matches unresolved on ambiguity, failed
+lookups, more than 64 ports or more than 256 KiB of listener output.
+
+Known proxy names provide a hint only. A listener match cannot establish
+which side initiated the connection, whether a proxy relayed traffic,
+the ultimate destination or which data crossed the connection.
+
+### Workspace changes
+
+Add `--audit-workspace` to `monitor start` with one or more `--workspace DIR`
+arguments. This optional comparison covers all regular files in the selected
+trees while at least one target is running. It can include changes made by
+other programs and by the user. Choose a project directory carefully.
+
+The first complete scan sets a baseline. A new or missing regular file path
+counts as added or removed. A change in size, modification time or file
+identity counts as changed. A rename can appear as a removal and an
+addition. Edits between samples can be missed. The monitor never opens the
+files to read their contents. Expand a row for the before and after metadata.
+**Observed open** shows up to four monitored process chains with the same
+path open in either adjacent sample. This cannot identify the writer.
+
+The monitor skips symlinks, its output directory, configured data stores
+and directories named `.git`, `.hg`, `.svn`, `node_modules`, `target`, `dist`,
+`captures`, `.cache`, `.venv`, `__pycache__` or `.next`. All path patterns from
+`--allowlist` apply, including agent-specific patterns, since the author
+is unknown. Dashboard trust rules apply to executable-specific open file
+observations. Use `--allowlist` to exclude paths from the workspace scan.
+
+A scan has a budget of 10,000 directory entries, 48 levels, 4 MiB of path
+data, 4,096 bytes per path and roughly 400 ms. An unreadable tree, a
+non-UTF-8 name or an exceeded budget skips the comparison. Choose a smaller
+root if limits persist. After a gap, pause, failed scan or idle period, the
+monitor starts with a new baseline. Counts cover the current run. Only the
+latest 100 records are included in the local dashboard. Keep the HTML
+private as it can contain absolute paths, timestamps and process names.
+
 ### Activity replay
 
 Expand **Activity replay** near the top of the monitor dashboard to inspect

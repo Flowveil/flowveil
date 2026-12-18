@@ -1825,6 +1825,20 @@ mountViewer(({ zh, tr, previous }) => {
     render();
   }
   if (data.review) reviewActivity(data.review);
+  const audit =
+    data.review &&
+    mountAudit({
+      data,
+      zh,
+      $,
+      text,
+      time,
+      chainText,
+      appByPid,
+      appName,
+      loopback,
+      previous: previous.audit,
+    });
   const replay =
     data.review &&
     mountReplay({
@@ -1890,6 +1904,7 @@ mountViewer(({ zh, tr, previous }) => {
       frozen,
       review: reviewState,
       replay: replay?.dispose(),
+      audit: audit?.(),
       trace: $("chain-tabs").querySelector('[aria-expanded="true"]')?.value,
       expanded: Array.from(document.querySelectorAll("details")).flatMap(
         (el, i) => (el.open ? [i] : []),

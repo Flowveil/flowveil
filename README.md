@@ -16,7 +16,8 @@ on activity the operating system observed.
 
 | Question | Where to look |
 | --- | --- |
-| What changed while I was away? | Review newly observed child programs, TCP peers and open files outside the workspace on macOS. |
+| What changed in my project? | Compare file sizes and timestamps, see additions and removals, and check which monitored processes had the same path open. |
+| Why is the agent connecting to localhost? | Look up the listening program behind an observed loopback endpoint and spot possible proxies. |
 | Which program touched a file? | Follow a file event to its process, parent, and session. |
 | Did it read private data? | Mark sensitive paths and review successful reads with measured byte counts. |
 | Did the same process connect or send data afterward? | Open a finding to inspect the file and network events together. |
@@ -100,6 +101,17 @@ The monitor has no time limit. It waits when no target is running and follows
 new matching processes and their children automatically. It does not install
 a login item. After logging back in, start a new monitor with a fresh output
 directory.
+
+**See what changed on disk.** Add `--audit-workspace` alongside
+`--workspace "$PWD"` at startup. Open **Workspace changes** to inspect
+added, changed and removed files. Filter for sensitive paths or paths seen
+open in a monitored process. Flowveil compares metadata without reading
+file contents. Changes made by you or other programs can also appear.
+[Scope and comparison limits](docs/cli.md#workspace-changes)
+
+**Identify local TCP peers.** Open **TCP connections** to see which local
+program was listening on a sampled loopback address. Flowveil flags possible
+proxies by process name. The destination beyond a proxy stays unknown.
 
 **Replay recent activity.** Open **Activity replay** to step through process,
 file and network changes, including familiar actions. Choose an application,

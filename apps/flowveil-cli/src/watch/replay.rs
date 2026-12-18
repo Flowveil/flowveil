@@ -20,6 +20,8 @@ struct Event {
     chain: activity::Lineage,
     hint: Option<&'static str>,
     baseline: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    listener: Option<network::Listener>,
 }
 
 #[derive(Default, Serialize)]
@@ -32,6 +34,7 @@ pub(super) struct Log {
 
 pub(super) struct Context<'a> {
     pub targets: &'a BTreeSet<String>,
+    pub listeners: &'a network::Listeners,
     pub owners: &'a BTreeMap<u32, u32>,
     pub sensitive: &'a [PathBuf],
     pub workspaces: &'a [PathBuf],
@@ -95,6 +98,11 @@ impl Log {
                 chain,
                 hint,
                 baseline: old.is_none(),
+                listener: if kind == "peer" {
+                    ctx.listeners.get(resource).cloned()
+                } else {
+                    None
+                },
             });
         };
         if old.is_some() {
@@ -176,6 +184,7 @@ mod tests {
             old,
             Context {
                 targets: &BTreeSet::from(["/opt/agent".into()]),
+                listeners: &network::Listeners::default(),
                 owners: &BTreeMap::from([(10, 10), (11, 10), (12, 10), (13, 10)]),
                 sensitive: &[],
                 workspaces: &[PathBuf::from("/repo")],

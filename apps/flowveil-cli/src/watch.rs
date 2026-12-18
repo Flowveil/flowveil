@@ -3,9 +3,11 @@
 //! Best-effort macOS snapshots. File descriptors never become read events.
 mod activity;
 mod application;
+mod changes;
 mod daily;
 mod health;
 pub mod monitor;
+mod network;
 mod replay;
 mod review;
 mod targets;
@@ -183,6 +185,8 @@ struct Sample {
 struct Frame<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     review: Option<&'a review::Review>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    changes: Option<&'a changes::Audit>,
     daily: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     health: Option<&'a health::Health>,
@@ -317,6 +321,8 @@ impl Dashboard {
             &page,
             include_str!("report/watch.css"),
             concat!(
+                include_str!("report/audit.js"),
+                "\n",
                 include_str!("report/replay.js"),
                 "\n",
                 include_str!("report/watch.js")
@@ -415,6 +421,7 @@ pub fn run(
         series.push(snapshot.sample(at, previous.as_ref().zip(series.last().map(|s| s.at))));
         let frame = Frame {
             review: None,
+            changes: None,
             daily: None,
             controls: None,
             health: None,

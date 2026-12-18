@@ -137,7 +137,7 @@ function watchFixture(root, repository) {
       resource: "/private/var/folders/xx/T/test-" + i,
     });
   frame.review.activity.outside += 14;
-  const js = ["locale.js", "zh-CN.js", "replay.js", "watch.js"]
+  const js = ["locale.js", "zh-CN.js", "audit.js", "replay.js", "watch.js"]
       .map(source)
       .join("\n"),
     charts = source("echarts.min.js"),
@@ -206,6 +206,47 @@ function watchFixture(root, repository) {
     ],
   };
   write("replay.html");
+  const stamp = { bytes: 12, modified: at - 6000 };
+  const opened = {
+    at,
+    path: "/demo/test.rs",
+    before: stamp,
+    after: { bytes: 25, modified: at },
+    open: [rust],
+    sensitive: false,
+  };
+  frame.changes = {
+    status: "active",
+    at,
+    files: 55,
+    counts: [1, 1, 1],
+    sensitive: 1,
+    gaps: true,
+    events: [
+      opened,
+      {
+        ...opened,
+        path: "/demo/.env",
+        sensitive: true,
+        before: null,
+        open: [],
+      },
+      { ...opened, path: "/demo/<img src=x>", after: null, open: [] },
+    ],
+  };
+  frame.review.listeners = {
+    "127.0.0.1:7890": { name: "ClashX", pid: 233, wildcard: false },
+  };
+  frame.peers.push([102, "127.0.0.1:7890"], [103, "[::1]:4567"]);
+  frame.review.replay.events.push(
+    change(521, 521, "peer", "127.0.0.1:7890", git, {
+      listener: { name: "Old listener", pid: 190, wildcard: true },
+    }),
+  );
+  write("audit.html");
+  frame.peers.splice(-2);
+  delete frame.changes;
+  delete frame.review.listeners;
   delete frame.review.replay;
 
   const date = "2026-12-16",
@@ -305,6 +346,45 @@ function watchFixture(root, repository) {
   addPeer(5100, "127.0.0.1");
   frame.review.total = frame.review.items.length;
   write("coverage.html");
+}
+
+async function checkAudit(page) {
+  await language(page, "en");
+  const network = page.locator("#network-audit");
+  const files = page.locator("#file-audit");
+  await network.locator("summary").click();
+  const body = await network.innerText();
+  assert.match(body, /ClashX · PID 233 · Possible proxy/);
+  assert.match(body, /Old listener · PID 190 · Wildcard/);
+  assert.match(body, /Listener unknown/);
+  assert.match(body, /helper \(102\)/);
+  await files.locator(":scope > summary").click();
+  const filter = page.locator("#change-filter");
+  const rows = files.locator("details:visible");
+  assert.equal(await rows.count(), 3);
+  assert.equal(await files.locator("img").count(), 0);
+  await filter.selectOption("4");
+  assert.equal(await rows.count(), 1);
+  assert.match(await rows.innerText(), /\.env/);
+  await filter.selectOption("5");
+  assert.equal(await rows.count(), 1);
+  await rows.locator("summary").click();
+  assert.match(await rows.innerText(), /12 B/);
+  assert.match(await rows.innerText(), /\+13 B/);
+  assert.match(await rows.innerText(), /cargo/);
+  await language(page, "zh-CN");
+  assert.equal(await filter.inputValue(), "5");
+  assert.match(await rows.innerText(), /变更前/);
+  assert.match(await network.innerText(), /可能经过代理/);
+  const size = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert(
+    await page
+      .locator("#audit")
+      .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+  );
+  await page.setViewportSize(size);
+  await language(page, "en");
 }
 
 async function checkReplay(page) {
@@ -770,6 +850,8 @@ async function main() {
     await open("watch.html");
     await checkWatchCharts(page);
     await checkDaily(page);
+    await open("audit.html");
+    await checkAudit(page);
     await open("replay.html");
     await checkReplay(page);
     await open("applications.html");

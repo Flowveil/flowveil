@@ -329,6 +329,7 @@ function mountReplay({
           text("code", e.resource),
           text("small", chainText(e.chain)),
         );
+        if (e.listener) li.append(text("small", listenerLabel(e.listener, zh)));
         list.append(li);
       }
     }

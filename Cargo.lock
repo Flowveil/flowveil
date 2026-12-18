@@ -244,6 +244,7 @@ dependencies = [
  "flowveil-events",
  "flowveil-storage",
  "libc",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

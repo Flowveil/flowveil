@@ -99,6 +99,17 @@ impl FileAllowlist {
         Ok(config)
     }
 
+    /// Workspace comparisons have no verified author. Honor path exclusions
+    /// even when they were configured for just one executable.
+    pub fn excludes_unattributed(&self, resource: &str) -> bool {
+        self.files.contains(resource)
+            || self.agents.iter().any(|a| {
+                a.paths
+                    .iter()
+                    .any(|pattern| matches_path(pattern, resource))
+            })
+    }
+
     pub fn excludes(&self, executable: &str, resource: &str) -> bool {
         if self.files.contains(resource) {
             return true;
