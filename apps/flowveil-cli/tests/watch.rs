@@ -160,6 +160,21 @@ fn background_monitor_tracks_restarts_and_obeys_controls() {
                 child.wait().unwrap();
             }
         }
+        let html = std::fs::read_to_string(dir.join("index.html")).unwrap();
+        let raw = html
+            .split_once(r#"<script id="evidence-data" type="application/json">"#)
+            .unwrap()
+            .1
+            .split_once("</script>")
+            .unwrap()
+            .0;
+        let snapshot: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let replay = snapshot["review"]["replay"]["events"].as_array().unwrap();
+        assert!(replay
+            .iter()
+            .any(|e| e["hint"] == "Configured sensitive path"));
+        assert!(replay.iter().any(|e| e["kind"] == "peer"));
+        assert!(!raw.contains("excluded.txt"));
         let report = std::fs::read_to_string(dir.join("daily.html")).unwrap();
         let data = report
             .split_once(r#"<script id="evidence-data" type="application/json">"#)

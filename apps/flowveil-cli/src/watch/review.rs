@@ -9,6 +9,7 @@ const MAX_REVIEWS: usize = 100;
 #[derive(Serialize)]
 pub(super) struct Review {
     activity: activity::Activity,
+    replay: replay::Log,
     started: i64,
     workspaces: Vec<PathBuf>,
     persistent: bool,
@@ -111,6 +112,7 @@ impl Tracker {
             journal: daily::Journal::default(),
             view: Review {
                 activity: activity::Activity::default(),
+                replay: replay::Log::default(),
                 started: chrono::Utc::now().timestamp_millis(),
                 workspaces: roots.into_iter().collect(),
                 persistent: file.is_some(),
@@ -186,6 +188,7 @@ impl Tracker {
             }
         }
         if snapshot.partial {
+            view.replay.interrupt();
             return;
         }
         // Attribute a helper to its nearest selected ancestor, never to a
@@ -214,6 +217,7 @@ impl Tracker {
             let Some(root) = root else {
                 day.gaps = true;
                 view.activity.gaps = true;
+                view.replay.interrupt();
                 view.incomplete = true;
                 return;
             };
@@ -238,6 +242,17 @@ impl Tracker {
                 entry.add("program", pid, &process.executable);
             }
         }
+        view.replay.observe(
+            at,
+            snapshot,
+            previous,
+            replay::Context {
+                targets,
+                owners: &owners,
+                sensitive: &self.sensitive,
+                workspaces: &view.workspaces,
+            },
+        );
         let agent = |id: &u32| snapshot.current[&owners[id]].executable.as_str();
         for (i, (pid, file)) in snapshot.files.iter().enumerate() {
             let group = groups.get_mut(agent(pid)).unwrap();

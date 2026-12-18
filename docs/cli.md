@@ -112,6 +112,40 @@ remain fixed for the lifetime of the monitor. To change them, stop the
 monitor and restart with a new output directory. Existing dashboards remain
 private files until you remove them.
 
+### Activity replay
+
+Expand **Activity replay** near the top of the monitor dashboard to inspect
+a fixed snapshot. The list starts with the newest group. Play steps forward
+every three seconds and restarts from the oldest visible group at the end.
+Use the arrows to step manually or choose an application, sensitive paths,
+TCP peers or previously marked groups. Close replay to allow automatic
+refresh again. Sampling continues in the background.
+
+The monitor keeps the last 512 replay observations of the current run
+in memory and in the latest dashboard. This window is separate from the
+100 new baseline discoveries. A familiar process or file can appear again
+after leaving a snapshot. At startup and after interruptions, only sensitive
+matches are recorded from the initial snapshot, with an explicit label.
+Short actions between snapshots can go unseen.
+
+A group covers up to 30 seconds from its first observation under one
+monitored process and one direct child branch. Events on the root itself
+form a separate group. A changed process identity or sampling gap breaks the
+window. A truncated chain is grouped conservatively by the observed PID.
+Simultaneous observations have no known order. A shared branch can serve
+multiple conversations. The grouping cannot identify a prompt.
+
+Local rules use tool names in the process chain, path categories and TCP
+peers to suggest an activity. Sensitive path hints take priority. Confidence
+describes the evidence for that category. The rules cannot establish user
+intent, command arguments, file reads, transfers or task success. Use
+**View evidence** to see the underlying observations.
+
+**Mark expected** records an observation ID for this browser tab. New
+observations added to the group require a fresh decision. This has no
+effect on the review queue, alerts, trust rules or future collection.
+The aggregate daily file cannot reconstruct a replay.
+
 ### Daily activity report
 
 Choose **Daily report** on the dashboard or open `DIRECTORY/daily.html`.

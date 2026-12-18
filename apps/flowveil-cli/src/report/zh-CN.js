@@ -1,5 +1,82 @@
 // Licensed under the Apache License, Version 2.0.
 const zhCN = {
+  "No new TCP peers in this group": "本组未见新增 TCP 对端",
+  "Activity replay": "行为回放",
+  "Filter replay by application": "按应用筛选回放",
+  "Filter replay by status": "按状态筛选回放",
+  "All activity": "全部活动",
+  Expected: "符合预期",
+  "Previous group": "上一组",
+  "Next group": "下一组",
+  Play: "播放",
+  Pause: "暂停",
+  "Observed activity": "观测到的活动",
+  "Sensitive path open": "发现打开的敏感路径",
+  Observed: "直接观测",
+  "An open file matched a sensitive path rule. Check whether the task needed it. A match cannot establish a read.":
+    "打开的文件命中了敏感路径规则。请核对当前任务是否需要它，仅凭路径匹配无法确认读取。",
+  "Likely Rust compilation": "可能在编译 Rust 代码",
+  "High confidence": "判断把握较高",
+  "Cargo and rustc appeared in the same process chain. This can happen during a build, a check or a test.":
+    "同一进程链中出现了 Cargo 和 rustc。构建、检查或测试都可能触发编译。",
+  "Git remote activity": "Git 远程仓库操作",
+  "The Git HTTPS helper appeared in the chain. The observations cannot distinguish fetch from push or confirm a transfer.":
+    "进程链中出现了 Git 的 HTTPS 助手。无法区分拉取和推送，也无法确认发生了数据传输。",
+  "Headless browser activity": "无头浏览器活动",
+  "A headless browser appeared in the chain. It may be running a test or rendering a page.":
+    "进程链中出现了无头浏览器，可能在执行测试或渲染网页。",
+  "Possible test run": "可能在运行测试",
+  "Medium confidence": "判断把握一般",
+  "The chain includes a test runner. No test results or arguments were collected.":
+    "进程链中出现了测试工具。未采集命令参数或测试结果。",
+  "Possible compilation": "可能在编译代码",
+  "A compiler appeared in the chain. The build target and outcome are unknown.":
+    "进程链中出现了编译器。无法确定构建目标和结果。",
+  "Git activity": "Git 操作",
+  "Git appeared in the process chain. Its arguments and the operation are unknown.":
+    "进程链中出现了 Git。未采集命令参数，无法确定具体操作。",
+  "Package or project tooling": "可能在管理依赖或运行项目脚本",
+  "A package manager appeared in the chain. It can run scripts as well as manage dependencies.":
+    "进程链中出现了包管理器。它既能管理依赖，也能运行脚本。",
+  "Local TCP activity": "本机 TCP 连接",
+  "The visible peers in this group use loopback addresses on this device.":
+    "本组可见的 TCP 对端均为本机回环地址。",
+  "Network activity": "网络连接",
+  "A non-loopback TCP peer appeared. The connection may be local to your network. Its direction and contents are unknown.":
+    "发现了非回环 TCP 对端，可能位于局域网内。无法判断连接方向或传输内容。",
+  "Temporary or cache files": "临时文件或缓存活动",
+  "All visible file paths in this group are in temporary or cache directories. The purpose is unknown.":
+    "这组文件路径均位于临时或缓存目录中，具体用途未知。",
+  "An open file was visible outside the configured workspace. Check whether it belongs to the task.":
+    "发现工作区外的文件处于打开状态，请核对它是否与任务有关。",
+  "File descriptors were visible in a snapshot. Their purpose and whether the files were read are unknown.":
+    "快照中存在打开的文件，无法确定用途或是否发生读取。",
+  "Process activity": "进程活动",
+  "Purpose unknown": "用途未知",
+  "The process name alone does not identify the task. Inspect the chain for more context.":
+    "仅凭进程名无法判断任务内容，可查看进程链了解上下文。",
+  "Waiting for a change between complete samples.":
+    "等待连续完整快照中出现变化。",
+  "Archive only. Groups use retained discoveries from the same sample.":
+    "此归档仅按同一次采样中保留下来的新发现分组。",
+  "Groups cover up to 30 seconds on one process branch. Simultaneous observations have no known order.":
+    "每组覆盖同一进程分支最多 30 秒。同一快照内的动作无法确定先后顺序。",
+  "Expected marks apply only in this tab and do not change collection or alerts.":
+    "“符合预期”只在当前标签页生效，不影响采集或提醒。",
+  "Close replay to allow refresh.": "收起回放后可继续刷新。",
+  "Marks will reset on reload.": "页面刷新后标记会重置。",
+  "Monitored processes": "监控目标",
+  "Workspace paths": "工作区内路径",
+  "View evidence": "查看证据",
+  "Undo expected": "撤销标记",
+  "Mark expected": "标记为符合预期",
+  "Child process visible": "出现子进程",
+  "Target process visible": "出现监控目标",
+  "Workspace file": "工作区内文件",
+  "TCP peer": "TCP 对端",
+  "Already visible at first sample or after a gap":
+    "首次采样或中断恢复时已可见",
+
   Language: "语言",
   "Daily report ↗": "活动日报 ↗",
   "Daily report unavailable": "日报生成失败",

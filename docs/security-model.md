@@ -62,7 +62,12 @@ expected. The monitor cannot infer intent or confirm transfers from snapshots.
 Keep the dashboard private because it includes readable workspace paths and
 recent discoveries. The optional baseline file stores counts and unsalted
 digests. Someone with the file can test guesses about known paths or addresses.
-Browser tab storage holds review IDs and display preferences only.
+Replay also retains up to 512 observations, including visible file paths
+inside and outside the workspace, process chains and TCP peers. File
+exclusions apply before replay. Stopping the monitor leaves these details
+in the private dashboard. The daily store receives no replay records.
+Browser tab storage holds review IDs, expected replay IDs and display
+preferences only.
 The dashboard and evidence report save the language preference (`en` or
 `zh-CN`) under `flowveil-language` in browser local storage when available.
 

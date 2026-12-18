@@ -74,6 +74,39 @@
       </div>
     </div>
     <main id="observations">
+      <section id="replay" hidden>
+        <button id="replay-toggle" aria-expanded="false" aria-controls="replay-body">
+          <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.6" />
+            <path d="M10 7.5v9l7-4.5z" fill="currentColor" />
+          </svg>
+          <b>Activity replay</b><span id="replay-preview"></span><span id="replay-count"></span>
+        </button>
+        <div id="replay-body" hidden>
+          <div class="line">
+            <div class="replay-actions">
+              <select id="replay-app" aria-label="Filter replay by application"></select>
+              <select id="replay-filter" aria-label="Filter replay by status">
+                <option value="all">All activity</option>
+                <option value="sensitive">Sensitive paths</option>
+                <option value="network">TCP peers</option>
+                <option value="expected">Expected</option>
+              </select>
+            </div>
+            <div class="replay-actions">
+              <button class="quiet" id="replay-prev" aria-label="Previous group">←</button>
+              <button class="quiet" id="replay-play">Play</button>
+              <button class="quiet" id="replay-next" aria-label="Next group">→</button>
+              <span id="replay-position"></span>
+            </div>
+          </div>
+          <div id="replay-layout">
+            <div id="replay-list" role="group" aria-label="Observed activity"></div>
+            <div id="replay-detail" aria-live="polite"></div>
+          </div>
+          <p id="replay-help"></p>
+        </div>
+      </section>
       <section id="brief" hidden>
         <div class="line">
           <h2>Activity summary</h2>

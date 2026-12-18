@@ -6,6 +6,7 @@ mod application;
 mod daily;
 mod health;
 pub mod monitor;
+mod replay;
 mod review;
 mod targets;
 mod trust;
@@ -315,7 +316,11 @@ impl Dashboard {
             file,
             &page,
             include_str!("report/watch.css"),
-            include_str!("report/watch.js"),
+            concat!(
+                include_str!("report/replay.js"),
+                "\n",
+                include_str!("report/watch.js")
+            ),
             html_report::DEFAULT_MAX_REPORT_BYTES,
         )?;
         Ok(Self { scratch, size })

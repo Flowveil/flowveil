@@ -101,6 +101,12 @@ new matching processes and their children automatically. It does not install
 a login item. After logging back in, start a new monitor with a fresh output
 directory.
 
+**Replay recent activity.** Open **Activity replay** to step through process,
+file and network changes, including familiar actions. Choose an application,
+play the timeline or expand **View evidence** to check the timestamps,
+process chain and resources behind each explanation. [How replay works](docs/cli.md#activity-replay)
+describes the local rules and sampling limits.
+
 **Read yesterday’s report.** Select **Daily report** in the dashboard or
 open `captures/monitor/daily.html`. See which applications recorded new
 activity, when it appeared, how many outside paths were in temporary or

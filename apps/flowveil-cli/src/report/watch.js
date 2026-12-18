@@ -1825,6 +1825,24 @@ mountViewer(({ zh, tr, previous }) => {
     render();
   }
   if (data.review) reviewActivity(data.review);
+  const replay =
+    data.review &&
+    mountReplay({
+      review: data.review,
+      zh,
+      tr,
+      $,
+      text,
+      set,
+      visible,
+      time,
+      appName,
+      chainText,
+      loopback,
+      routineFolder,
+      previous: previous.replay,
+      live,
+    });
   scope.value = previous.scope || "0";
   trend();
   ranking();
@@ -1851,6 +1869,7 @@ mountViewer(({ zh, tr, previous }) => {
         !frozen &&
         !updating &&
         $("trace-panel").hidden &&
+        $("replay-body").hidden &&
         !selected &&
         scope.value === "0" &&
         !document.querySelector(
@@ -1870,6 +1889,7 @@ mountViewer(({ zh, tr, previous }) => {
       selection: selected,
       frozen,
       review: reviewState,
+      replay: replay?.dispose(),
       trace: $("chain-tabs").querySelector('[aria-expanded="true"]')?.value,
       expanded: Array.from(document.querySelectorAll("details")).flatMap(
         (el, i) => (el.open ? [i] : []),

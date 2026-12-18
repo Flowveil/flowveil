@@ -137,7 +137,9 @@ function watchFixture(root, repository) {
       resource: "/private/var/folders/xx/T/test-" + i,
     });
   frame.review.activity.outside += 14;
-  const js = ["locale.js", "zh-CN.js", "watch.js"].map(source).join("\n"),
+  const js = ["locale.js", "zh-CN.js", "replay.js", "watch.js"]
+      .map(source)
+      .join("\n"),
     charts = source("echarts.min.js"),
     css = source("watch.css") + "\n" + source("locale.css");
   const hash = (s) =>
@@ -155,6 +157,57 @@ function watchFixture(root, repository) {
     );
   frame.daily = true;
   write("watch.html");
+  const change = (id, group, kind, resource, chain, extra = {}) => ({
+    id,
+    group,
+    at: at + (id - 520) * 1000,
+    kind,
+    resource,
+    chain,
+    agent: "Agent A",
+    hint: null,
+    baseline: false,
+    ...extra,
+  });
+  const rust = [
+    ["agent", 101],
+    ["cargo", 112],
+    ["rustc", 113],
+  ];
+  const git = [
+    ["agent", 101],
+    ["git", 114],
+    ["git-remote-https", 115],
+  ];
+  frame.review.replay = {
+    total: 520,
+    events: [
+      change(513, 513, "program", "rustc", rust),
+      change(514, 513, "workspace", "/demo/test.rs", rust),
+      change(515, 515, "program", "git-remote-https", git),
+      change(516, 515, "peer", "192.0.2.2:443", git),
+      change(517, 517, "outside", "/data/.env", [["other", 201]], {
+        hint: "Environment file",
+        agent: "Agent B",
+        baseline: true,
+      }),
+      change(518, 518, "program", "helper", [
+        ["agent", 101],
+        ["helper", 102],
+      ]),
+      change(519, 519, "file", "/tmp/test", [
+        ["agent", 101],
+        ["chrome-headless-shell", 122],
+      ]),
+      change(520, 519, "file", "/tmp/<img onerror=alert(1)>", [
+        ["agent", 101],
+        ["chrome-headless-shell", 122],
+      ]),
+    ],
+  };
+  write("replay.html");
+  delete frame.review.replay;
+
   const date = "2026-12-16",
     prior = "2026-12-15";
   const counts = [1, 2, 3, 4];
@@ -252,6 +305,58 @@ function watchFixture(root, repository) {
   addPeer(5100, "127.0.0.1");
   frame.review.total = frame.review.items.length;
   write("coverage.html");
+}
+
+async function checkReplay(page) {
+  const title = page.locator("#replay-detail h3");
+  const filter = page.locator("#replay-filter");
+  const info = page.locator("#replay-detail");
+  await page.locator("#replay-toggle").click();
+  assert.match(await page.locator("#replay-help").innerText(), /8 of 520/);
+  assert.match(await title.innerText(), /Headless browser/);
+  await info.getByRole("button", { name: /View evidence/ }).click();
+  assert.equal(await page.locator("#replay-events li").count(), 2);
+  assert.equal(await page.locator("#replay-events img").count(), 0);
+  assert.match(await info.innerText(), /<img onerror/);
+  await language(page, "zh-CN");
+  assert.match(await title.innerText(), /无头浏览器/);
+  assert(await page.locator("#replay-events").isVisible());
+  await page.locator("#replay-prev").click();
+  assert.match(await info.innerText(), /用途未知/);
+  await filter.selectOption("sensitive");
+  assert.match(await title.innerText(), /敏感路径/);
+  await info.getByRole("button", { name: /查看证据/ }).click();
+  assert.match(await info.innerText(), /中断恢复时已可见/);
+  await language(page, "en");
+  await filter.selectOption("network");
+  assert.match(await info.innerText(), /cannot distinguish fetch from push/);
+  await info.getByRole("button", { name: "Mark expected" }).click();
+  await page.reload();
+  await page.locator("#replay-toggle").click();
+  await filter.selectOption("expected");
+  assert.match(await title.innerText(), /Git remote/);
+  await info.getByRole("button", { name: "Undo expected" }).click();
+  assert.match(await info.innerText(), /No matching observations/);
+  await filter.selectOption("all");
+  await page.locator("#replay-app").selectOption("Agent A");
+  assert.equal(await page.locator("#replay-list button").count(), 4);
+  await page.locator("#replay-play").click();
+  assert.match(await title.innerText(), /Likely Rust compilation/);
+  await page.waitForFunction(
+    () => document.querySelector("#replay-position").innerText === "2 / 4",
+  );
+  await page.locator("#replay-play").click();
+  assert.match(await title.innerText(), /Git remote/);
+  await page.locator("#replay-next").click();
+  assert.match(await info.innerText(), /Purpose unknown/);
+  await page.setViewportSize({ width: 375, height: 844 });
+  assert(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth + 1,
+    ),
+  );
+  await page.setViewportSize({ width: 1280, height: 960 });
+  await page.locator("#replay-toggle").click();
 }
 
 async function checkDaily(page) {
@@ -665,6 +770,8 @@ async function main() {
     await open("watch.html");
     await checkWatchCharts(page);
     await checkDaily(page);
+    await open("replay.html");
+    await checkReplay(page);
     await open("applications.html");
     await checkApplications(page);
     await open("coverage.html");
