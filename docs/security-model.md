@@ -82,6 +82,10 @@ The listener cannot return evidence or accept arbitrary paths. Someone with
 access to the live HTML can obtain the token. Keep it private and never share
 a running monitor's page. The rule store is user-controlled and unencrypted.
 An executable path does not authenticate the program occupying that path.
+Enable `--follow-releases` only for installation trees whose update mechanism
+you trust. A writer to that tree can change which release is selected.
+The dashboard shows the release directory name for versioned targets.
+Flowveil never runs the linked program to identify it.
 
 ## Rust storage and import behavior
 

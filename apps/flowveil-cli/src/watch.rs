@@ -6,6 +6,7 @@ mod application;
 mod health;
 pub mod monitor;
 mod review;
+mod targets;
 mod trust;
 
 const MAX_INTERVAL_MS: i64 = 7000;
@@ -182,6 +183,8 @@ struct Frame<'a> {
     review: Option<&'a review::Review>,
     #[serde(skip_serializing_if = "Option::is_none")]
     health: Option<&'a health::Health>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    targets: Option<&'a [targets::Status]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     controls: Option<&'a trust::Controls>,
     series: &'a [Sample],
@@ -376,6 +379,7 @@ pub fn run(
             review: None,
             controls: None,
             health: None,
+            targets: None,
             series: &series,
             name: application::label(&root.executable).unwrap_or_else(|| root.name()),
             at,

@@ -30,6 +30,9 @@ enum Action {
             help = "Absolute executable path. Repeat for multiple agents"
         )]
         executable: Vec<PathBuf>,
+        /// Also follow the current symlink within a releases/VERSION installation.
+        #[arg(long)]
+        follow_releases: bool,
         #[arg(
             long,
             help = "New private directory for the dashboard and control socket"
@@ -91,6 +94,7 @@ impl Monitor {
             Action::Stop { output } => request(&output, b'q'),
             Action::Start {
                 executable,
+                follow_releases,
                 output,
                 allowlist,
                 workspace,
@@ -142,6 +146,7 @@ impl Monitor {
                     return launch(&output);
                 }
                 let mut worker = Worker::new(targets, rules, limits);
+                worker.follow_releases = follow_releases;
                 worker.trust = trust_store.map(trust::Trust::new).transpose()?;
                 worker.tracker = Some(review::Tracker::new(
                     workspace,
@@ -207,6 +212,8 @@ struct Worker {
     trust: Option<trust::Trust>,
     tracker: Option<review::Tracker>,
     targets: BTreeSet<String>,
+    selected: targets::Selection,
+    follow_releases: bool,
     rules: FileAllowlist,
     limits: InputLimits,
     latest: Snapshot,
@@ -224,6 +231,8 @@ impl Worker {
             trust: None,
             health: health::Health::default(),
             targets,
+            selected: targets::Selection::default(),
+            follow_releases: false,
             rules,
             limits,
             latest: Snapshot::default(),
@@ -235,11 +244,14 @@ impl Worker {
         }
     }
 
-    fn sample(&self) -> Result<Snapshot> {
+    fn sample(&mut self) -> Result<Snapshot> {
         let current = processes(self.limits.max_bytes)?;
+        let selected = self
+            .selected
+            .resolve(&self.targets, self.follow_releases, &current);
         let roots = current
             .iter()
-            .filter_map(|(&id, p)| self.targets.contains(&p.executable).then_some(id))
+            .filter_map(|(&id, p)| selected.paths.contains(&p.executable).then_some(id))
             .collect();
         let mut next = snapshot(current, &roots, &self.rules, self.limits)?;
         if let (Some(trust), Some(tracker)) = (&self.trust, &self.tracker) {
@@ -249,6 +261,7 @@ impl Worker {
                         .is_some_and(|id| trust.controls.rules.contains_key(&id))
             });
         }
+        self.selected = selected;
         Ok(next)
     }
 
@@ -271,7 +284,7 @@ impl Worker {
             "Sampling"
         };
         let at = chrono::Utc::now().timestamp_millis();
-        self.health.sample(at, next.partial);
+        self.gap |= self.health.sample(at, next.partial);
         for (owner, path) in next.files.difference(&self.latest.files) {
             self.recent
                 .push_front((at, next.current[owner].name().to_owned(), path.clone()));
@@ -286,7 +299,7 @@ impl Worker {
         if let Some(t) = &mut self.tracker {
             t.observe(
                 &next,
-                &self.targets,
+                &self.selected.paths,
                 at,
                 sample.appeared.map(|_| &self.latest),
             );
@@ -307,9 +320,11 @@ impl Worker {
             .collect::<Vec<_>>()
             .join(", ");
         let at = chrono::Utc::now().timestamp_millis();
+        self.health.refresh(at);
         let visits = self.history.len() as u64;
         dashboard.publish(&Frame {
             health: Some(&self.health),
+            targets: Some(&self.selected.status),
             controls: self
                 .trust
                 .as_ref()
@@ -402,10 +417,17 @@ impl Worker {
             }
             let _ = write!(
                 stream,
-                "{} · PID {} · {} processes · {}",
+                "{} · PID {} · {} processes ({}/{} targets matched, {} notices) · {}",
                 self.state,
                 std::process::id(),
                 self.latest.current.len(),
+                self.selected.status.iter().filter(|s| s.active).count(),
+                self.targets.len(),
+                self.selected
+                    .status
+                    .iter()
+                    .filter(|s| s.issue.is_some())
+                    .count(),
                 self.targets.iter().cloned().collect::<Vec<_>>().join(", ")
             );
             if self.state == "Stopped" {

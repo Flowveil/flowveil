@@ -58,6 +58,51 @@ mountViewer(({ zh, tr, previous }) => {
         ? appName(profiles[0].agent)
         : data.name,
   );
+  function targetCoverage(targets) {
+    if (!targets?.length) return;
+    const matched = targets.filter((t) => t.active).length;
+    const issues = targets.filter((t) => t.issue);
+    const count = matched + "/" + targets.length;
+    const current = live && ["Sampling", "Waiting"].includes(data.state);
+    set(
+      "name",
+      count + (current ? tr(" targets matched") : tr(" targets at last check")),
+    );
+    const panel = $("target-panel");
+    panel.hidden = false;
+    if (issues.length) {
+      $("name").classList.add("target-warning");
+      const first = issues[0];
+      const extra = issues.length - 1;
+      set(
+        "target-note",
+        first.name +
+          " · " +
+          tr(first.issue) +
+          (extra
+            ? zh
+              ? " · 另有 " + extra + " 项提示"
+              : " · " + extra + " more"
+            : ""),
+      );
+      $("target-note").classList.add("target-warning");
+    } else {
+      set("target-note", count + tr(" targets matched"));
+    }
+    for (const item of targets) {
+      const row = text("div", "", "line");
+      const state = [item.active ? tr("Matched") : tr("Not matched")];
+      if (item.issue) state.push(tr(item.issue));
+      if (item.following) state.push(tr("Following current"));
+      if (item.version) state.push(item.version);
+      row.append(
+        text("b", item.name),
+        text("span", state.join(" · "), item.issue ? "target-warning" : ""),
+      );
+      $("target-rows").append(row);
+    }
+  }
+  targetCoverage(data.targets);
   set("files", files.length);
   set("net", peers.length);
   set("procs", Object.keys(processes).length);
@@ -904,6 +949,7 @@ mountViewer(({ zh, tr, previous }) => {
       const latest = r.items.find(
         (i) =>
           i.at >= a.since &&
+          !(i.kind === "peer" && loopback(i.resource)) &&
           (i.kind !== "outside" || i.hint || !routineFolder(i.resource)),
       );
       if (trace) {
@@ -1094,19 +1140,24 @@ mountViewer(({ zh, tr, previous }) => {
     if (!h) return;
     $("health").hidden = false;
     const duration = (ms) =>
-      zh
-        ? ms >= 60000
-          ? Math.floor(ms / 60000) +
-            " 分 " +
-            Math.floor((ms % 60000) / 1000) +
-            " 秒"
-          : (ms / 1000).toFixed(1) + " 秒"
-        : ms >= 60000
-          ? Math.floor(ms / 60000) +
-            "m " +
-            Math.floor((ms % 60000) / 1000) +
-            "s"
-          : (ms / 1000).toFixed(1) + "s";
+      ms >= 3600000
+        ? Math.floor(ms / 3600000) +
+          (zh ? " 小时 " : "h ") +
+          Math.floor((ms % 3600000) / 60000) +
+          (zh ? " 分" : "m")
+        : zh
+          ? ms >= 60000
+            ? Math.floor(ms / 60000) +
+              " 分 " +
+              Math.floor((ms % 60000) / 1000) +
+              " 秒"
+            : (ms / 1000).toFixed(1) + " 秒"
+          : ms >= 60000
+            ? Math.floor(ms / 60000) +
+              "m " +
+              Math.floor((ms % 60000) / 1000) +
+              "s"
+            : (ms / 1000).toFixed(1) + "s";
     const missing =
       h.gap_ms + (h.open ? Math.max(0, data.at - h.open.from) : 0);
     const span = h.continuous_ms + missing;
@@ -1114,18 +1165,34 @@ mountViewer(({ zh, tr, previous }) => {
       ? ((100 * h.continuous_ms) / span).toFixed(1) +
         (zh ? "% 采样连续率" : "% continuity")
       : tr("Collecting");
+    const sleep = Math.min(
+      missing,
+      (h.sleep_ms || 0) + (h.open?.sleep_ms || 0),
+    );
+    const awake = span - sleep;
+    const awakeRate = awake
+      ? ((100 * h.continuous_ms) / awake).toFixed(1) +
+        (zh ? "% 清醒期间采样连续率" : "% continuity while awake")
+      : tr("Collecting");
+    const adjusted = h.sleep_ms !== undefined;
     set(
       "continuity",
-      zh
-        ? rate + " · " + h.gaps + " 次中断 · " + duration(missing) + " 未覆盖"
-        : rate +
-            " · " +
-            h.gaps +
-            " gap" +
-            (h.gaps === 1 ? "" : "s") +
-            " · " +
-            duration(missing) +
-            " unverified",
+      adjusted
+        ? [
+            awakeRate,
+            tr("System sleep") + " " + duration(sleep),
+            zh ? h.failed + " 次采样失败" : h.failed + " failed samples",
+          ].join(" · ")
+        : rate + " · " + duration(missing) + tr(" unverified"),
+    );
+    set(
+      "time-budget",
+      [
+        rate + (zh ? "（全时段）" : " overall"),
+        zh ? h.gaps + " 次中断" : h.gaps + (h.gaps === 1 ? " gap" : " gaps"),
+        duration(missing - sleep) +
+          (adjusted ? tr(" unverified while awake") : tr(" unverified")),
+      ].join(" · "),
     );
     set(
       "health-stats",
@@ -1154,7 +1221,11 @@ mountViewer(({ zh, tr, previous }) => {
             " → " +
             (h.open === g ? tr("ongoing") : time(g.to)),
         ),
-        text("span", tr(g.reason)),
+        text(
+          "span",
+          tr(g.reason) +
+            (g.sleep_ms ? " · " + duration(g.sleep_ms) + tr(" asleep") : ""),
+        ),
         text(
           "b",
           duration(Math.max(0, (h.open === g ? data.at : g.to) - g.from)),
@@ -1227,13 +1298,15 @@ mountViewer(({ zh, tr, previous }) => {
       return tr("Cache files");
     return null;
   }
+  const loopback = (peer) => /^(?:127(?:\.\d{1,3}){3}|\[::1\]):\d+$/.test(peer);
   function reviewGroups(r) {
+    const bursts = new Map();
     const rows = new Map();
     const traces = r.activity?.traces || [];
     const key = (at, pid, file) => JSON.stringify([at, pid, file]);
     const sensitive = new Set(traces.map((t) => key(t.at, t.pid, t.path)));
     for (const t of traces) {
-      const local = t.peer && /^(127\.|\[::1\]:)/.test(t.peer[1]);
+      const local = t.peer && loopback(t.peer[1]);
       const escalated = t.peer && !local;
       const id = "trace-" + key(t.at, t.pid, t.path);
       // Never use a raw path as a stored review mark.
@@ -1270,6 +1343,36 @@ mountViewer(({ zh, tr, previous }) => {
     for (const i of r.items) {
       const file = i.kind === "outside";
       if (file && sensitive.has(key(i.at, i.pid, i.resource))) continue;
+      const local = i.kind === "peer" && loopback(i.resource);
+      if (local) {
+        // Fixed five-second windows, not a sliding chain. Ports and PIDs can
+        // vary, but never combine separate apps, programs or loopback hosts.
+        const key = JSON.stringify([
+          i.agent,
+          i.program,
+          i.resource.slice(0, i.resource.lastIndexOf(":")),
+        ]);
+        let group = bursts.get(key);
+        if (
+          !group ||
+          group.entries[0].at - i.at > 5000 ||
+          group.entries[0].at < i.at
+        ) {
+          group = {
+            level: 2,
+            local: true,
+            title: tr("New local TCP peers"),
+            help: tr(
+              "These endpoints are on this device. This group does not show an external destination.",
+            ),
+            entries: [],
+          };
+          bursts.set(key, group);
+          rows.set(i.id, group);
+        }
+        group.entries.push(i);
+        continue;
+      }
       const folder = file && !i.hint && routineFolder(i.resource);
       const level = i.hint ? 1 : folder ? 3 : 2;
       const k = folder
@@ -1407,18 +1510,29 @@ mountViewer(({ zh, tr, previous }) => {
           "b",
           levels[group.level] +
             " · " +
-            group.title +
+            (group.local && items.length === 1
+              ? tr("New local TCP peer")
+              : group.title) +
             (items.length > 1 ? " × " + items.length : ""),
           "priority-" + group.level,
         ),
-        text("time", new Date(first.at).toLocaleString(locale)),
+        text(
+          "time",
+          group.local && items.at(-1).at !== first.at
+            ? new Date(items.at(-1).at).toLocaleString(locale) +
+                " – " +
+                time(first.at)
+            : new Date(first.at).toLocaleString(locale),
+        ),
       );
       info.append(
         title,
         text(
           "small",
           (first.agent ? appName(first.agent) + " · " : "") +
-            chainText(first.chain),
+            (group.local && items.length > 1
+              ? first.program
+              : chainText(first.chain)),
         ),
       );
       if (items.length > 1) {
@@ -1427,11 +1541,21 @@ mountViewer(({ zh, tr, previous }) => {
           text(
             "summary",
             zh
-              ? "查看 " + items.length + " 条路径"
-              : "Inspect " + items.length + " paths",
+              ? "查看 " +
+                  items.length +
+                  (group.local ? " 条本机连接记录" : " 条路径")
+              : "Inspect " +
+                  items.length +
+                  (group.local ? " local endpoints" : " paths"),
           ),
         );
-        for (const item of items) detail.append(fileRow(item));
+        for (const item of items) {
+          if (group.local)
+            detail.append(
+              text("small", time(item.at) + " · " + chainText(item.chain)),
+            );
+          detail.append(fileRow(item));
+        }
         info.append(detail);
       } else info.append(fileRow(first));
       info.append(text("p", group.help));

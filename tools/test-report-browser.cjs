@@ -173,6 +173,93 @@ function watchFixture(root, repository) {
     [105, "/demo/.copilot/session-state/abc/inuse.105.hold"],
   );
   write("applications.html");
+  frame.targets = [
+    { name: "Agent", active: true, following: true, version: "2.1.0" },
+    { name: "Other", active: false, issue: "Release changed" },
+  ];
+  frame.remaining = 0;
+  frame.health.sleep_ms = 8000;
+  frame.health.recent[0].sleep_ms = 8000;
+  frame.review.started += 1;
+  frame.review.activity.traces = [];
+  frame.review.activity.linked = 0;
+  frame.review.items = [];
+  const addPeer = (ms, host, agent = "agent #1", program = "helper") => {
+    const id = frame.review.items.length + 1;
+    const pid = 200 + id;
+    frame.review.items.push({
+      kind: "peer",
+      id,
+      agent,
+      program,
+      pid,
+      chain: [[program, pid]],
+      at: at - ms,
+      resource: host + ":" + (5000 + id),
+    });
+  };
+  for (let i = 0; i < 8; i++) addPeer(i * 500, "127.0.0.1");
+  addPeer(4500, "127.0.0.1", "other #2");
+  addPeer(4500, "127.0.0.1", "agent #1", "other");
+  addPeer(4500, "198.51.100.9");
+  addPeer(4500, "[::1]");
+  addPeer(4700, "[::1]");
+  addPeer(5100, "127.0.0.1");
+  frame.review.total = frame.review.items.length;
+  write("coverage.html");
+}
+
+async function checkCoverage(page) {
+  assert.match(
+    await page.locator("#name").innerText(),
+    /1\/2 targets at last check/i,
+  );
+  assert.match(
+    await page.locator("#target-note").innerText(),
+    /Other · Release changed/,
+  );
+  await page.locator("#target-panel summary").click();
+  assert.match(
+    await page.locator("#target-rows").innerText(),
+    /Following current · 2.1.0/,
+  );
+  await page.locator("#health summary").click();
+  assert.match(
+    await page.locator("#continuity").innerText(),
+    /97.6% continuity while awake/,
+  );
+  assert.match(
+    await page.locator("#time-budget").innerText(),
+    /88.9% continuity overall.*2.0s unverified while awake/,
+  );
+  assert.equal(
+    await page.locator("#priorities .priority-2 b").innerText(),
+    "6",
+  );
+  const burst = page.locator("#findings .finding").filter({ hasText: "× 8" });
+  await burst.locator("summary").click();
+  assert.equal(await burst.locator("code").count(), 8);
+  assert.match(await burst.innerText(), /helper \(208\)/);
+  await burst.locator("button").click();
+  await page.locator('#inbox [value="reviewed"]').click();
+  await language(page, "zh-CN");
+  assert.match(await page.locator("#target-note").innerText(), /发现新版本/);
+  assert.match(await page.locator("#continuity").innerText(), /休眠 8.0 秒/);
+  await burst.locator("summary").click();
+  assert.match(await burst.innerText(), /127.0.0.1:5008/);
+  await burst.locator("button").click();
+  await page.locator('#inbox [value="pending"]').click();
+  await page.locator("#more").click();
+  assert.equal(await page.locator("#findings .finding").count(), 6);
+  assert.match(await page.locator("#findings").innerText(), /198.51.100.9/);
+  await page.setViewportSize({ width: 375, height: 844 });
+  assert(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth + 1,
+    ),
+  );
+  await language(page, "en");
+  await page.setViewportSize({ width: 1280, height: 960 });
 }
 
 async function checkApplications(page) {
@@ -504,6 +591,8 @@ async function main() {
     await checkWatchCharts(page);
     await open("applications.html");
     await checkApplications(page);
+    await open("coverage.html");
+    await checkCoverage(page);
     await open("sample.html");
     assert.equal(await page.locator("#event-count").innerText(), "3");
     assert.equal(await page.locator("#finding-count").innerText(), "1");

@@ -21,3 +21,6 @@ chrono.workspace = true
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64", any(target_env = "gnu", target_env = "musl")))'.dependencies]
 libc.workspace = true
 signal-hook = { version = "0.4", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true

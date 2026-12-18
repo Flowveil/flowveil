@@ -79,6 +79,11 @@
           <small id="coverage"></small>
         </div>
         <p id="daily"></p>
+        <details id="target-panel" hidden>
+          <summary><b>Target coverage</b><span id="target-note"></span></summary>
+          <div id="target-rows"></div>
+          <p>Latest successful process check. A missing target may have exited or changed installation path.</p>
+        </details>
         <div id="applications" hidden>
           <div class="line"><h3>Applications</h3><small>Latest snapshot · Includes child processes</small></div>
           <div id="app-list"></div>
@@ -86,6 +91,7 @@
         <div id="priorities" role="group" aria-label="Review priority"></div>
         <details id="health" hidden>
           <summary><b>Monitor health</b><span id="continuity"></span></summary>
+          <div id="time-budget"></div>
           <div id="health-stats"></div>
           <p>Continuity counts time between consecutive complete samples up to 7 seconds apart. Short actions can still go unseen.</p>
           <div id="interruptions"></div>

@@ -198,3 +198,83 @@ fn monitor_fixture() {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
 }
+
+#[test]
+fn follows_a_release_rollover_while_both_versions_are_running() {
+    use std::os::unix::fs::symlink;
+    use std::time::{Duration, Instant};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let link = root.join("current");
+    let output = root.join("live");
+    let control = |action: &str| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_flowveil"));
+        cmd.args(["monitor", action, "--output"]).arg(&output);
+        if action == "start" {
+            cmd.args(["--follow-releases", "--executable"])
+                .arg(link.join("bin/agent"));
+        }
+        cmd.output().unwrap().status.success()
+    };
+    let launch = |version: &str| {
+        let dir = root.join("releases").join(version);
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let exe = dir.join("bin/agent");
+        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        symlink(&dir, root.join("pending")).unwrap();
+        std::fs::rename(root.join("pending"), &link).unwrap();
+        Command::new(exe)
+            .args(["--exact", "monitor_fixture"])
+            .env("FLOWVEIL_TEST_FILES", &root)
+            .spawn()
+            .unwrap()
+    };
+    let wait = |version: &str, expected: &[u32]| {
+        let end = Instant::now() + Duration::from_secs(15);
+        loop {
+            let html = std::fs::read_to_string(output.join("index.html")).unwrap();
+            let raw = html
+                .split_once(r#"<script id="evidence-data" type="application/json">"#)
+                .unwrap()
+                .1
+                .split_once("</script>")
+                .unwrap()
+                .0;
+            let d: serde_json::Value = serde_json::from_str(raw).unwrap();
+            let observed = d["processes"].as_object().unwrap();
+            if d["targets"][0]["version"] == version
+                && observed.len() == expected.len()
+                && expected
+                    .iter()
+                    .all(|pid| observed.contains_key(&pid.to_string()))
+            {
+                assert_eq!(d["targets"].as_array().unwrap().len(), 1);
+                assert_eq!(d["targets"][0]["active"], true);
+                break;
+            }
+            assert!(Instant::now() < end, "release {version} did not match");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    let mut old = launch("v1");
+    let mut new = None;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        assert!(control("start"));
+        wait("v1", &[old.id()]);
+        let replacement = new.insert(launch("v2"));
+        wait("v2", &[old.id(), replacement.id()]);
+        old.kill().unwrap();
+        old.wait().unwrap();
+        wait("v2", &[replacement.id()]);
+    }));
+    if output.exists() {
+        control("stop");
+    }
+    for mut child in [Some(old), new].into_iter().flatten() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    if let Err(err) = result {
+        std::panic::resume_unwind(err);
+    }
+}

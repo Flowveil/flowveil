@@ -1143,3 +1143,36 @@ select {
     grid-row: 1;
   }
 }
+#target-panel {
+  border-block: 1px solid #373343;
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+#target-panel summary {
+  flex-wrap: wrap;
+  padding: 8px 0;
+}
+#target-panel summary b {
+  font-size: 13px;
+}
+#target-panel summary:after {
+  margin-left: auto;
+}
+#target-panel p {
+  margin: 8px 0 12px;
+}
+#target-rows .line {
+  padding: 5px 0;
+  border-top: 1px solid var(--line);
+}
+#target-rows span,
+#target-note,
+#time-budget {
+  color: #c1bfd2;
+  font-size: 12px;
+}
+#target-rows .target-warning,
+#target-note.target-warning,
+#name.target-warning {
+  color: #ffc084;
+}

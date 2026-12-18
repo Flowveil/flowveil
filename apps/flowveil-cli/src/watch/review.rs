@@ -63,6 +63,8 @@ impl From<Average> for Window {
 
 pub(super) struct Tracker {
     store: BaselineStore,
+    ordinals: BTreeMap<String, usize>,
+    next_ordinal: usize,
     sensitive: Vec<PathBuf>,
     pub view: Review,
 }
@@ -103,6 +105,8 @@ impl Tracker {
         Ok(Self {
             sensitive,
             store: BaselineStore::open(file)?,
+            ordinals: BTreeMap::new(),
+            next_ordinal: 1,
             view: Review {
                 activity: activity::Activity::default(),
                 started: chrono::Utc::now().timestamp_millis(),
@@ -140,6 +144,14 @@ impl Tracker {
         at: i64,
         previous: Option<&Snapshot>,
     ) {
+        // Release changes must not renumber other agents or reuse historical IDs.
+        self.ordinals.retain(|k, _| targets.contains(k));
+        for target in targets {
+            if !self.ordinals.contains_key(target) {
+                self.ordinals.insert(target.clone(), self.next_ordinal);
+                self.next_ordinal += 1;
+            }
+        }
         let view = &mut self.view;
         view.activity
             .observe(snapshot, previous, targets, &self.sensitive, at);
@@ -243,7 +255,7 @@ impl Tracker {
         view.unavailable = false;
         for (((target, group), input), comparison) in groups.into_iter().zip(inputs).zip(results) {
             let agent = snapshot.current[&group.roots[0]].name();
-            let ordinal = targets.iter().position(|v| v == target).unwrap() + 1;
+            let ordinal = self.ordinals[target];
             let label = format!("{agent} #{ordinal}");
             if let Some(app) = application::label(target) {
                 view.applications.insert(label.clone(), app);
@@ -283,6 +295,12 @@ impl Tracker {
                 view.items.truncate(MAX_REVIEWS);
             }
         }
+        // A long-lived release follower can see many versions. Keep labels
+        // only for current profiles and discoveries still available to review.
+        view.applications.retain(|agent, _| {
+            view.profiles.iter().any(|p| p.agent == *agent)
+                || view.items.iter().any(|i| i.agent == *agent)
+        });
     }
 }
 

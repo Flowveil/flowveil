@@ -62,14 +62,30 @@ directory under an existing parent. Add `--foreground` to run attached to the
 terminal. The CLI does not register a login item or change system permissions.
 Only `--trust-store` enables a loopback port. Start a fresh monitor after logging back in.
 
-The monitor resolves each `--executable` path once at startup and compares
+By default the monitor resolves each `--executable` path once at startup and compares
 it with the executable path reported by macOS for the current user's processes.
 It follows all matching instances and their visible descendants. Matching
 uses paths, so it cannot authenticate a binary or distinguish prompts. Select
 the executable inside an app bundle. A script's process may appear under its
 interpreter. Selecting that interpreter can include unrelated applications.
-Use `watch --pid` to narrow the scope. If a software update changes the resolved
-path, start a new monitor for the new location.
+Use `watch --pid` to narrow the scope. **Target coverage** shows which configured
+targets matched at the last successful process check. A waiting target has
+yet to appear. A previously matched target can exit normally. Check a release
+change or missing executable before relying on continued coverage.
+
+For installations using `releases/VERSION/bin/agent` and a sibling `current`
+symlink, add `--follow-releases` to `monitor start`. It applies to all selected
+paths in this layout. Flowveil resolves `current` on each scan and accepts
+only an immediate child of the same `releases` directory with the same
+executable suffix. It rejects paths redirected through another symlink.
+The original path remains selected. During an upgrade, a running previous
+version and its replacement can both appear under one configured target.
+A different resolved path gets its own baseline and exact-file trust rules.
+Review path-specific exclusions when the installation changes.
+
+Without this flag the monitor reports a changed release link and stays
+pinned. For other installation layouts start a new monitor with the updated
+path. Matching by filename alone could capture unrelated programs.
 
 Open `DIRECTORY/index.html` locally. The monitor samples about every two seconds
 and keeps up to 600 samples, the latest snapshot, and up to 12 recent file
@@ -85,7 +101,7 @@ appearances. It replaces this one page atomically. The same sampling limits as
 | Stopped | The monitor exited after a stop request. The final page remains on disk. |
 
 Run `flowveil monitor status --output DIRECTORY` for the state, monitor PID,
-observed process count, and target paths. Use `pause`, `resume`, or `stop` in
+observed process count, matched target count, notices and original resolved paths. Use `pause`, `resume`, or `stop` in
 place of `status` to control it. The commands communicate through a local Unix
 socket inside the owner-only output directory. Keep the directory in place
 while the monitor runs. If the page stops updating, check `status` to verify
@@ -114,6 +130,11 @@ Temporary locations include `/tmp`, `/var/tmp`, `/var/folders` and their
 `Library/Caches` directories. The dashboard groups each category by agent,
 process and sample time. Expand a group to see the retained paths. A group
 mark applies to its displayed members. **Routine** is a separate queue.
+New loopback TCP peers from the same agent, program and loopback address
+within five seconds share a review row. Separate ports and PIDs remain
+visible alongside the time and process chain for each entry. Expand the row
+before marking it reviewed. Non-loopback peers and sensitive path traces
+retain separate rows. The discovery count still counts individual records.
 No observations are discarded by priority or grouping.
 
 Add `--trust-store FILE` at startup to enable **Trust exact file** in the
@@ -145,8 +166,15 @@ Continuity is the share of measured time between consecutive complete samples
 no more than seven seconds apart. The whole interval from the previous
 complete observation through recovery is unverified after a pause, failure,
 partial sample or excessive delay. A gap lists the first observed reason.
-Delays alone cannot determine whether the computer slept. The rate describes
-sample continuity and cannot measure what happened between samples.
+The headline rate divides continuous time by measured time awake. The
+expanded panel also includes overall continuity, which counts sleep in
+elapsed time. Flowveil estimates sleep from the difference between elapsed
+intervals on the macOS monotonic raw and uptime raw clocks. It subtracts
+only sleep of at least one second when the elapsed clock agrees with wall
+time to within a second. Clock failures and unexplained delays receive no
+sleep credit. A pause or failure can overlap sleep. Its remaining awake
+duration stays unverified. Neither rate measures actions between samples
+or whether every target matched.
 
 ### Activity summary and process chains
 
@@ -227,8 +255,8 @@ File exclusions run before workspace checks and baseline updates.
   reset on reload. The page retains the latest 100 discoveries from this run
   including reviewed items. Marking an item leaves future collection unchanged.
 - **Behavior baseline** groups all instances by resolved executable path.
-  The number after an agent name identifies its position in the sorted target
-  paths for this run. A helper belongs to the nearest selected ancestor.
+  The number after an agent name identifies a resolved target in this run.
+  Newly followed versions receive new numbers without renumbering existing targets. A helper belongs to the nearest selected ancestor.
   Averages use the first complete active snapshot per UTC minute over the
   selected 7 or 30 calendar days, including today. Counts cover processes,
   process/path pairs and process/peer pairs. Coverage shows observed days and

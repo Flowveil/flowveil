@@ -101,6 +101,11 @@ new matching processes and their children automatically. It does not install
 a login item. After logging back in, start a new monitor with a fresh output
 directory.
 
+**Check target coverage.** The dashboard shows matched and configured
+targets separately. A software update can move an executable. For installs
+with a `current` link to `releases/VERSION`, [opt into release tracking](docs/cli.md#background-monitor-on-macos)
+with `--follow-releases`. The default keeps each selected path fixed.
+
 **Start with Activity summary.** See which programs, outside paths and TCP
 peers were new during the monitored part of the local day. Open **Process
 chains** to follow an agent to a child process. **Sensitive paths** highlights
@@ -112,8 +117,9 @@ with `--sensitive-path`. The summary uses local rules and requires no model.
 **Review by priority.** Select a priority to inspect the evidence. Sensitive
 paths with a later non-loopback TCP peer appear first. Repeated temporary
 and cache files from one process in one sample collapse into **Routine**
-groups. Expand a group to inspect every retained path. **Monitor health**
-shows the time and duration of gaps between complete samples.
+groups. Bursts of local TCP peers share a review row with expandable process
+and port details. **Monitor health** separates estimated sleep time from
+gaps while awake and shows failed samples separately.
 
 To enable **Trust exact file** and **Undo trust**, add
 `--trust-store captures/trusted-files.json` to the start command. This enables
