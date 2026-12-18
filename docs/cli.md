@@ -157,6 +157,33 @@ monitor starts with a new baseline. Counts cover the current run. Only the
 latest 100 records are included in the local dashboard. Keep the HTML
 private as it can contain absolute paths, timestamps and process names.
 
+### Repeated activity
+
+Open **Repeated activity** in the macOS monitor to review repeated child
+processes in the latest 512 replay observations. The dashboard looks for
+at least six newly visible children with the same executable and parent
+chain across at least three sample times. A group spans at most ten minutes
+and a gap of more than 45 seconds between observations starts a new group.
+A single burst of parallel children cannot trigger a card on its own.
+
+The monitor fingerprints the child executable path and the executable paths,
+PIDs and sampled start times of its ancestors up to the monitored target.
+A sampling interruption or a change in the sampled parent identity breaks
+the group. Truncated chains are skipped. Older snapshots without these
+fingerprints can only give an estimate based on names and PIDs.
+
+**View evidence** shows each retained child observation. File and peer
+entries must match that process chain and sample time. Later activity and
+short-lived processes may be missing. A TCP observation cannot tell you
+how many requests ran, what they returned or whether a program retried.
+
+**Mark expected** sets aside the current group until another child appears.
+**Mute this pattern** also covers later groups with that fingerprint. Open
+**Expected or muted** to undo either action. A sensitive path observed
+alongside a child keeps that group visible. The tab stores observation IDs
+and up to 128 muted fingerprints for this monitor run. Neither action
+changes collection, the review queue, replay or the allowlist.
+
 ### Activity replay
 
 Expand **Activity replay** near the top of the monitor dashboard to inspect
@@ -242,9 +269,12 @@ Priorities help decide what to inspect. They cannot determine intent.
 
 Temporary locations include `/tmp`, `/var/tmp`, `/var/folders` and their
 `/private` equivalents. Cache locations include system and user
-`Library/Caches` directories. The dashboard groups each category by agent,
-process and sample time. Expand a group to see the retained paths. A group
-mark applies to its displayed members. **Routine** is a separate queue.
+`Library/Caches` directories. **Routine** groups paths from the same
+directory, monitored application, executable and parent chain within
+five minutes of the newest entry in the group. For the monitored root
+itself, grouping is limited to one process instance. Expand a group to
+see each timestamp, process chain and path. A review mark applies only to
+the displayed members. Sensitive path matches stay in the main queue.
 New loopback TCP peers from the same agent, program and loopback address
 within five seconds share a review row. Separate ports and PIDs remain
 visible alongside the time and process chain for each entry. Expand the row

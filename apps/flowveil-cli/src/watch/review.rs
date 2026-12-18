@@ -36,6 +36,8 @@ struct Item {
     rule: Option<String>,
     hint: Option<&'static str>,
     chain: activity::Lineage,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    family: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -305,6 +307,12 @@ impl Tracker {
                 } else {
                     None
                 };
+                let chain = activity::lineage(&snapshot.current, targets, pid);
+                let family = if kind == "outside" && hint.is_none() {
+                    view.replay.family(snapshot, &chain)
+                } else {
+                    None
+                };
                 view.items.push_front(Item {
                     hint,
                     rule: if kind == "outside" && hint.is_none() {
@@ -319,7 +327,8 @@ impl Tracker {
                     pid,
                     program: snapshot.current[&pid].name().into(),
                     resource: resource.into(),
-                    chain: activity::lineage(&snapshot.current, targets, pid),
+                    chain,
+                    family,
                 });
                 view.items.truncate(MAX_REVIEWS);
             }

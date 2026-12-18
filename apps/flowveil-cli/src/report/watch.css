@@ -1511,3 +1511,126 @@ select {
     flex-basis: 100%;
   }
 }
+
+#repeats {
+  margin-top: 20px;
+  overflow-wrap: anywhere;
+  border-color: #3b3652;
+  background: linear-gradient(112deg, #191722, #101015 68%);
+}
+#repeats > summary {
+  padding: 16px 22px;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+}
+#repeats > summary b {
+  font-size: 17px;
+}
+#repeats summary:after {
+  margin-left: auto;
+}
+#repeat-preview {
+  font: 13px var(--mono);
+  color: #c2b4ff;
+}
+#repeats small,
+#repeats p,
+#repeats .replay-actions {
+  color: var(--gray);
+  font-size: 13px;
+}
+#repeats strong {
+  color: #efbf91;
+  font-weight: 500;
+}
+.repeat-body {
+  padding: 0 22px 12px;
+}
+#repeat-note {
+  margin-top: 0;
+}
+#repeat-list {
+  max-height: 580px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+#repeat-switch {
+  margin-bottom: 12px;
+}
+.repeat-card {
+  padding: 16px 0;
+  border-top: 1px solid var(--line);
+}
+.repeat-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin-bottom: 8px;
+}
+.repeat-head b {
+  font-size: 17px;
+  color: #c7baff;
+}
+.repeat-head small {
+  margin-left: auto;
+}
+.repeat-card code {
+  font: 13px/1.6 var(--mono);
+}
+.repeat-card p {
+  margin: 6px 0;
+}
+.repeat-card summary {
+  padding: 6px 0;
+  font-size: 13px;
+  color: #c2b4ff;
+}
+.repeat-card details:not([open]) > summary:after {
+  content: "+";
+}
+.repeat-card ol {
+  padding: 0 12px;
+  list-style: none;
+  background: #101016;
+  max-height: 250px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.repeat-card li {
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.repeat-card li small {
+  display: block;
+}
+.repeat-card .replay-actions {
+  margin-top: 8px;
+}
+#repeats .quiet {
+  height: auto;
+  min-height: 32px;
+  font-size: 13px;
+  padding: 6px 12px;
+}
+#repeats p:empty {
+  display: none;
+}
+@media (max-width: 650px) {
+  #repeats > summary {
+    display: grid;
+    grid-template-columns: 1fr auto;
+  }
+  #repeat-preview {
+    grid-column: 1/-1;
+  }
+  #repeats > summary:after {
+    grid-area: 1/2;
+  }
+  .repeat-head small {
+    margin-left: 0;
+  }
+  .repeat-body {
+    padding: 0 14px 12px;
+  }
+}

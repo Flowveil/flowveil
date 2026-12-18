@@ -4,6 +4,7 @@
 // compares consecutive snapshots so familiar actions can appear again.
 use super::*;
 use flowveil_detection::assets::asset_hint;
+use sha2::{Digest, Sha256};
 use std::path::Path;
 
 const LIMIT: usize = 512;
@@ -21,6 +22,8 @@ struct Event {
     hint: Option<&'static str>,
     baseline: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    family: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     listener: Option<network::Listener>,
 }
 
@@ -28,6 +31,7 @@ struct Event {
 pub(super) struct Log {
     events: VecDeque<Event>,
     total: u64,
+    generation: u64,
     #[serde(skip)]
     windows: BTreeMap<(u32, u32), (u64, i64)>,
 }
@@ -43,6 +47,14 @@ pub(super) struct Context<'a> {
 impl Log {
     pub fn interrupt(&mut self) {
         self.windows.clear();
+        self.generation += 1;
+    }
+
+    // A family matches sibling instances of one executable. Include every
+    // ancestor's sampled identity so a reused PID, a nested target or a gap
+    // cannot join two runs. A target's own files stay scoped to its instance.
+    pub fn family(&self, snapshot: &Snapshot, chain: &activity::Lineage) -> Option<String> {
+        family(self.generation, snapshot, chain)
     }
 
     pub fn observe(
@@ -57,6 +69,10 @@ impl Log {
             return;
         }
         let old = previous.filter(|s| !s.partial);
+        if old.is_none() {
+            self.interrupt();
+        }
+        let generation = self.generation;
         let same = |pid: &u32| {
             old.is_some_and(|s| {
                 next.current.contains_key(pid) && s.current.get(pid) == next.current.get(pid)
@@ -95,6 +111,11 @@ impl Log {
                 agent,
                 kind,
                 resource: resource.into(),
+                family: if kind == "program" {
+                    family(generation, next, &chain)
+                } else {
+                    None
+                },
                 chain,
                 hint,
                 baseline: old.is_none(),
@@ -152,6 +173,25 @@ impl Log {
             }
         }
     }
+}
+
+fn family(generation: u64, snapshot: &Snapshot, chain: &activity::Lineage) -> Option<String> {
+    let (_, leaf) = chain.last()?;
+    let mut key = Sha256::new().chain_update(generation.to_le_bytes());
+    for (_, pid) in chain {
+        let process = snapshot.current.get(pid)?;
+        if *pid == 0 {
+            return None;
+        }
+        if pid != leaf || chain.len() == 1 {
+            key.update(pid.to_le_bytes());
+            key.update(process.started.as_bytes());
+            key.update([0]);
+        }
+        key.update(process.executable.as_bytes());
+        key.update([0]);
+    }
+    Some(format!("{:x}", key.finalize()))
 }
 
 #[cfg(test)]
@@ -238,6 +278,33 @@ mod tests {
         step(&mut log, 12000, &empty, Some(&next));
         step(&mut log, 14000, &next, Some(&empty));
         assert_ne!(log.events[0].group, log.events[2].group);
+    }
+
+    #[test]
+    fn families_separate_executables_restarts_truncated_chains_and_gaps() {
+        let mut log = Log::default();
+        let mut s = fixture();
+        step(&mut log, 1000, &s, Some(&Snapshot::default()));
+        let chain = vec![("agent".into(), 10), ("sh".into(), 11), ("git".into(), 12)];
+        let id = log.family(&s, &chain);
+        assert!(id.is_some());
+        assert_eq!(log.events[2].family, id);
+        let mut truncated = chain.clone();
+        truncated[0] = ("…".into(), 0);
+        assert_eq!(log.family(&s, &truncated), None);
+        s.current.get_mut(&12).unwrap().started = "b".into();
+        assert_eq!(log.family(&s, &chain), id);
+        s.current.get_mut(&12).unwrap().executable = "/custom/git".into();
+        assert_ne!(log.family(&s, &chain), id);
+        s.current.get_mut(&12).unwrap().executable = "/bin/git".into();
+        s.current.get_mut(&11).unwrap().started = "b".into();
+        assert_ne!(log.family(&s, &chain), id);
+        s.current.get_mut(&11).unwrap().started = "a".into();
+        log.interrupt();
+        assert_ne!(log.family(&s, &chain), id);
+        let after = log.family(&s, &chain);
+        step(&mut log, 3000, &s, None);
+        assert_ne!(log.family(&s, &chain), after);
     }
 
     #[test]

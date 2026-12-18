@@ -1,5 +1,6 @@
 // Licensed under the Apache License, Version 2.0.
 const zhCN = {
+  "Repeated activity": "重复行为",
   "No new TCP peers in this group": "本组未见新增 TCP 对端",
   "Activity replay": "行为回放",
   "Filter replay by application": "按应用筛选回放",
@@ -359,8 +360,8 @@ const zhCN = {
   "New child program": "新子程序",
   "Check whether the task needs this executable.":
     "请确认任务是否需要运行此程序。",
-  "Grouped by process and sample. Inspect paths before trusting a file.":
-    "按进程和采样时间分组。信任文件前请核对路径。",
+  "Grouped by program, parent chain and directory for up to five minutes. Check each path before trusting it.":
+    "按程序、父进程链和目录合并，最长五分钟。信任文件前请逐一核对路径。",
   "High priority": "高优先级",
   "Needs attention": "需关注",
   Unusual: "非常规",
@@ -373,8 +374,6 @@ const zhCN = {
     "最近快照 · 每个进程的同一打开路径只计一次。",
   "Start with --workspace to check project boundaries.":
     "启动监控时使用 --workspace 指定项目范围。",
-  "Temporary and cache paths, grouped per process and sample. These are still recorded.":
-    "临时文件与缓存路径按进程和采样时间分组，原始记录仍保留。",
   "Reviewed in this tab. Undo returns a group to its previous priority.":
     "当前标签页中已审查的活动。撤销后会恢复原有优先级。",
   " only · Select Needs review to see all priorities.":

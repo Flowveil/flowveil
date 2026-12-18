@@ -321,6 +321,8 @@ impl Dashboard {
             &page,
             include_str!("report/watch.css"),
             concat!(
+                include_str!("report/repetition.js"),
+                "\n",
                 include_str!("report/audit.js"),
                 "\n",
                 include_str!("report/replay.js"),

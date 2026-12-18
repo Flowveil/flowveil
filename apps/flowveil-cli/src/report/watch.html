@@ -74,6 +74,16 @@
       </div>
     </div>
     <main id="observations">
+      <details id="repeats" class="list" hidden>
+        <summary><b id="repeat-title">Repeated activity</b><span id="repeat-preview"></span></summary>
+        <div class="repeat-body">
+          <p id="repeat-note"></p>
+          <button class="quiet" id="repeat-switch" hidden></button>
+          <div id="repeat-list"></div>
+          <p id="repeat-policy"></p>
+          <p id="repeat-storage" role="status"></p>
+        </div>
+      </details>
       <section id="replay" hidden>
         <button id="replay-toggle" aria-expanded="false" aria-controls="replay-body">
           <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">

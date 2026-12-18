@@ -137,7 +137,14 @@ function watchFixture(root, repository) {
       resource: "/private/var/folders/xx/T/test-" + i,
     });
   frame.review.activity.outside += 14;
-  const js = ["locale.js", "zh-CN.js", "audit.js", "replay.js", "watch.js"]
+  const js = [
+      "locale.js",
+      "zh-CN.js",
+      "repetition.js",
+      "audit.js",
+      "replay.js",
+      "watch.js",
+    ]
       .map(source)
       .join("\n"),
     charts = source("echarts.min.js"),
@@ -157,6 +164,81 @@ function watchFixture(root, repository) {
     );
   frame.daily = true;
   write("watch.html");
+  {
+    const review = frame.review,
+      events = [],
+      family = "a".repeat(64);
+    const child = (i, name, offset, signature = family) => {
+      const id = events.length + 1;
+      const event = {
+        id,
+        group: id,
+        agent: "Agent A",
+        chain: [
+          ["agent", 101],
+          ["sh", 102],
+          [name, i],
+        ],
+        resource: name,
+        at: at + offset,
+        kind: "program",
+        family: signature,
+      };
+      events.push(event);
+      return event;
+    };
+    for (let i = 0; i < 6; i++) {
+      const e = child(200 + i, "curl", i * 4000);
+      events.push({
+        ...e,
+        id: events.length + 1,
+        kind: "peer",
+        resource: "127.0.0.1:7890",
+        listener: { name: "ClashX", pid: 987 },
+      });
+      child(300 + i, "parallel", 0);
+      child(400 + i, "split", i * 4000, i < 3 ? family : "b".repeat(64));
+      child(500 + i, "infrequent", i * 46000);
+      child(600 + i, "two-ticks", i < 3 ? 0 : 10000);
+      const sensitive = child(700 + i, "helper", i * 5000, "d".repeat(64));
+      if (!i)
+        events.push({
+          ...sensitive,
+          id: events.length + 1,
+          kind: "outside",
+          resource: "/tmp/.env",
+          hint: "Environment file",
+        });
+    }
+    const items = Array.from({ length: 9 }, (_, i) => ({
+      id: 901 + i,
+      at: at - i * 1000,
+      agent: "Agent A",
+      pid: 200 + i,
+      program: "curl",
+      chain: [
+        ["agent", 101],
+        ["sh", 102],
+        ["curl", 200 + i],
+      ],
+      family: i === 6 ? "b".repeat(64) : family,
+      resource: i === 8 ? "/tmp/.env" : (i === 7 ? "/tmp/other/" : "/tmp/") + i,
+      hint: i === 8 ? "Environment file" : null,
+      kind: "outside",
+    }));
+    frame.review = {
+      ...review,
+      started: at - 120000,
+      replay: { generation: 1, total: events.length, events },
+      items,
+      total: items.length,
+    };
+    write("repetition.html");
+    child(220, "curl", 24000);
+    frame.review.replay.total = events.length;
+    write("new-repetition.html");
+    frame.review = review;
+  }
   const change = (id, group, kind, resource, chain, extra = {}) => ({
     id,
     group,
@@ -348,6 +430,54 @@ function watchFixture(root, repository) {
   write("coverage.html");
 }
 
+async function checkRepetition(page, open) {
+  await open("repetition.html");
+  await language(page, "en");
+  const panel = page.locator("#repeats");
+  const cards = page.locator(".repeat-card:visible");
+  const curl = cards.filter({ hasText: "curl ×" });
+  const toggle = page.locator("#repeat-switch");
+  await panel.locator(":scope > summary").click();
+  assert.equal(await cards.count(), 2);
+  assert.equal(await cards.first().locator("button").count(), 0);
+  assert.match(await cards.first().innerText(), /Sensitive path observed/);
+  assert.match(await curl.innerText(), /curl × 6/);
+  assert.match(await curl.innerText(), /ClashX/);
+  await curl.locator("summary").click();
+  assert.equal(await curl.locator("li").count(), 6);
+  await language(page, "zh-CN");
+  assert.match(await curl.innerText(), /查看证据/);
+  assert(await curl.locator("li").first().isVisible());
+  await page.setViewportSize({ width: 375, height: 844 });
+  assert(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await page.setViewportSize({ width: 1280, height: 960 });
+  await language(page, "en");
+  await curl.getByText("Mark expected").click();
+  assert.equal(await cards.count(), 1);
+  await open("new-repetition.html");
+  await panel.locator(":scope > summary").click();
+  assert.match(await curl.innerText(), /curl × 7/);
+  await curl.getByText("Mute this pattern").click();
+  await page.reload();
+  await panel.locator(":scope > summary").click();
+  assert.equal(await cards.count(), 1);
+  await toggle.click();
+  assert.equal(await cards.count(), 1);
+  await curl.getByText("Undo").click();
+  assert.equal(await cards.count(), 2);
+  await page.locator('#inbox [value="routine"]').click();
+  assert.match(
+    await page.locator("#review-help").innerText(),
+    /8 unreviewed entries in 3 groups/,
+  );
+  const group = page.locator("#findings .finding").filter({ hasText: "× 6" });
+  await group.locator("summary").click();
+  assert.equal(await group.locator("code").count(), 6);
+  assert.match(await group.innerText(), /curl \(205\)/);
+  assert.doesNotMatch(await page.locator("#findings").innerText(), /\.env/);
+  await page.locator('#inbox [value="pending"]').click();
+  assert.match(await page.locator("#findings").innerText(), /\.env/);
+}
 async function checkAudit(page) {
   await language(page, "en");
   const network = page.locator("#network-audit");
@@ -850,6 +980,7 @@ async function main() {
     await open("watch.html");
     await checkWatchCharts(page);
     await checkDaily(page);
+    await checkRepetition(page, open);
     await open("audit.html");
     await checkAudit(page);
     await open("replay.html");

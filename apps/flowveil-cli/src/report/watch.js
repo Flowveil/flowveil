@@ -1297,7 +1297,7 @@ mountViewer(({ zh, tr, previous }) => {
     };
     return button;
   }
-  // Only collapse low-priority file bursts in the very same process sample.
+  // Sensitive observations never enter routine groups.
   function routineFolder(path) {
     if (/^\/(?:private\/)?(?:tmp|var\/(?:tmp|folders))\//.test(path))
       return tr("Temporary files");
@@ -1307,7 +1307,8 @@ mountViewer(({ zh, tr, previous }) => {
   }
   const loopback = (peer) => /^(?:127(?:\.\d{1,3}){3}|\[::1\]):\d+$/.test(peer);
   function reviewGroups(r) {
-    const bursts = new Map();
+    const bursts = new Map(),
+      folders = new Map();
     const rows = new Map();
     const traces = r.activity?.traces || [];
     const key = (at, pid, file) => JSON.stringify([at, pid, file]);
@@ -1382,9 +1383,26 @@ mountViewer(({ zh, tr, previous }) => {
       }
       const folder = file && !i.hint && routineFolder(i.resource);
       const level = i.hint ? 1 : folder ? 3 : 2;
-      const k = folder
-        ? JSON.stringify([i.at, i.pid, i.agent, i.program, folder])
-        : i.id;
+      let k = i.id;
+      if (folder) {
+        // Only siblings in the same directory and a fixed five-minute window.
+        const family = observationFamily(
+          i,
+          !data.remaining && r.replay?.generation === undefined,
+        );
+        const key = JSON.stringify([
+          i.agent,
+          i.program,
+          family || [i.at, i.pid],
+          i.resource.slice(0, i.resource.lastIndexOf("/")),
+        ]);
+        let group = folders.get(key);
+        if (!group || group.at < i.at || group.at - i.at > 300000) {
+          group = { at: i.at, id: i.id };
+          folders.set(key, group);
+        }
+        k = group.id;
+      }
       const labels = {
         outside: [
           tr("Outside workspace"),
@@ -1404,10 +1422,11 @@ mountViewer(({ zh, tr, previous }) => {
       if (!rows.has(k))
         rows.set(k, {
           level,
+          routine: !!folder,
           title: tr(i.hint) || folder || labels[i.kind][0],
           help: folder
             ? tr(
-                "Grouped by process and sample. Inspect paths before trusting a file.",
+                "Grouped by program, parent chain and directory for up to five minutes. Check each path before trusting it.",
               )
             : labels[i.kind][1],
           entries: [],
@@ -1525,7 +1544,7 @@ mountViewer(({ zh, tr, previous }) => {
         ),
         text(
           "time",
-          group.local && items.at(-1).at !== first.at
+          (group.local || group.routine) && items.at(-1).at !== first.at
             ? new Date(items.at(-1).at).toLocaleString(locale) +
                 " – " +
                 time(first.at)
@@ -1537,7 +1556,7 @@ mountViewer(({ zh, tr, previous }) => {
         text(
           "small",
           (first.agent ? appName(first.agent) + " · " : "") +
-            (group.local && items.length > 1
+            ((group.local || group.routine) && items.length > 1
               ? first.program
               : chainText(first.chain)),
         ),
@@ -1557,7 +1576,7 @@ mountViewer(({ zh, tr, previous }) => {
           ),
         );
         for (const item of items) {
-          if (group.local)
+          if (group.local || group.routine)
             detail.append(
               text("small", time(item.at) + " · " + chainText(item.chain)),
             );
@@ -1653,9 +1672,17 @@ mountViewer(({ zh, tr, previous }) => {
             ? tr("Latest snapshot · One entry per process and open path.")
             : tr("Start with --workspace to check project boundaries.")
           : tab === "routine"
-            ? tr(
-                "Temporary and cache paths, grouped per process and sample. These are still recorded.",
-              )
+            ? zh
+              ? "临时与缓存路径按程序、父进程链和目录合并。" +
+                buckets.routine.reduce((n, g) => n + g.entries.length, 0) +
+                " 条未审查记录合并为 " +
+                buckets.routine.length +
+                " 组，展开可查看原始记录。"
+              : "Temporary and cache paths grouped by program, parent chain and directory. " +
+                buckets.routine.reduce((n, g) => n + g.entries.length, 0) +
+                " unreviewed entries in " +
+                buckets.routine.length +
+                " groups. Expand to inspect the originals."
             : tab === "reviewed"
               ? tr(
                   "Reviewed in this tab. Undo returns a group to its previous priority.",
@@ -1825,6 +1852,15 @@ mountViewer(({ zh, tr, previous }) => {
     render();
   }
   if (data.review) reviewActivity(data.review);
+  const repetition = mountRepetition({
+    data,
+    zh,
+    $,
+    text,
+    time,
+    chainText,
+    previous: previous.repetition,
+  });
   const audit =
     data.review &&
     mountAudit({
@@ -1905,6 +1941,7 @@ mountViewer(({ zh, tr, previous }) => {
       review: reviewState,
       replay: replay?.dispose(),
       audit: audit?.(),
+      repetition: repetition?.(),
       trace: $("chain-tabs").querySelector('[aria-expanded="true"]')?.value,
       expanded: Array.from(document.querySelectorAll("details")).flatMap(
         (el, i) => (el.open ? [i] : []),

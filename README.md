@@ -113,6 +113,13 @@ file contents. Changes made by you or other programs can also appear.
 program was listening on a sampled loopback address. Flowveil flags possible
 proxies by process name. The destination beyond a proxy stays unknown.
 
+**Spot repeated work.** Open **Repeated activity** to see when the same
+parent process chain repeatedly launches a program. Expand a group to
+inspect timestamps, process IDs, open paths and TCP peers observed together.
+You can mark a batch as expected or mute repeats in this tab. Repetition
+alone cannot identify a failed request, an infinite loop or token usage.
+[How repeat detection works](docs/cli.md#repeated-activity)
+
 **Replay recent activity.** Open **Activity replay** to step through process,
 file and network changes, including familiar actions. Choose an application,
 play the timeline or expand **View evidence** to check the timestamps,
@@ -142,8 +149,8 @@ with `--sensitive-path`. The summary uses local rules and requires no model.
 
 **Review by priority.** Select a priority to inspect the evidence. Sensitive
 paths with a later non-loopback TCP peer appear first. Repeated temporary
-and cache files from one process in one sample collapse into **Routine**
-groups. Bursts of local TCP peers share a review row with expandable process
+and cache paths are grouped by program, parent chain and directory in
+**Routine**. Bursts of local TCP peers share a review row with expandable process
 and port details. **Monitor health** separates estimated sleep time from
 gaps while awake and shows failed samples separately.
 
