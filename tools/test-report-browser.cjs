@@ -140,6 +140,7 @@ function watchFixture(root, repository) {
   const js = [
       "locale.js",
       "zh-CN.js",
+      "tasks.js",
       "repetition.js",
       "audit.js",
       "replay.js",
@@ -288,6 +289,45 @@ function watchFixture(root, repository) {
     ],
   };
   write("replay.html");
+  {
+    const original = frame.review.replay;
+    const root = [
+      ["agent", 101],
+      ["sh", 121],
+    ];
+    const run = [...root, ["npm test", 122]];
+    const browser = [...run, ["node", 123], ["chrome-headless-shell", 124]];
+    const other = [...root, ["chrome-headless-shell", 125]];
+    const events = [
+      change(530, 530, "program", "npm test", run, { task: 530 }),
+      change(531, 530, "program", "chrome-headless-shell", other, {
+        task: 530,
+      }),
+      change(532, 532, "program", "npm test", run, { task: 532 }),
+      change(533, 532, "program", "chrome-headless-shell", browser, {
+        task: 532,
+      }),
+      change(534, 532, "outside", "/tmp/<img src=x>", browser, { task: 532 }),
+      change(535, 535, "outside", "/tmp/<img src=x>", browser, {
+        task: 532,
+        at: at + 51000,
+      }),
+      change(536, 535, "peer", "127.0.0.1:7890", browser, {
+        task: 532,
+        at: at + 51000,
+        listener: { name: "ClashX", pid: 321 },
+      }),
+      change(537, 537, "outside", "/demo/.env", browser, {
+        task: 537,
+        at: at + 60000,
+        hint: "Environment file",
+        agent: "Agent B",
+      }),
+    ];
+    frame.review.replay = { events, total: events.length, generation: 1 };
+    write("tasks.html");
+    frame.review.replay = original;
+  }
   const stamp = { bytes: 12, modified: at - 6000 };
   const opened = {
     at,
@@ -515,6 +555,63 @@ async function checkAudit(page) {
   );
   await page.setViewportSize(size);
   await language(page, "en");
+}
+
+async function checkTasks(page) {
+  await language(page, "en");
+  const rows = page.locator(".task-heading");
+  assert.equal(await rows.count(), 3);
+  assert.match(
+    await rows.first().innerText(),
+    /Agent B had a sensitive path open/,
+  );
+  assert.match(await rows.last().innerText(), /used a headless browser/);
+  assert.doesNotMatch(await rows.last().innerText(), /tests/);
+  const filter = page.locator("#task-filter");
+  const app = page.locator("#task-app");
+  await filter.selectOption("sensitive");
+  assert.equal(await rows.count(), 1);
+  await app.selectOption("Agent A");
+  assert.match(await page.locator("#task-list").innerText(), /No matching/);
+  await filter.selectOption("all");
+  assert.equal(await rows.count(), 2);
+  const group = rows.first();
+  assert.match(await group.innerText(), /Agent A may have run browser tests/);
+  assert.match(await group.innerText(), /1 distinct file path/);
+  assert.match(await group.innerText(), /ClashX/);
+  await group.click();
+  const detail = page.locator("#task-proof");
+  assert.match(
+    await detail.innerText(),
+    /npm test.*node.*chrome-headless-shell/,
+  );
+  await detail.locator('[data-view="files"]').click();
+  assert.equal(await detail.locator("li").count(), 2);
+  assert.equal(await detail.locator("img").count(), 0);
+  await language(page, "zh-CN");
+  assert.equal(await app.inputValue(), "Agent A");
+  assert.equal(await filter.inputValue(), "all");
+  assert.equal(await detail.locator("li").count(), 2);
+  assert.match(await group.innerText(), /可能运行了浏览器测试/);
+  await detail.locator('[data-view="peers"]').click();
+  assert.match(await detail.innerText(), /可能经过代理/);
+  await page.setViewportSize({ width: 375, height: 844 });
+  assert(
+    await page
+      .locator("#tasks")
+      .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+  );
+  await page.setViewportSize({ width: 1280, height: 960 });
+  await language(page, "en");
+  await detail.getByText(/Replay this observation/).click();
+  assert.equal(await page.locator("#replay-events li").count(), 3);
+  assert.match(
+    await page.locator("#replay-events").innerText(),
+    /chrome-headless-shell/,
+  );
+  await page.locator("#task-reset").click();
+  assert.equal(await rows.count(), 3);
+  assert.equal(await detail.count(), 0);
 }
 
 async function checkReplay(page) {
@@ -983,6 +1080,8 @@ async function main() {
     await checkRepetition(page, open);
     await open("audit.html");
     await checkAudit(page);
+    await open("tasks.html");
+    await checkTasks(page);
     await open("replay.html");
     await checkReplay(page);
     await open("applications.html");

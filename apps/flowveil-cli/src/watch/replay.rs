@@ -9,11 +9,36 @@ use std::path::Path;
 
 const LIMIT: usize = 512;
 const WINDOW_MS: i64 = 30_000;
+const TASK_MS: i64 = 600_000;
+const IDLE_MS: i64 = 60_000;
+
+// One replay chapter is short enough to step through. A longer task can
+// cover several chapters, but only on one continuously sampled branch.
+struct Window {
+    chapter: u64,
+    chapter_start: i64,
+    task: u64,
+    task_start: i64,
+    latest: i64,
+}
+
+impl Window {
+    fn new(id: u64, at: i64) -> Self {
+        Self {
+            chapter: id,
+            chapter_start: at,
+            task: id,
+            task_start: at,
+            latest: at,
+        }
+    }
+}
 
 #[derive(Serialize)]
 struct Event {
     id: u64,
     group: u64,
+    task: u64,
     at: i64,
     agent: String,
     kind: &'static str,
@@ -33,7 +58,7 @@ pub(super) struct Log {
     total: u64,
     generation: u64,
     #[serde(skip)]
-    windows: BTreeMap<(u32, u32), (u64, i64)>,
+    windows: BTreeMap<(u32, u32), Window>,
 }
 
 pub(super) struct Context<'a> {
@@ -78,8 +103,11 @@ impl Log {
                 next.current.contains_key(pid) && s.current.get(pid) == next.current.get(pid)
             })
         };
-        self.windows.retain(|(root, branch), (_, start)| {
-            same(root) && same(branch) && (0..WINDOW_MS).contains(&at.saturating_sub(*start))
+        self.windows.retain(|(root, branch), window| {
+            same(root)
+                && same(branch)
+                && (0..TASK_MS).contains(&at.saturating_sub(window.task_start))
+                && (0..=IDLE_MS).contains(&at.saturating_sub(window.latest))
         });
         let mut add = |pid: u32, kind, resource: &str, hint| {
             let root = ctx.owners[&pid];
@@ -87,17 +115,30 @@ impl Log {
             let chain = activity::lineage(&next.current, ctx.targets, pid);
             // Keep siblings separate even when they run at the same time.
             // A truncated lineage cannot establish a shared branch.
-            let branch = if chain.first().is_some_and(|x| x.1 == root) {
+            let complete = chain.first().is_some_and(|x| x.1 == root);
+            let branch = if complete {
                 chain.get(1).map_or(root, |x| x.1)
             } else {
                 pid
             };
             self.total += 1;
-            let group = self
+            let window = self
                 .windows
                 .entry((root, branch))
-                .or_insert((self.total, at))
-                .0;
+                .or_insert_with(|| Window::new(self.total, at));
+            if at.saturating_sub(window.chapter_start) >= WINDOW_MS {
+                window.chapter = self.total;
+                window.chapter_start = at;
+            }
+            window.latest = at;
+            let group = window.chapter;
+            // Root observations and incomplete chains lack a direct branch.
+            // Keep them confined to their original replay chapter.
+            let task = if complete && branch != root {
+                window.task
+            } else {
+                group
+            };
             let agent = application::label(&owner.executable)
                 .unwrap_or_else(|| owner.name())
                 .to_owned();
@@ -107,6 +148,7 @@ impl Log {
             self.events.push_back(Event {
                 id: self.total,
                 group,
+                task,
                 at,
                 agent,
                 kind,
@@ -305,6 +347,52 @@ mod tests {
         let after = log.family(&s, &chain);
         step(&mut log, 3000, &s, None);
         assert_ne!(log.family(&s, &chain), after);
+    }
+
+    #[test]
+    fn task_spans_chapters_but_never_joins_siblings_restarts_or_gaps() {
+        let mut log = Log::default();
+        let mut s = fixture();
+        let base = fixture();
+        for pid in [10, 11, 12, 13] {
+            s.files.insert((pid, "/repo/first".into()));
+        }
+        step(&mut log, 1, &s, Some(&base));
+        let id = log.events[1].task;
+        let root = log.events[0].task;
+        assert_eq!(id, log.events[2].task);
+        assert_ne!(id, log.events[3].task);
+        step(&mut log, WINDOW_MS + 1, &s, Some(&base));
+        assert_ne!(root, log.events[4].task);
+        assert_eq!(id, log.events[5].task);
+        assert_ne!(log.events[1].group, log.events[5].group);
+        step(&mut log, WINDOW_MS + IDLE_MS + 2, &s, Some(&base));
+        assert_ne!(id, log.events[9].task);
+        let mut changed = fixture();
+        changed.current.get_mut(&11).unwrap().started = "later".into();
+        changed.files.insert((12, "/repo/a".into()));
+        step(&mut log, 92000, &changed, Some(&s));
+        let next = log.events.back().unwrap().task;
+        assert_ne!(log.events[9].task, next);
+        step(&mut log, 94000, &changed, None);
+        let mut after = fixture();
+        after.current.get_mut(&11).unwrap().started = "later".into();
+        after.files.insert((12, "/repo/b".into()));
+        step(&mut log, 96000, &after, Some(&changed));
+        assert_ne!(log.events.back().unwrap().task, next);
+    }
+
+    #[test]
+    fn tasks_expire_even_when_busy() {
+        let mut log = Log::default();
+        let base = fixture();
+        let mut s = fixture();
+        s.files.insert((12, "/repo/activity".into()));
+        for at in (0..=TASK_MS).step_by(IDLE_MS as usize) {
+            step(&mut log, at, &s, Some(&base));
+        }
+        assert_eq!(log.events[0].task, log.events[9].task);
+        assert_ne!(log.events[0].task, log.events[10].task);
     }
 
     #[test]

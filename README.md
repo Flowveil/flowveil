@@ -113,6 +113,12 @@ file contents. Changes made by you or other programs can also appear.
 program was listening on a sampled loopback address. Flowveil flags possible
 proxies by process name. The destination beyond a proxy stays unknown.
 
+**Understand a task at a glance.** **Task summary** explains likely
+activities using process chains. See which files were open and which
+TCP peers appeared, then jump to the supporting observation in replay.
+Choose **All activity** to include groups whose purpose is unknown.
+[How task summaries work](docs/cli.md#task-summary)
+
 **Spot repeated work.** Open **Repeated activity** to see when the same
 parent process chain repeatedly launches a program. Expand a group to
 inspect timestamps, process IDs, open paths and TCP peers observed together.

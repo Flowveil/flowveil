@@ -440,6 +440,17 @@ function mountReplay({
   toggle.onclick = () => open(body.hidden);
   open(previous.open ?? location.hash === "#replay");
   return {
+    inspect(group) {
+      const target = all.find((g) => g.first.group === group);
+      if (!target) return;
+      app.value = "";
+      filter.value = "all";
+      selected = target.first.id;
+      expanded = true;
+      open(true);
+      toggle.focus({ preventScroll: true });
+      $("replay").scrollIntoView({ block: "start" });
+    },
     dispose() {
       pause();
       return {

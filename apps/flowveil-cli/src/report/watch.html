@@ -74,6 +74,19 @@
       </div>
     </div>
     <main id="observations">
+      <section id="tasks" hidden>
+        <div class="head">
+          <h2>Task summary</h2>
+          <div class="replay-actions">
+            <select id="task-app" aria-label="Filter tasks by application"></select>
+            <select id="task-filter" aria-label="Filter tasks by activity"></select>
+            <button class="quiet" id="task-reset" hidden>Reset view</button>
+          </div>
+        </div>
+        <div class="list" id="task-list"></div>
+        <button class="quiet" id="task-more" hidden></button>
+        <p id="task-help"></p>
+      </section>
       <details id="repeats" class="list" hidden>
         <summary><b id="repeat-title">Repeated activity</b><span id="repeat-preview"></span></summary>
         <div class="repeat-body">

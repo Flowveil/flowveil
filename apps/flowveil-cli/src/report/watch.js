@@ -1893,6 +1893,20 @@ mountViewer(({ zh, tr, previous }) => {
       previous: previous.replay,
       live,
     });
+  const tasks = mountTasks({
+    data,
+    zh,
+    tr,
+    $,
+    text,
+    time,
+    visible,
+    chainText,
+    routineFolder,
+    loopback,
+    replay,
+    previous: previous.tasks,
+  });
   scope.value = previous.scope || "0";
   trend();
   ranking();
@@ -1920,6 +1934,7 @@ mountViewer(({ zh, tr, previous }) => {
         !updating &&
         $("trace-panel").hidden &&
         $("replay-body").hidden &&
+        !tasks?.busy() &&
         !selected &&
         scope.value === "0" &&
         !document.querySelector(
@@ -1942,6 +1957,7 @@ mountViewer(({ zh, tr, previous }) => {
       replay: replay?.dispose(),
       audit: audit?.(),
       repetition: repetition?.(),
+      tasks: tasks?.save(),
       trace: $("chain-tabs").querySelector('[aria-expanded="true"]')?.value,
       expanded: Array.from(document.querySelectorAll("details")).flatMap(
         (el, i) => (el.open ? [i] : []),

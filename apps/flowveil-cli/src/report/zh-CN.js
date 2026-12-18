@@ -1,5 +1,8 @@
 // Licensed under the Apache License, Version 2.0.
 const zhCN = {
+  "Task summary": "任务摘要",
+  "Filter tasks by application": "按应用筛选任务",
+  "Filter tasks by activity": "按活动筛选任务",
   "Repeated activity": "重复行为",
   "No new TCP peers in this group": "本组未见新增 TCP 对端",
   "Activity replay": "行为回放",

@@ -157,6 +157,35 @@ monitor starts with a new baseline. Counts cover the current run. Only the
 latest 100 records are included in the local dashboard. Keep the HTML
 private as it can contain absolute paths, timestamps and process names.
 
+### Task summary
+
+Open **Task summary** on the macOS monitor dashboard. **Highlights** keeps
+the latest group per application label and recognized activity type, plus
+sensitive matches. If no type is recognized, it shows the latest group.
+Use **All activity** for every retained group or **Sensitive paths** for
+matches only. Select an application to narrow the list.
+
+Expand a row to see the basis for its explanation. The summary counts
+distinct file paths and TCP endpoints. The evidence lists show individual
+observations, so the same path or endpoint may appear more than once.
+**Replay this observation** opens the replay group containing the evidence
+behind the title. Close replay and select **Reset view** to resume dashboard
+refresh. Sampling continues while you inspect evidence.
+
+A group follows one monitored process and one direct child branch. It can
+span several 30-second replay groups for up to ten minutes. More than
+60 seconds without a new observation on the branch, an interruption or a
+change in sampled process identity starts a new group. Root-only observations
+and truncated chains stay within a single replay group. Older snapshots
+without task identifiers use replay groups. The dashboard analyzes the latest
+512 retained events, so the beginning of a group can be missing.
+
+Local rules use names in the observed process chain. A browser test requires
+a headless browser below a recognized test runner in the same chain.
+Sensitive path matches take precedence. The summary cannot establish a
+prompt boundary, task outcome, file read or data transfer. No model call,
+prompt capture or new network connection is required.
+
 ### Repeated activity
 
 Open **Repeated activity** in the macOS monitor to review repeated child
