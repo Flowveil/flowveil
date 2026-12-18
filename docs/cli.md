@@ -89,7 +89,7 @@ path. Matching by filename alone could capture unrelated programs.
 
 Open `DIRECTORY/index.html` locally. The monitor samples about every two seconds
 and keeps up to 600 samples, the latest snapshot, and up to 12 recent file
-appearances. It replaces this one page atomically. The same sampling limits as
+appearances. It replaces the dashboard atomically. The same sampling limits as
 `watch` apply. An open file cannot establish a read.
 
 | Status | Meaning |
@@ -111,6 +111,42 @@ Use `--allowlist FILE` at startup to exclude routine file activity. These rules
 remain fixed for the lifetime of the monitor. To change them, stop the
 monitor and restart with a new output directory. Existing dashboards remain
 private files until you remove them.
+
+### Daily activity report
+
+Choose **Daily report** on the dashboard or open `DIRECTORY/daily.html`.
+The monitor generates a self-contained report at startup, roughly once
+per minute during sampling, and on pause and stop. Reload an open report
+to see the latest snapshot. It defaults to yesterday when available,
+otherwise today. The date selector covers up to seven local calendar dates.
+Use **Print / PDF** for the selected date. Keep the HTML private because
+it embeds every retained date.
+
+The report counts discoveries against each executable’s baseline before
+the dashboard drops old review rows. Child programs, outside paths and TCP
+peers count individually, even when the dashboard groups them together.
+Outside paths require `--workspace`. The temporary and cache count uses
+path prefixes. Non-loopback addresses can be on a private network.
+Sensitive path matches count observations independently of new discoveries.
+A later TCP peer on the same process within 30 seconds merits review.
+The timing cannot establish a transfer.
+
+Select an hourly bar or use the hour menu for a breakdown. Hours use the
+collector’s local clock. Repeated hours share a bucket. Application rows
+combine identical display names and group additional names beyond 32 under
+**Other applications**. The observation window spans the first through
+last recorded samples or failures. Gaps and samples with unmatched targets
+limit coverage. Older reconstructed totals can lack attribution. The report
+separates them from hourly and application counts and labels lower bounds.
+
+Without `--daily-store`, summaries cover only the current run. Supply a
+private JSON file to persist the latest seven dates over restarts. Reuse
+the same file with one monitor and a consistent monitoring scope. Give
+the baseline, trust store and daily store separate filenames. A new
+monitor still needs a fresh output directory. Checkpointing is atomic.
+A crash can lose observations since the last checkpoint. A save failure
+appears in the report without stopping collection. The baseline database
+alone cannot recreate earlier reports.
 
 ### Review priorities and trust controls
 

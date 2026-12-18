@@ -66,6 +66,13 @@ Browser tab storage holds review IDs and display preferences only.
 The dashboard and evidence report save the language preference (`en` or
 `zh-CN`) under `flowveil-language` in browser local storage when available.
 
+The monitor’s `daily.html` and optional `--daily-store` contain application
+display names, dates, sample windows and aggregate counts. Unknown programs
+use their executable basenames. These records omit raw file paths, network
+addresses, process IDs and control credentials. Keep both files private.
+The seven-date retention window applies to the active monitor. Previously
+saved reports and stopped monitor directories remain on disk.
+
 The macOS monitor classifies path names after file exclusions. Its local
 summary and time correlations are separate from the measured-read audit
 rules. A path hint can be wrong, and a visible TCP peer may be local or

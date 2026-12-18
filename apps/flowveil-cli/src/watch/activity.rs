@@ -57,6 +57,16 @@ pub(super) struct Activity {
 }
 
 impl Activity {
+    pub fn signals(&self, at: i64) -> (u64, u64) {
+        let date = chrono::DateTime::from_timestamp_millis(at)
+            .map(|t| t.with_timezone(&chrono::Local).date_naive());
+        if self.date == date {
+            (self.matches, self.linked)
+        } else {
+            (0, 0)
+        }
+    }
+
     pub fn discovery(&mut self, kind: &str) {
         match kind {
             "program" => self.programs += 1,

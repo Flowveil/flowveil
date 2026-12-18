@@ -101,6 +101,14 @@ new matching processes and their children automatically. It does not install
 a login item. After logging back in, start a new monitor with a fresh output
 directory.
 
+**Read yesterday’s report.** Select **Daily report** in the dashboard or
+open `captures/monitor/daily.html`. See which applications recorded new
+activity, when it appeared, how many outside paths were in temporary or
+cache directories, and which sensitive path matches warrant a closer look.
+Use **Print / PDF** for a copy of the selected day. Add
+`--daily-store captures/agent-days.json` to keep [seven days of local
+summaries](docs/cli.md#daily-activity-report) across monitor restarts.
+
 **Check target coverage.** The dashboard shows matched and configured
 targets separately. A software update can move an executable. For installs
 with a `current` link to `releases/VERSION`, [opt into release tracking](docs/cli.md#background-monitor-on-macos)

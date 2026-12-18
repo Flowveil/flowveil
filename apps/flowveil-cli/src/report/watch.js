@@ -103,6 +103,13 @@ mountViewer(({ zh, tr, previous }) => {
     }
   }
   targetCoverage(data.targets);
+  if (data.daily !== undefined && data.daily !== null) {
+    $("daily-link").hidden = false;
+    if (!data.daily) {
+      $("daily-link").removeAttribute("href");
+      set("daily-link", tr("Daily report unavailable"));
+    }
+  }
   set("files", files.length);
   set("net", peers.length);
   set("procs", Object.keys(processes).length);

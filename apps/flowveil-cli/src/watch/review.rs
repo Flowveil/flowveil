@@ -67,6 +67,7 @@ pub(super) struct Tracker {
     next_ordinal: usize,
     sensitive: Vec<PathBuf>,
     pub view: Review,
+    pub journal: daily::Journal,
 }
 
 struct Group<'a> {
@@ -107,6 +108,7 @@ impl Tracker {
             store: BaselineStore::open(file)?,
             ordinals: BTreeMap::new(),
             next_ordinal: 1,
+            journal: daily::Journal::default(),
             view: Review {
                 activity: activity::Activity::default(),
                 started: chrono::Utc::now().timestamp_millis(),
@@ -152,9 +154,14 @@ impl Tracker {
                 self.next_ordinal += 1;
             }
         }
+        let (day, hour) = self
+            .journal
+            .sample(at, snapshot.partial, previous.is_some());
         let view = &mut self.view;
+        let before = view.activity.signals(at);
         view.activity
             .observe(snapshot, previous, targets, &self.sensitive, at);
+        day.signal(before, view.activity.signals(at));
         view.profiles.clear();
         view.outside.clear();
         view.candidates.clear();
@@ -205,6 +212,7 @@ impl Tracker {
                 id = p.parent;
             };
             let Some(root) = root else {
+                day.gaps = true;
                 view.activity.gaps = true;
                 view.incomplete = true;
                 return;
@@ -248,6 +256,7 @@ impl Tracker {
             .map(|g| std::mem::take(&mut g.input))
             .collect();
         let Ok(results) = self.store.observe(at.div_euclid(60000), &inputs) else {
+            day.gaps = true;
             view.activity.gaps = true;
             view.unavailable = true;
             return;
@@ -255,6 +264,7 @@ impl Tracker {
         view.unavailable = false;
         for (((target, group), input), comparison) in groups.into_iter().zip(inputs).zip(results) {
             let agent = snapshot.current[&group.roots[0]].name();
+            let app = day.app(application::label(target).unwrap_or(agent));
             let ordinal = self.ordinals[target];
             let label = format!("{agent} #{ordinal}");
             if let Some(app) = application::label(target) {
@@ -269,6 +279,7 @@ impl Tracker {
             });
             for i in comparison.new {
                 let (kind, pid, resource) = group.resources[i];
+                day.discovery(hour, &app, kind, resource);
                 view.activity.discovery(kind);
                 view.total += 1;
                 let hint = if kind == "outside" {

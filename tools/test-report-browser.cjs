@@ -153,7 +153,52 @@ function watchFixture(root, repository) {
       html +
         `<style>${css}</style><script id="evidence-data" type="application/json">${JSON.stringify(frame)}</script><script>${charts}</script><script>${js}</script></body></html>`,
     );
+  frame.daily = true;
   write("watch.html");
+  const date = "2026-12-16",
+    prior = "2026-12-15";
+  const counts = [1, 2, 3, 4];
+  const reportDay = {
+    first: at - 10000,
+    last: at,
+    samples: 5,
+    partial: 1,
+    failed: 0,
+    gaps: true,
+    missed: 1,
+    matches: 2,
+    linked: 1,
+    temp_or_cache: 1,
+    scans: Array.from({ length: 24 }, (_, h) => (h === 12 ? 5 : 0)),
+    hours: Array.from({ length: 24 }, (_, h) =>
+      h === 12 ? counts : [0, 0, 0, 0],
+    ),
+    apps: { "Test agent": counts },
+    unassigned: [0, 0, 0],
+  };
+  const report = {
+    generated: at,
+    today: date,
+    yesterday: prior,
+    persistent: true,
+    save_failed: false,
+    days: {
+      [date]: reportDay,
+      [prior]: { ...reportDay, recovered: true, unassigned: [0, 5, 1] },
+    },
+  };
+  const dailyJs = ["locale.js", "zh-CN.js", "daily.js"].map(source).join("\n");
+  const dailyCss = source("daily.css") + "\n" + source("locale.css");
+  const dailyHtml = source("daily.html")
+    .replace("{{style_hash}}", hash(dailyCss))
+    .replace("{{script_hash}}", hash(dailyJs))
+    .replace("{{chart_hash}}", hash(charts));
+  fs.writeFileSync(
+    path.join(root, "daily.html"),
+    dailyHtml +
+      `<style>${dailyCss}</style><script id="evidence-data" type="application/json">${JSON.stringify(report)}</script><script>${charts}</script><script>${dailyJs}</script></body></html>`,
+  );
+
   // Nested target, with its own helper. Its open files must not leak
   // into the parent application's summary or evidence selection.
   frame.review.applications = {
@@ -207,6 +252,36 @@ function watchFixture(root, repository) {
   addPeer(5100, "127.0.0.1");
   frame.review.total = frame.review.items.length;
   write("coverage.html");
+}
+
+async function checkDaily(page) {
+  await page.locator("#daily-link").click();
+  await page.waitForSelector("#hours canvas");
+  assert.match(await page.locator("#lead").innerText(), /16 new observations/);
+  assert.match(
+    await page.locator("#recovered").innerText(),
+    /6 older observations/,
+  );
+  await page.locator("#today").click();
+  assert.match(await page.locator("#lead").innerText(), /10 new observations/);
+  assert.match(await page.locator("#advice").innerText(), /30 seconds/);
+  await page.locator("#hour").selectOption("12");
+  await language(page, "zh-CN");
+  assert.equal(await page.locator("#day").inputValue(), "2026-12-16");
+  assert.match(await page.locator("#hour-summary").innerText(), /本机 TCP 3/);
+  assert.equal(await page.locator("canvas").count(), 1);
+  await page.setViewportSize({ width: 375, height: 844 });
+  assert(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth + 1,
+    ),
+  );
+  await page.reload();
+  assert.equal(await page.locator("#day").inputValue(), "2026-12-16");
+  await page.locator("#yesterday").click();
+  assert.match(await page.locator("#limitations").innerText(), /历史快照/);
+  await language(page, "en");
+  await page.setViewportSize({ width: 1280, height: 960 });
 }
 
 async function checkCoverage(page) {
@@ -589,6 +664,7 @@ async function main() {
       });
     await open("watch.html");
     await checkWatchCharts(page);
+    await checkDaily(page);
     await open("applications.html");
     await checkApplications(page);
     await open("coverage.html");

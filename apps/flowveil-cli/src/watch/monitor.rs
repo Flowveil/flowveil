@@ -52,6 +52,9 @@ enum Action {
             help = "Private SQLite baseline for reuse across runs. Default is in memory"
         )]
         baseline: Option<PathBuf>,
+        /// Private aggregate file for up to seven local dates across monitor runs.
+        #[arg(long)]
+        daily_store: Option<PathBuf>,
         #[arg(
             long,
             help = "Enable exact file trust controls on loopback with a private rule store"
@@ -100,6 +103,7 @@ impl Monitor {
                 workspace,
                 sensitive_path,
                 baseline,
+                daily_store,
                 trust_store,
                 foreground,
             } => {
@@ -153,6 +157,9 @@ impl Monitor {
                     baseline.as_deref(),
                     sensitive_path,
                 )?);
+                if let Some(path) = daily_store {
+                    worker.tracker.as_mut().unwrap().journal = daily::Journal::open(path)?;
+                }
                 std::fs::DirBuilder::new().mode(0o700).create(&output)?;
                 // A short relative socket path works even under long home paths.
                 std::env::set_current_dir(&output)?;
@@ -267,7 +274,11 @@ impl Worker {
 
     fn tick(&mut self) {
         let Ok(next) = self.sample() else {
-            self.health.failure(chrono::Utc::now().timestamp_millis());
+            let at = chrono::Utc::now().timestamp_millis();
+            self.health.failure(at);
+            if let Some(t) = &mut self.tracker {
+                t.journal.failure(at);
+            }
             self.state = "Unavailable";
             self.partial = true;
             self.gap = true;
@@ -297,6 +308,9 @@ impl Worker {
             .map(|s| (&self.latest, s.at));
         let sample = next.sample(at, prior);
         if let Some(t) = &mut self.tracker {
+            if !next.partial && self.selected.status.iter().any(|s| !s.active) {
+                t.journal.missed(at);
+            }
             t.observe(
                 &next,
                 &self.selected.paths,
@@ -322,7 +336,12 @@ impl Worker {
         let at = chrono::Utc::now().timestamp_millis();
         self.health.refresh(at);
         let visits = self.history.len() as u64;
+        if let Some(t) = &mut self.tracker {
+            t.journal
+                .publish(at, matches!(self.state, "Stopped" | "Paused"), dashboard);
+        }
         dashboard.publish(&Frame {
+            daily: self.tracker.as_ref().map(|t| t.journal.ready),
             health: Some(&self.health),
             targets: Some(&self.selected.status),
             controls: self

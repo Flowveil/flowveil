@@ -3,6 +3,7 @@
 //! Best-effort macOS snapshots. File descriptors never become read events.
 mod activity;
 mod application;
+mod daily;
 mod health;
 pub mod monitor;
 mod review;
@@ -181,6 +182,7 @@ struct Sample {
 struct Frame<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     review: Option<&'a review::Review>,
+    daily: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     health: Option<&'a health::Health>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -318,6 +320,37 @@ impl Dashboard {
         )?;
         Ok(Self { scratch, size })
     }
+    fn daily(&self, data: &impl Serialize) -> Result<()> {
+        let dir = self.scratch.path();
+        let temp = dir.join("daily-next");
+        let header = dir.join("daily-header");
+        if !header.exists() {
+            use std::os::unix::fs::OpenOptionsExt;
+            let file = std::fs::File::options()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&temp)?;
+            html_report::header(
+                file,
+                include_str!("report/daily.html"),
+                include_str!("report/daily.css"),
+                include_str!("report/daily.js"),
+                html_report::DEFAULT_MAX_REPORT_BYTES,
+            )?;
+            std::fs::rename(&temp, &header)?;
+        }
+        let size = std::fs::copy(&header, &temp)?;
+        let file = std::fs::File::options().append(true).open(&temp)?;
+        html_report::finish(
+            file,
+            data,
+            size as usize,
+            html_report::DEFAULT_MAX_REPORT_BYTES,
+        )?;
+        std::fs::rename(temp, dir.parent().unwrap().join("daily.html"))?;
+        Ok(())
+    }
     fn publish(&self, frame: &Frame<'_>) -> Result<()> {
         let dir = self.scratch.path();
         let temp = dir.join("next");
@@ -377,6 +410,7 @@ pub fn run(
         series.push(snapshot.sample(at, previous.as_ref().zip(series.last().map(|s| s.at))));
         let frame = Frame {
             review: None,
+            daily: None,
             controls: None,
             health: None,
             targets: None,

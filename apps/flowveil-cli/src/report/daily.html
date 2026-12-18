@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy"
+    content="default-src 'none';style-src '{{style_hash}}';script-src '{{chart_hash}}' '{{script_hash}}';base-uri 'none'" />
+  <title>Flowveil · Daily activity</title>
+  <body>
+    <header>
+      <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M5 8h22M5 16h15M5 24h8"/></svg>Flowveil</div>
+      <a href="index.html">← Dashboard</a>
+      <div id="language" role="group" aria-label="Language">
+        <button type="button" lang="en" aria-label="English">EN</button>
+        <button type="button" lang="zh-CN" aria-label="简体中文">中文</button>
+      </div>
+    </header>
+    <main>
+      <div class="row title">
+        <div><span id="date"></span><h1>Daily activity</h1></div>
+        <div class="actions">
+          <button id="yesterday">Yesterday</button><button id="today">Today</button>
+          <select id="day" aria-label="Report date"></select>
+          <button id="print">Print / PDF</button>
+        </div>
+      </div>
+      <p id="empty" hidden>No activity recorded for this date.</p>
+      <section id="content">
+        <div class="intro">
+          <h2 id="lead"></h2><p id="advice"></p>
+          <div id="totals"></div>
+        </div>
+        <div class="grid">
+          <article>
+            <div class="row"><h2>Discoveries by hour</h2><small>Local time</small></div>
+            <div id="legend"></div>
+            <div id="hours" role="img" aria-label="Discoveries by hour"></div>
+            <div class="row"><p id="hour-summary" aria-live="polite"></p><select id="hour" aria-label="By hour"></select></div>
+          </article>
+          <article>
+            <h2>Observations</h2>
+            <dl id="coverage"></dl>
+            <p id="limitations"></p>
+          </article>
+        </div>
+        <article>
+          <h2>By application</h2>
+          <p>New relative to each monitored executable’s baseline. Counts can include the same resource for different agents.</p>
+          <div id="apps"></div>
+          <p id="recovered"></p>
+        </article>
+      </section>
+      <div class="row footer"><span id="stamp"></span><span id="store"></span></div>
+      <p>Only aggregate counts and display names are retained. Open files do not prove reads. TCP observations do not prove transfers.</p>
+    </main>

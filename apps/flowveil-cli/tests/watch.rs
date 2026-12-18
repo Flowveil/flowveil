@@ -90,6 +90,8 @@ fn background_monitor_tracks_restarts_and_obeys_controls() {
                 .arg(&workspace)
                 .arg("--baseline")
                 .arg(&baseline)
+                .arg("--daily-store")
+                .arg(root.join("daily.json"))
                 .arg("--sensitive-path")
                 .arg(&keep)
                 .arg("--sensitive-path")
@@ -158,6 +160,22 @@ fn background_monitor_tracks_restarts_and_obeys_controls() {
                 child.wait().unwrap();
             }
         }
+        let report = std::fs::read_to_string(dir.join("daily.html")).unwrap();
+        let data = report
+            .split_once(r#"<script id="evidence-data" type="application/json">"#)
+            .unwrap()
+            .1
+            .split_once("</script>")
+            .unwrap()
+            .0;
+        assert!(
+            !data.contains("visible.txt") && !data.contains("127.0.0.1") && !data.contains("nonce")
+        );
+        let digest: serde_json::Value = serde_json::from_str(data).unwrap();
+        assert_eq!(digest["persistent"], true);
+        assert_eq!(digest["save_failed"], false);
+        let days = digest["days"].as_object().unwrap();
+        assert!(days.values().any(|day| day["linked"].as_u64().unwrap() > 0));
         assert!(keep.exists());
         wait_for(r#""state":"Stopped""#);
         assert!(!control("status").status.success());
