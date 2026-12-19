@@ -66,7 +66,10 @@ function mountNavigation({
   assign("#applications", "overview activity");
   assign("#brief", "overview activity alerts settings");
   assign("#health,#target-panel,#preferences", "settings");
-  assign("#priorities,#review,#repeats", "alerts");
+  assign(
+    "#alert-center,#observation-key,#priorities,#review,#repeats",
+    "alerts",
+  );
   assign("#brief > .line:not(:first-child),#trace-panel", "activity alerts");
   assign("#replay,.charts", "activity");
   assign("#audit", "files network");

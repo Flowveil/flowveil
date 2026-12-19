@@ -103,6 +103,14 @@ impl Audit {
         })
     }
 
+    pub fn total(&self) -> u64 {
+        self.counts.iter().sum()
+    }
+
+    pub fn delta(&self, before: u64) -> Option<u64> {
+        (self.status == "active").then(|| self.total() - before)
+    }
+
     pub fn observe(
         &mut self,
         at: i64,

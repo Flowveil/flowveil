@@ -175,6 +175,14 @@ fn background_monitor_tracks_restarts_and_obeys_controls() {
             .unwrap()
             .0;
         let snapshot: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let alerts = &snapshot["review"]["alerts"];
+        assert_eq!(alerts["notifications"]["enabled"], false);
+        assert_eq!(alerts["notifications"]["submitted"], 0);
+        let items = alerts["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["kind"], "sensitive");
+        assert_eq!(items[0]["high"], true);
+        assert_eq!(items[0]["samples"][0], keep.to_str().unwrap());
         let replay = snapshot["review"]["replay"]["events"].as_array().unwrap();
         assert!(replay
             .iter()

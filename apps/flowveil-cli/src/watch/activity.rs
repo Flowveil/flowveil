@@ -57,6 +57,41 @@ pub(super) struct Activity {
 }
 
 impl Activity {
+    pub fn sensitive(&self, index: usize) -> bool {
+        self.current
+            .binary_search_by_key(&index, |&(i, _)| i)
+            .is_ok()
+    }
+
+    pub fn linked_alerts(
+        &self,
+        at: i64,
+        owners: &BTreeMap<u32, u32>,
+        snapshot: &Snapshot,
+        ids: &BTreeMap<String, usize>,
+        center: &mut alerts::Center,
+    ) {
+        for trace in self.traces.iter().rev() {
+            let Some((_, addr)) = trace
+                .peer
+                .as_ref()
+                .filter(|(when, peer)| *when == at && alerts::external(peer))
+            else {
+                continue;
+            };
+            let Some(root) = owners.get(&trace.pid) else {
+                continue;
+            };
+            let p = &snapshot.current[root];
+            let name = application::label(&p.executable).unwrap_or_else(|| p.name());
+            let mut event = alerts::Finding::new(at, "linked", ids[&p.executable], name)
+                .evidence(&trace.path, &trace.chain)
+                .measure((at - trace.at) as f64 / 1000., 30.);
+            event.samples.push(addr.clone());
+            center.add(event);
+        }
+    }
+
     pub fn signals(&self, at: i64) -> (u64, u64) {
         let date = chrono::DateTime::from_timestamp_millis(at)
             .map(|t| t.with_timezone(&chrono::Local).date_naive());
@@ -109,7 +144,11 @@ impl Activity {
         let mut appeared = BTreeMap::new();
         if let Some(old) = previous {
             for (pid, peer) in next.peers.difference(&old.peers) {
-                appeared.entry(*pid).or_insert(peer);
+                // Prefer the non-loopback peer when several appear together.
+                let candidate = appeared.entry(*pid).or_insert(peer);
+                if !alerts::external(candidate) && alerts::external(peer) {
+                    *candidate = peer;
+                }
             }
         }
         for trace in &mut self.traces {

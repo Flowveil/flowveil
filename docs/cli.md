@@ -125,11 +125,68 @@ the view and filters. PID-only snapshots keep their chart navigation.
 | Files | Workspace changes when enabled, open paths by type and recent files |
 | Network | Local listener matches and TCP peers by port |
 | Resources | Per-application CPU, resident memory, disk read and write rates |
-| Alerts | Repeated behavior, priority review and the behavior baseline |
+| Alerts | Grouped alerts, notification settings, repeated activity and the behavior baseline |
 | Settings | Target status, monitor health, workspace scope and allowlist controls |
 
 Target paths, file patterns and workspace roots are set at startup. Managing
 exact trust rules requires a configured trust store.
+
+### Alert center
+
+**Overview → Open alerts** shows pending groups for this monitor run.
+**Alerts** puts high-priority groups first. Expand the rules for notification
+status. Each card shows the latest evidence, why it was flagged and where
+to check next. All evaluation happens locally in the monitor without a
+model or an open browser. Alerts cannot establish intent or block actions.
+
+| Signal | Rule | Desktop priority |
+| --- | --- | --- |
+| Sensitive path | First observed open for an application in this run, including the initial sample. Up to 4,096 app and path fingerprints are remembered. | High |
+| Sensitive path followed by TCP | The first later TCP observation on the same process within 30 seconds includes a non-loopback peer. Uses the last 64 sensitive traces and requires continuous sampling. Timing cannot establish a transfer. | High |
+| Workspace changes | At least 20 file changes observed in the last 30 seconds with `--audit-workspace`. A file can change more than once. Any process could have made the changes. | High |
+| CPU or resident memory | At least 60 seconds of complete readings at or above the per-application threshold. | High |
+| Unfamiliar TCP endpoint | A new non-loopback address and port compared with the executable’s baseline. A local proxy can hide the destination. | Review |
+| Outside path | A new open path outside all configured workspaces compared with that baseline. Routine temporary and cache paths are skipped. | Review |
+| Repeated launches | Six or more instances in at least three samples under the same parent chain. See [Repeated activity](#repeated-activity). | Review |
+
+The first complete observation seeds a new executable’s baseline. Subsequent
+comparisons look back up to 30 days when a persistent baseline is available.
+Sensitive matches are checked immediately. Startup file exclusions still apply.
+Workspace and usage windows restart after gaps. CPU uses three times the
+earlier median, bounded to 100–200% of a logical core. Resident memory uses
+twice the earlier median, bounded to 1–4 GiB. Both use earlier continuous
+readings from the retained resource history, excluding the minute under
+test. With fewer than 30 earlier readings the upper bounds apply.
+
+Up to 100 groups remain in the report. Similar signals for the same app
+are grouped for ten minutes from the first observation. Repeated launches
+use their own process families. A new observation reopens a reviewed group.
+Review marks and muted app categories use tab storage. High-priority groups
+cannot be muted individually. The observation list below has separate
+counts and review marks. Neither list changes the underlying baseline.
+
+#### macOS notifications
+
+Desktop notifications default to off. Start with `--notify` or change the
+running monitor without restarting it. A test requests one generic banner
+without changing the setting.
+
+```sh
+flowveil monitor notifications --output captures/monitor on
+flowveil monitor notifications --output captures/monitor test
+flowveil monitor notifications --output captures/monitor off
+```
+
+With `--trust-store`, the live **Alerts** page also provides an on/off
+switch through the same private loopback control channel. Changes last
+for this monitor run. Only new high-priority groups request notifications.
+Automatic requests are combined per sample and limited to one every five
+minutes. Suppressed requests stay visible as alerts and are never queued
+for later delivery. The monitor sends a fixed message through macOS
+`osascript` with no paths, addresses or process names. The submitted count
+tracks successful script completions including tests. System notification
+settings and Focus can affect banner display. Collection continues if
+delivery fails.
 
 ### Resource usage
 

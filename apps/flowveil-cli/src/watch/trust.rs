@@ -1,7 +1,7 @@
 // Licensed under the Apache License, Version 2.0.
 
-//! Optional local write-only channel for exact file exclusions. A request
-//! contains a per-run nonce and a digest, never a path or command.
+//! Optional write-only channel for exact exclusions and the notification switch.
+//! Requests contain a per-run nonce and a fixed action, never a raw path.
 use super::*;
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Write};
@@ -192,7 +192,7 @@ impl Trust {
             }
         }
         let length = length?;
-        if !host || !origin || !(130..=140).contains(&length) {
+        if !host || !origin || !matches!(length, 81 | 82 | 130..=140) {
             return None;
         }
         let mut body = vec![0; length];
@@ -200,13 +200,26 @@ impl Trust {
         String::from_utf8(body).ok()
     }
 
-    pub fn poll(&mut self, eligible: impl FnOnce(&str) -> bool) -> bool {
+    pub fn poll(&mut self, tracker: &mut review::Tracker) -> bool {
         let Ok((mut stream, _)) = self.listener.accept() else {
             return false;
         };
         let _ = stream.set_write_timeout(Some(Duration::from_millis(150)));
-        let changed = Self::request(&mut stream, self.controls.port)
-            .is_some_and(|s| self.change(&s, eligible).is_ok());
+        let changed = Self::request(&mut stream, self.controls.port).is_some_and(|s| {
+            if let Some(mode) = s
+                .strip_prefix(&self.controls.nonce)
+                .and_then(|tail| tail.strip_prefix(" notifications "))
+            {
+                let cmd = match mode {
+                    "on" => b'+',
+                    "off" => b'-',
+                    _ => return false,
+                };
+                tracker.view.alerts.notifications.control(cmd);
+                return true;
+            }
+            self.change(&s, |id| tracker.eligible(id)).is_ok()
+        });
         let status = if changed {
             "204 No Content"
         } else {

@@ -2,12 +2,14 @@
 
 //! Best-effort macOS snapshots. File descriptors never become read events.
 mod activity;
+mod alerts;
 mod application;
 mod changes;
 mod daily;
 mod health;
 pub mod monitor;
 mod network;
+mod notify;
 mod replay;
 mod resources;
 mod review;
@@ -323,6 +325,8 @@ impl Dashboard {
             include_str!("report/watch.css"),
             concat!(
                 include_str!("report/navigation.js"),
+                "\n",
+                include_str!("report/alerts.js"),
                 "\n",
                 include_str!("report/resources.js"),
                 "\n",

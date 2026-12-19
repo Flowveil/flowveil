@@ -1,0 +1,397 @@
+// Licensed under the Apache License, Version 2.0.
+"use strict";
+
+function mountAlerts({ data, zh, $, text, chainText, previous, submit, live }) {
+  const center = data.review?.alerts;
+  if (!center) return;
+  const l = (en, cn) => (zh ? cn : en);
+  const panel = $("alert-center");
+  panel.hidden = false;
+  const { items, notifications: n } = center;
+  $("observation-key").append(
+    text("h2", l("Individual observations", "逐条观测记录")),
+    text(
+      "p",
+      l(
+        "These counts cover sensitive traces and baseline discoveries. Review marks here are separate from alert groups.",
+        "这里按敏感路径轨迹和基线新发现统计，核查标记与上方的告警分组相互独立。",
+      ),
+    ),
+  );
+  const key = "flowveil-alerts-" + data.review.started;
+  let state = previous;
+  try {
+    state ??= JSON.parse(sessionStorage.getItem(key));
+  } catch {}
+  const reviewed = new Set(
+    items
+      .filter((i) => Array.isArray(state?.done) && state.done.includes(i.id))
+      .map((i) => i.id),
+  );
+  const token = (i) => i.agent + "-" + i.kind;
+  const muted = new Set(
+    Array.isArray(state?.muted)
+      ? state.muted
+          .filter((s) => /^\d+-(outside|peer|repeat)$/.test(s))
+          .slice(-128)
+      : [],
+  );
+  let tab = ["high", "reviewed", "muted"].includes(state?.tab)
+    ? state.tab
+    : "open";
+  let limit = Number.isInteger(previous?.limit) ? previous.limit : 5;
+  const save = () => ({ done: [...reviewed], muted: [...muted], tab });
+  const date = (ts) =>
+    new Date(ts).toLocaleString(zh ? "zh-CN" : "en-GB", {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    });
+  const pages = {
+    files: l("Inspect files", "查看文件"),
+    network: l("Inspect connections", "查看连接"),
+    resources: l("Inspect usage", "查看用量"),
+    activity: l("Open activity", "查看活动"),
+  };
+  function describe(i) {
+    const val = Number(i.value).toFixed(1),
+      unit = i.kind === "cpu" ? "%" : " MiB";
+    switch (i.kind) {
+      case "linked":
+        return [
+          l(
+            "New TCP peer after a sensitive path",
+            "敏感路径出现后观察到新连接",
+          ),
+          l(
+            `The same process showed a new non-loopback peer ${val}s later. Timing alone cannot establish a transfer.`,
+            `同一进程在 ${val} 秒后出现新的非回环连接。时间先后无法证明发生了数据传输。`,
+          ),
+          l(
+            "Check the process and whether the endpoint belongs to the task.",
+            "核对进程和连接地址是否与任务有关。",
+          ),
+          "network",
+        ];
+      case "sensitive":
+        return [
+          l("Sensitive path open", "发现敏感路径"),
+          l(
+            "First observed for this app during this run. An open path does not prove a read.",
+            "本次监控首次发现该应用持有此敏感文件，无法确认是否读取了内容。",
+          ),
+          l(
+            "Check whether the task needs this file. Pause the agent if unexpected.",
+            "确认任务是否需要该文件。如不符合预期，可暂停对应的 Agent。",
+          ),
+          "files",
+        ];
+      case "peer":
+        return [
+          l("Unfamiliar TCP peer", "陌生 TCP 连接"),
+          l(
+            "This non-loopback endpoint is new to the app’s recorded baseline. It may be a service or proxy.",
+            "该非回环地址首次出现在应用的行为基线中，可能是服务或代理。",
+          ),
+          l(
+            "Compare the address and port with the services in use.",
+            "对照当前使用的服务核实地址和端口。",
+          ),
+          "network",
+        ];
+      case "outside":
+        return [
+          l("New path outside the workspace", "工作区外的新路径"),
+          l(
+            "The app’s baseline has no record of this open path outside the selected roots.",
+            "应用的行为基线中没有这条工作区外的打开路径。",
+          ),
+          l(
+            "Check the task scope. Trust an exact path only if it is expected.",
+            "核对任务范围，确认符合预期后再信任具体路径。",
+          ),
+          "files",
+        ];
+      case "burst":
+        return [
+          l("Rapid workspace changes", "工作区集中变更"),
+          l(
+            `${i.value} file changes in 30s reached the threshold of ${i.threshold}. Other apps can also change these files.`,
+            `30 秒内观测到 ${i.value} 次文件变更，达到 ${i.threshold} 次阈值。其他程序也可能修改这些文件。`,
+          ),
+          l(
+            "Review changed paths and check for a build or checkout.",
+            "查看变更路径，确认是否在构建或切换代码分支。",
+          ),
+          "files",
+        ];
+      case "repeat":
+        return [
+          l("Repeated launches", "程序反复启动"),
+          l(
+            `${i.value} new instances under one parent chain across at least 3 samples in 10 minutes. This can be intentional.`,
+            `同一父进程链在 10 分钟内至少 3 次采样中出现 ${i.value} 个新实例。这可能是正常的批处理。`,
+          ),
+          l(
+            "Check progress before interrupting the task.",
+            "查看任务进度后再决定是否中断。",
+          ),
+          "activity",
+        ];
+      case "cpu":
+      case "memory":
+        return [
+          i.kind === "cpu"
+            ? l("Sustained CPU load", "CPU 持续高负载")
+            : l("Sustained resident memory use", "常驻内存持续偏高"),
+          l(
+            `Lowest reading over 60s was ${val}${unit}. The alert threshold was ${i.threshold.toFixed(1)}${unit}.`,
+            `连续 60 秒的最低观测值为 ${val}${unit}，告警阈值为 ${i.threshold.toFixed(1)}${unit}。`,
+          ),
+          l(
+            "Check whether the app is still making progress or running a build.",
+            "确认应用是否仍在推进任务或执行构建。",
+          ),
+          "resources",
+        ];
+    }
+  }
+  const top = text("div", "", "alert-top"),
+    status = text("div", "", "alert-delivery"),
+    tabs = text("div", "", "alert-tabs"),
+    list = text("div", "", "list"),
+    foot = text("p", "", "alert-foot"),
+    more = text("button", l("Show more", "查看更多"), "quiet"),
+    storage = text("small", "");
+  top.append(text("h2", l("Alert center", "告警中心")), status);
+  panel.append(top, tabs, list, more, foot, storage);
+  function delivery() {
+    status.replaceChildren(
+      text(
+        "span",
+        !live
+          ? l("Snapshot", "历史快照")
+          : n.enabled
+            ? l("macOS notifications on", "macOS 通知已开启")
+            : l("macOS notifications off", "macOS 通知已关闭"),
+      ),
+    );
+    if (submit) {
+      const b = text(
+        "button",
+        n.enabled ? l("Turn off", "关闭通知") : l("Turn on", "开启通知"),
+        "quiet",
+      );
+      b.onclick = () =>
+        submit(b, "notifications " + (n.enabled ? "off" : "on"), () => {
+          n.enabled = !n.enabled;
+          delivery();
+        });
+      status.append(b);
+    }
+    if (n.failed)
+      status.append(
+        text("small", l("Failed attempts · ", "发送失败 · ") + n.failed),
+      );
+  }
+  delivery();
+  const explanation = text("details", "", "alert-info");
+  explanation.append(
+    text("summary", l("How alerts and notifications work", "告警与通知规则")),
+    text(
+      "p",
+      l(
+        "Alerts identify activity worth checking. New addresses and paths use each app’s recorded baseline of up to 30 days. The first complete observation seeds the baseline. Sensitive paths are checked immediately.",
+        "告警是核查线索，不能证明违规。新地址和路径按每个应用最长 30 天的基线判断，首次完整采样建立基线。敏感路径立即检查。",
+      ),
+    ),
+    text(
+      "p",
+      l(
+        "Only new high-priority groups can notify macOS. At most one generic notification every five minutes. Check system permissions if banners are missing.",
+        "只有新出现的高优先级分组会触发 macOS 通知。每五分钟最多一次，正文不含观测数据。未看到横幅时请检查系统通知权限。",
+      ),
+    ),
+    text(
+      "p",
+      l("Submitted · ", "已提交 · ") +
+        n.submitted +
+        l("   Rate limited · ", "   限频 · ") +
+        n.limited +
+        l("   Failed · ", "   失败 · ") +
+        n.failed,
+    ),
+    text(
+      "p",
+      l(
+        "Review marks and muted categories apply in this tab. New evidence reopens reviewed groups. Muting leaves sampling and high-priority alerts active.",
+        "已核查和静音仅对本标签页生效。新证据会重新打开已核查的分组。静音不影响采样或高优先级告警。",
+      ),
+    ),
+  );
+  explanation.append(
+    text(
+      "p",
+      l(
+        "A full minute of elevated usage triggers a resource alert. With 30 earlier samples, CPU uses 3× the previous median (100–200%) and memory uses 2× (1–4 GiB). With less history, the upper thresholds apply.",
+        "资源持续偏高满一分钟才告警。有至少 30 次更早的连续采样时，CPU 阈值取此前中位数的 3 倍（100% 至 200%），常驻内存取 2 倍（1 至 4 GiB）。历史不足时采用上限。",
+      ),
+    ),
+  );
+  if (!submit && live)
+    explanation.append(
+      text(
+        "code",
+        "flowveil monitor notifications --output DIRECTORY on|off|test",
+      ),
+    );
+  panel.append(explanation);
+  const shortcut = $("overview-links").querySelector('[href="#alerts"]');
+  const button = (label, act) => {
+    const b = text("button", label, "quiet");
+    b.onclick = () => {
+      act();
+      draw();
+    };
+    return b;
+  };
+  function card(i) {
+    const [title, why, action, page] = describe(i);
+    const row = text("article", "", "alert-card" + (i.high ? " severe" : ""));
+    const head = text("div", "", "alert-card-head");
+    head.append(
+      text("span", i.high ? l("High", "高优先级") : l("Review", "待核查")),
+      text("b", title),
+      text("small", i.name || l("Workspace", "工作区")),
+      text("time", date(i.last)),
+    );
+    row.append(head, text("p", why));
+    if (i.count > 1)
+      row.append(
+        text(
+          "small",
+          i.count +
+            l(" findings since ", " 条记录，始于 ") +
+            date(i.at) +
+            l(" · Latest evidence", " · 最近证据"),
+        ),
+      );
+    if (i.chain.length) row.append(text("code", chainText(i.chain)));
+    for (const sample of i.samples) row.append(text("code", sample));
+    const actions = text("div", "", "alert-actions"),
+      link = text("a", pages[page] + " ↗");
+    link.href = "#" + page;
+    actions.append(link);
+    if (tab !== "muted")
+      actions.append(
+        button(
+          reviewed.has(i.id)
+            ? l("Reopen", "重新打开")
+            : l("Mark reviewed", "标记已核查"),
+          () => {
+            if (reviewed.has(i.id)) reviewed.delete(i.id);
+            else reviewed.add(i.id);
+          },
+        ),
+      );
+    if (!i.high)
+      actions.append(
+        button(
+          muted.has(token(i))
+            ? l("Unmute category", "取消静音")
+            : l("Mute for this app", "对此应用的此类告警静音"),
+          () => {
+            const k = token(i);
+            if (muted.has(k)) muted.delete(k);
+            else {
+              muted.add(k);
+              if (muted.size > 128) muted.delete(muted.values().next().value);
+            }
+          },
+        ),
+      );
+    row.append(text("p", action, "alert-advice"), actions);
+    return row;
+  }
+  function draw() {
+    const groups = { open: [], high: [], reviewed: [], muted: [] };
+    for (const i of items) {
+      if (!i.high && muted.has(token(i))) groups.muted.push(i);
+      else if (reviewed.has(i.id)) groups.reviewed.push(i);
+      else {
+        groups.open.push(i);
+        if (i.high) groups.high.push(i);
+      }
+    }
+    groups.open.sort((a, b) => Number(b.high) - Number(a.high));
+    const labels = {
+      open: l("Open", "待核查"),
+      high: l("High priority", "高优先级"),
+      reviewed: l("Reviewed", "已核查"),
+      muted: l("Muted", "已静音"),
+    };
+    tabs.replaceChildren();
+    for (const [id, label] of Object.entries(labels)) {
+      const b = button(label + " · " + groups[id].length, () => {
+        tab = id;
+        limit = 5;
+      });
+      b.setAttribute("aria-pressed", tab === id);
+      tabs.append(b);
+    }
+    shortcut.firstChild.textContent = l("Open alerts", "待核查告警");
+    shortcut.querySelector("b").textContent =
+      groups.open.length +
+      (groups.high.length
+        ? l(" · High ", " · 高优先级 ") + groups.high.length
+        : "");
+    shortcut.classList.toggle("urgent", !!groups.high.length);
+    shortcut.onclick = () => {
+      tab = "open";
+      limit = 5;
+      draw();
+    };
+    const rows = groups[tab];
+    list.replaceChildren(...rows.slice(0, limit).map(card));
+    if (!rows.length)
+      list.append(
+        text(
+          "div",
+          tab === "open"
+            ? l("No open alerts in this snapshot.", "当前快照没有待核查告警。")
+            : l("No alerts in this filter.", "此筛选下暂无告警。"),
+          "empty-review",
+        ),
+      );
+    foot.textContent =
+      items.length +
+      l(
+        " groups retained · Up to 100 per run · Similar observations grouped for 10 minutes.",
+        " 个保留分组 · 每次运行最多保留 100 组 · 相似观测按 10 分钟分组合并。",
+      );
+    if (
+      data.review.incomplete ||
+      data.review.unavailable ||
+      data.state === "Unavailable"
+    )
+      foot.prepend(l("Coverage interrupted. ", "采样或基线比较中断。"));
+    more.hidden = rows.length <= limit;
+    try {
+      sessionStorage.setItem(key, JSON.stringify(save()));
+    } catch {
+      storage.textContent = l(
+        "Tab storage unavailable. Changes reset on reload.",
+        "标签页存储不可用，刷新后将重置。",
+      );
+    }
+  }
+  more.onclick = () => {
+    limit += 5;
+    draw();
+  };
+  draw();
+  return () => ({ ...save(), limit });
+}

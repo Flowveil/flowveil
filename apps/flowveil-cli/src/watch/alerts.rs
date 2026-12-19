@@ -1,0 +1,360 @@
+// Licensed under the Apache License, Version 2.0.
+
+// Findings are small, bounded summaries. Raw observations stay in the local report.
+use super::*;
+use sha2::{Digest, Sha256};
+
+const LIMIT: usize = 100;
+const GROUP_MS: i64 = 600_000;
+
+#[derive(Serialize)]
+pub(super) struct Finding {
+    id: u64,
+    at: i64,
+    last: i64,
+    kind: &'static str,
+    agent: usize,
+    name: String,
+    high: bool,
+    count: u64,
+    pub samples: Vec<String>,
+    chain: activity::Lineage,
+    value: Option<f64>,
+    threshold: Option<f64>,
+}
+
+impl Finding {
+    pub fn new(at: i64, kind: &'static str, agent: usize, name: &str) -> Self {
+        Self {
+            id: 0,
+            at,
+            last: at,
+            kind,
+            agent,
+            name: name.into(),
+            high: matches!(kind, "sensitive" | "linked" | "burst" | "cpu" | "memory"),
+            count: 1,
+            samples: vec![],
+            chain: vec![],
+            value: None,
+            threshold: None,
+        }
+    }
+
+    pub fn evidence(mut self, sample: &str, chain: &activity::Lineage) -> Self {
+        self.samples.push(sample.into());
+        self.chain = chain.clone();
+        self
+    }
+
+    pub fn measure(mut self, value: f64, threshold: f64) -> Self {
+        self.value = Some(value);
+        self.threshold = Some(threshold);
+        self
+    }
+}
+
+#[derive(Default, Serialize)]
+pub(super) struct Center {
+    pub notifications: notify::Notifier,
+    total: u64,
+    items: VecDeque<Finding>,
+    #[serde(skip)]
+    seen: BTreeSet<[u8; 32]>,
+    #[serde(skip)]
+    changes: VecDeque<(i64, u64)>,
+    #[serde(skip)]
+    active: BTreeSet<(usize, &'static str)>,
+}
+
+pub fn external(peer: &str) -> bool {
+    peer.parse::<std::net::SocketAddr>().is_ok_and(|addr| {
+        let ip = addr.ip().to_canonical();
+        !ip.is_loopback() && !ip.is_unspecified()
+    })
+}
+
+pub fn unusual(kind: &str, resource: &str) -> bool {
+    match kind {
+        "peer" => external(resource),
+        "outside" => {
+            let path = resource
+                .strip_prefix("/private/")
+                .unwrap_or_else(|| resource.trim_start_matches('/'));
+            !["tmp/", "var/tmp/", "var/folders/", "Library/Caches/"]
+                .iter()
+                .any(|prefix| path.starts_with(prefix))
+                && !path
+                    .strip_prefix("Users/")
+                    .and_then(|tail| tail.split_once('/'))
+                    .is_some_and(|(_, rest)| rest.starts_with("Library/Caches/"))
+        }
+        _ => false,
+    }
+}
+
+impl Center {
+    pub fn discovery(
+        &mut self,
+        at: i64,
+        agent: usize,
+        name: &str,
+        kind: &'static str,
+        sample: &str,
+        chain: &activity::Lineage,
+    ) {
+        if kind == "sensitive" {
+            let key = Sha256::new()
+                .chain_update(agent.to_le_bytes())
+                .chain_update(sample)
+                .finalize()
+                .into();
+            if self.seen.contains(&key) {
+                return;
+            }
+            // At capacity keep reporting, rather than suppressing unknown paths.
+            if self.seen.len() < 4096 {
+                self.seen.insert(key);
+            }
+        }
+        self.add(Finding::new(at, kind, agent, name).evidence(sample, chain));
+    }
+
+    pub fn add(&mut self, mut event: Finding) {
+        // Only combine like evidence from one application. Keep the most recent
+        // chain with its own observation. New evidence reopens a reviewed group.
+        let prior = self.items.iter().position(|i| {
+            i.kind == event.kind
+                && i.agent == event.agent
+                && (0..GROUP_MS).contains(&event.at.saturating_sub(i.at))
+                && event.kind != "repeat"
+        });
+        if let Some(old) = prior.and_then(|index| self.items.remove(index)) {
+            event.at = old.at;
+            event.count += old.count;
+            if old.chain == event.chain && matches!(event.kind, "sensitive" | "outside" | "peer") {
+                for s in old.samples {
+                    if event.samples.len() == 3 {
+                        break;
+                    }
+                    if !event.samples.contains(&s) {
+                        event.samples.push(s);
+                    }
+                }
+            }
+        } else if event.high {
+            self.notifications.request();
+        }
+        self.total += 1;
+        event.id = self.total;
+        self.items.push_front(event);
+        self.items.truncate(LIMIT);
+    }
+
+    pub fn workspace(&mut self, at: i64, delta: Option<u64>) {
+        let Some(n) = delta else {
+            self.changes.clear();
+            self.active.remove(&(0, "burst"));
+            return;
+        };
+        self.changes
+            .retain(|(then, _)| (0..30_000).contains(&at.saturating_sub(*then)));
+        self.changes.push_back((at, n));
+        let count: u64 = self.changes.iter().map(|(_, n)| n).sum();
+        self.level(at, 0, "", "burst", count as f64, 20.);
+    }
+
+    pub fn level(
+        &mut self,
+        at: i64,
+        agent: usize,
+        name: &str,
+        kind: &'static str,
+        value: f64,
+        threshold: f64,
+    ) {
+        if value < threshold {
+            self.active.remove(&(agent, kind));
+        } else if self.active.insert((agent, kind)) {
+            self.add(Finding::new(at, kind, agent, name).measure(value, threshold));
+        }
+    }
+
+    pub fn retain_agents(&mut self, current: impl Fn(usize) -> bool) {
+        self.active.retain(|(id, _)| *id == 0 || current(*id));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn agent(path: &str, parent: u32) -> Process {
+        Process {
+            parent,
+            started: "start".into(),
+            executable: path.into(),
+        }
+    }
+    #[test]
+    fn discoveries_use_the_right_baseline_and_exclude_routine_events() {
+        let root = tempfile::tempdir().unwrap();
+        let mut tracker = review::Tracker::new(vec![root.path().into()], None, vec![]).unwrap();
+        let targets = BTreeSet::from(["/a/agent".into(), "/b/agent".into()]);
+        let mut s = Snapshot::default();
+        s.current.insert(1, agent("/a/agent", 0));
+        s.current.insert(2, agent("/b/agent", 1));
+        s.current.insert(3, agent("/bin/tool", 2));
+        s.peers.insert((1, "192.0.2.1:443".into()));
+        s.files.insert((1, "/workspace/test".into()));
+        tracker.observe(&s, &targets, 0, None);
+        assert!(tracker.view.alerts.items.is_empty());
+        for p in [
+            "127.0.0.1:7890",
+            "[::1]:80",
+            "[::ffff:127.0.0.1]:80",
+            "192.0.2.1:443",
+        ] {
+            s.peers.insert((3, p.into()));
+        }
+        for p in [
+            "/tmp/a",
+            "/private/var/folders/x",
+            "/Users/me/Library/Caches/y",
+            "/workspace/test",
+        ] {
+            s.files.insert((3, p.into()));
+        }
+        s.partial = true;
+        tracker.observe(&s, &targets, 2000, None);
+        assert!(tracker.view.alerts.items.is_empty());
+        s.partial = false;
+        tracker.observe(&s, &targets, 4000, None);
+        tracker.observe(&s, &targets, 6000, Some(&s));
+        let c = &tracker.view.alerts;
+        assert_eq!(c.total, 2);
+        assert_eq!(c.items[0].kind, "peer");
+        assert_eq!(c.items[1].kind, "outside");
+        assert!(c
+            .items
+            .iter()
+            .all(|i| i.agent == 2 && !i.high && i.chain.len() == 2));
+    }
+
+    #[test]
+    fn sensitive_paths_are_immediate_and_link_only_contiguous_same_process_peers() {
+        for continuous in [true, false] {
+            let mut tracker = review::Tracker::new(vec![], None, vec![]).unwrap();
+            let targets = BTreeSet::from(["/agent".into()]);
+            let mut s = Snapshot::default();
+            s.current.insert(1, agent("/agent", 0));
+            s.files.insert((1, "/tmp/.env".into()));
+            tracker.observe(&s, &targets, 10, None);
+            assert_eq!(tracker.view.alerts.items[0].kind, "sensitive");
+            let mut t = Snapshot {
+                current: s.current.clone(),
+                files: s.files.clone(),
+                ..Default::default()
+            };
+            t.peers.insert((1, "192.0.2.1:443".into()));
+            tracker.observe(&t, &targets, 2010, continuous.then_some(&s));
+            tracker.observe(&t, &targets, 4010, Some(&t));
+            let c = &tracker.view.alerts;
+            assert_eq!(c.total, if continuous { 3 } else { 2 });
+            let link = c.items.iter().find(|i| i.kind == "linked");
+            assert_eq!(link.is_some(), continuous);
+            if let Some(i) = link {
+                assert!(i.high);
+                assert_eq!(i.value, Some(2.));
+                assert_eq!(i.samples, ["/tmp/.env", "192.0.2.1:443"]);
+            }
+        }
+    }
+
+    #[test]
+    fn repeats_require_distinct_samples_in_the_same_generation() {
+        for gap in [true, false] {
+            let mut tracker = review::Tracker::new(vec![], None, vec![]).unwrap();
+            let targets = BTreeSet::from(["/agent".into()]);
+            let mut last = Snapshot::default();
+            last.current.insert(1, agent("/agent", 0));
+            tracker.observe(&last, &targets, 0, None);
+            for tick in 1..=4 {
+                let mut next = Snapshot::default();
+                next.current.insert(1, agent("/agent", 0));
+                for n in 0..4 {
+                    next.current.insert(10 * tick + n, agent("/bin/tool", 1));
+                }
+                tracker.observe(
+                    &next,
+                    &targets,
+                    i64::from(tick) * 2000,
+                    (!(gap && tick == 2)).then_some(&last),
+                );
+                last = next;
+                assert_eq!(tracker.view.alerts.total, u64::from(!gap && tick >= 3));
+            }
+        }
+    }
+
+    #[test]
+    fn sensitive_detection_is_independent_of_the_trace_window() {
+        let mut tracker = review::Tracker::new(vec![], None, vec!["/protected".into()]).unwrap();
+        let targets = BTreeSet::from(["/agent".into()]);
+        let mut s = Snapshot::default();
+        s.current.insert(1, agent("/agent", 0));
+        for i in 0..80 {
+            s.files.insert((1, format!("/protected/test-{i}")));
+        }
+        tracker.observe(&s, &targets, 10, None);
+        tracker.observe(&s, &targets, 2010, Some(&s));
+        assert_eq!(tracker.view.alerts.total, 80);
+        assert_eq!(tracker.view.alerts.items.len(), 1);
+        assert_eq!(tracker.view.alerts.items[0].count, 80);
+    }
+
+    #[test]
+    fn workspace_burst_ignores_gaps_and_does_not_repeat_while_active() {
+        let mut center = Center::default();
+        for (i, n) in [Some(19), None, Some(5), Some(15), Some(7)]
+            .into_iter()
+            .enumerate()
+        {
+            center.workspace(i as i64 * 2000, n);
+        }
+        assert_eq!(center.total, 1);
+        assert_eq!(center.items[0].value, Some(20.));
+        assert_eq!(center.items[0].last, 6000);
+        center.workspace(40_000, Some(2));
+        assert_eq!(center.total, 1);
+        center.workspace(42_000, Some(20));
+        assert_eq!(center.total, 2);
+        assert_eq!(center.items.len(), 1);
+        assert_eq!(center.items[0].count, 2);
+        assert_eq!(center.items[0].id, 2);
+        assert_eq!(center.items[0].value, Some(22.));
+    }
+
+    #[test]
+    fn summary_is_bounded_and_new_evidence_renews_the_id() {
+        let mut c = Center::default();
+        for i in 0..120 {
+            c.add(Finding::new(0, "peer", i, "agent"));
+        }
+        assert_eq!(c.items.len(), LIMIT);
+        for i in 1..10 {
+            c.discovery(
+                i,
+                119,
+                "agent",
+                "peer",
+                &format!("192.0.2.{i}:443"),
+                &vec![],
+            );
+        }
+        assert_eq!(c.items[0].count, 10);
+        assert_eq!(c.items[0].samples.len(), 3);
+        assert_eq!(c.items[0].id, 129);
+        c.add(Finding::new(GROUP_MS, "peer", 119, "agent"));
+        assert_eq!(c.items[0].count, 1);
+    }
+}

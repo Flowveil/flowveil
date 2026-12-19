@@ -104,6 +104,58 @@ pub(super) struct Usage {
 }
 
 impl Usage {
+    pub fn alerts(&self, center: &mut alerts::Center) {
+        let Some(last) = self.points.back() else {
+            return;
+        };
+        center.retain_agents(|id| last.apps.contains_key(&id));
+        for &id in last.apps.keys() {
+            let name = &self.names[&id];
+            for (kind, floor, cap, factor) in
+                [("cpu", 100., 200., 3.), ("memory", 1024., 4096., 2.)]
+            {
+                // Separate the minute under test from the earlier reference
+                // window. A missing counter or sample breaks the entire run.
+                let mut low = f64::INFINITY;
+                let mut covered = false;
+                let mut reference = Vec::new();
+                for point in self.points.iter().rev() {
+                    if !point.continuous {
+                        break;
+                    }
+                    let Some(a) = point.apps.get(&id) else {
+                        break;
+                    };
+                    let value = match kind {
+                        "cpu" if a.paired == a.processes => a.cpu,
+                        "memory" if a.measured == a.processes => a.rss as f64 / 1048576.,
+                        _ => break,
+                    };
+                    if covered {
+                        reference.push(value);
+                    } else {
+                        low = low.min(value);
+                        covered = last.at.saturating_sub(point.at) >= 60_000;
+                    }
+                }
+                let threshold = if reference.len() >= 30 {
+                    reference.sort_by(f64::total_cmp);
+                    (reference[reference.len() / 2] * factor).clamp(floor, cap)
+                } else {
+                    cap
+                };
+                center.level(
+                    last.at,
+                    id,
+                    name,
+                    kind,
+                    if covered { low } else { 0. },
+                    threshold,
+                );
+            }
+        }
+    }
+
     pub fn observe(
         &mut self,
         at: i64,
@@ -195,6 +247,49 @@ mod tests {
             (1, 150., 40., 20.)
         );
     }
+    #[test]
+    fn pressure_requires_a_full_minute_and_uses_only_earlier_reference_data() {
+        for (history, gap, missing, expected) in [
+            (false, false, false, 0),
+            (true, true, false, 0),
+            (true, false, true, 0),
+            (true, false, false, 2),
+        ] {
+            let mut usage = Usage::default();
+            usage.names.insert(1, "app".into());
+            let mut center = alerts::Center::default();
+            for i in 0..=61 {
+                let busy = i >= 30;
+                if busy || history {
+                    let count = usize::from(!missing || i != 55);
+                    usage.points.push_back(Point {
+                        at: i * 2000,
+                        continuous: !gap || i != 40,
+                        omitted: 0,
+                        apps: BTreeMap::from([(
+                            1,
+                            Totals {
+                                processes: 1,
+                                measured: count,
+                                paired: count,
+                                cpu: if busy { 160. } else { 50. },
+                                rss: if busy { 1600 << 20 } else { 700 << 20 },
+                                ..Default::default()
+                            },
+                        )]),
+                    });
+                    usage.alerts(&mut center);
+                    let result = serde_json::to_value(&center).unwrap();
+                    assert_eq!(result["total"], if i < 60 { 0 } else { expected });
+                    if i == 60 && expected == 2 {
+                        assert_eq!(result["items"][0]["threshold"], 1400.);
+                        assert_eq!(result["items"][1]["threshold"], 150.);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn reads_own_usage_and_breaks_rates_at_gaps() {
         let pid = std::process::id();

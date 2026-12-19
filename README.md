@@ -16,6 +16,7 @@ on activity the operating system observed.
 
 | Question | Where to look |
 | --- | --- |
+| Which activity deserves a closer look? | Open Alerts for a reason, the observations behind it and a suggested check. |
 | What changed in my project? | Compare file sizes and timestamps, see additions and removals, and check which monitored processes had the same path open. |
 | Why is the agent connecting to localhost? | Look up the listening program behind an observed loopback endpoint and spot possible proxies. |
 | Which program touched a file? | Follow a file event to its process, parent, and session. |
@@ -106,6 +107,12 @@ The local dashboard opens on **Overview** with highlights from the current
 monitor day. Switch between **Activity**, **Files**, **Network**,
 **Resources**, **Alerts** and **Settings** from the same offline report.
 Choose **All activity** in the task summary to see older retained groups.
+
+**Get notified while the dashboard is closed.** Add `--notify` to
+`monitor start` on macOS, or run `flowveil monitor notifications --output
+captures/monitor on`. New high-priority groups can trigger a generic desktop
+notification. Open **Alerts** to see the evidence and decide what to do.
+[Detection rules and notification controls](docs/cli.md#alert-center)
 
 **Find the busiest agent.** Under **Resources**, select CPU, resident
 memory, disk reads or disk writes to see a trend. Choose an application

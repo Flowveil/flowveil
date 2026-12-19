@@ -70,6 +70,52 @@ pub(super) struct Context<'a> {
 }
 
 impl Log {
+    // Mirror the replay panel's family, time and sample boundaries. Emit only
+    // on the first crossing, never for a fan-out within one or two samples.
+    pub fn alerts(
+        &self,
+        at: i64,
+        owners: &BTreeMap<u32, u32>,
+        snapshot: &Snapshot,
+        ids: &BTreeMap<String, usize>,
+        center: &mut alerts::Center,
+    ) {
+        let mut runs = BTreeMap::new();
+        for e in &self.events {
+            let Some(key) = e
+                .family
+                .as_deref()
+                .filter(|_| e.kind == "program" && !e.baseline && e.chain.len() > 1)
+            else {
+                continue;
+            };
+            let run = runs.entry(key).or_insert((e.at, e.at, 0, 1));
+            if !(0..=45_000).contains(&e.at.saturating_sub(run.1))
+                || e.at.saturating_sub(run.0) > 600_000
+            {
+                *run = (e.at, e.at, 0, 1);
+            }
+            let reached = run.2 >= 6 && run.3 >= 3;
+            if run.1 != e.at {
+                run.3 += 1;
+            }
+            run.1 = e.at;
+            run.2 += 1;
+            if !reached && e.at == at && run.2 >= 6 && run.3 >= 3 {
+                let pid = e.chain.last().unwrap().1;
+                let Some(root) = owners.get(&pid) else {
+                    continue;
+                };
+                let id = ids[&snapshot.current[root].executable];
+                center.add(
+                    alerts::Finding::new(at, "repeat", id, &e.agent)
+                        .evidence(&e.resource, &e.chain)
+                        .measure(run.2 as f64, 6.),
+                );
+            }
+        }
+    }
+
     pub fn interrupt(&mut self) {
         self.windows.clear();
         self.generation += 1;

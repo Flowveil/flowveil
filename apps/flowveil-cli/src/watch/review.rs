@@ -8,6 +8,7 @@ use std::path::Path;
 const MAX_REVIEWS: usize = 100;
 #[derive(Serialize)]
 pub(super) struct Review {
+    pub alerts: alerts::Center,
     activity: activity::Activity,
     replay: replay::Log,
     usage: resources::Usage,
@@ -115,6 +116,7 @@ impl Tracker {
             next_ordinal: 1,
             journal: daily::Journal::default(),
             view: Review {
+                alerts: alerts::Center::default(),
                 activity: activity::Activity::default(),
                 replay: replay::Log::default(),
                 usage: resources::Usage::default(),
@@ -262,8 +264,32 @@ impl Tracker {
                 workspaces: &view.workspaces,
             },
         );
+        view.activity
+            .linked_alerts(at, &owners, snapshot, &self.ordinals, &mut view.alerts);
+        view.replay
+            .alerts(at, &owners, snapshot, &self.ordinals, &mut view.alerts);
+        view.usage.alerts(&mut view.alerts);
         let agent = |id: &u32| snapshot.current[&owners[id]].executable.as_str();
-        for (i, (pid, file)) in snapshot.files.iter().enumerate() {
+        for (i, entry @ (pid, file)) in snapshot.files.iter().enumerate() {
+            // Check all matching paths, even if the 64-trace correlation
+            // window filled up in this one sample.
+            if view.activity.sensitive(i)
+                && !previous.is_some_and(|old| {
+                    old.current.get(pid) == snapshot.current.get(pid) && old.files.contains(entry)
+                })
+            {
+                let target = agent(pid);
+                let name = application::label(target)
+                    .unwrap_or_else(|| snapshot.current[&owners[pid]].name());
+                view.alerts.discovery(
+                    at,
+                    self.ordinals[target],
+                    name,
+                    "sensitive",
+                    file,
+                    &activity::lineage(&snapshot.current, targets, *pid),
+                );
+            }
             let group = groups.get_mut(agent(pid)).unwrap();
             group.input.counts[1] += 1;
             if view.outside.binary_search(&i).is_ok() {
@@ -312,6 +338,16 @@ impl Tracker {
                     None
                 };
                 let chain = activity::lineage(&snapshot.current, targets, pid);
+                if hint.is_none() && alerts::unusual(kind, resource) {
+                    view.alerts.discovery(
+                        at,
+                        ordinal,
+                        application::label(target).unwrap_or(agent),
+                        kind,
+                        resource,
+                        &chain,
+                    );
+                }
                 let family = if kind == "outside" && hint.is_none() {
                     view.replay.family(snapshot, &chain)
                 } else {

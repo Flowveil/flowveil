@@ -1269,15 +1269,40 @@ mountViewer(({ zh, tr, previous }) => {
   monitorHealth(data.health);
   const controls = data.controls;
   let updating = false;
+  const canChange =
+    controls && live && window === window.top && location.protocol === "file:";
+  async function submitControl(button, action, refresh) {
+    if (updating) return;
+    updating = true;
+    $("language")
+      .querySelectorAll("button")
+      .forEach((b) => (b.disabled = true));
+    button.disabled = true;
+    try {
+      const response = await fetch(
+        "http://127.0.0.1:" + controls.port + "/rule",
+        {
+          method: "POST",
+          credentials: "omit",
+          referrerPolicy: "no-referrer",
+          redirect: "error",
+          body: controls.nonce + " " + action,
+          signal: AbortSignal.timeout(5000),
+        },
+      );
+      if (response.status !== 204) throw new Error();
+      refresh();
+    } catch {
+      button.textContent = tr("Not confirmed · Reload to check");
+    } finally {
+      updating = false;
+      $("language")
+        .querySelectorAll("button")
+        .forEach((b) => (b.disabled = false));
+    }
+  }
   function trustButton(id, refresh) {
-    if (
-      !id ||
-      !controls ||
-      !live ||
-      window !== window.top ||
-      location.protocol !== "file:"
-    )
-      return null;
+    if (!id || !canChange) return null;
     const revoke = Object.hasOwn(controls.rules, id);
     const button = text(
       "button",
@@ -1287,39 +1312,12 @@ mountViewer(({ zh, tr, previous }) => {
     button.title = revoke
       ? tr("Resume future collection")
       : tr("Exclude only this executable and exact path from future samples");
-    button.onclick = async () => {
-      if (updating) return;
-      updating = true;
-      $("language")
-        .querySelectorAll("button")
-        .forEach((b) => (b.disabled = true));
-      button.disabled = true;
-      try {
-        const action = revoke ? "undo" : "trust";
-        const response = await fetch(
-          "http://127.0.0.1:" + controls.port + "/rule",
-          {
-            method: "POST",
-            credentials: "omit",
-            referrerPolicy: "no-referrer",
-            redirect: "error",
-            body: controls.nonce + " " + action + " " + id,
-            signal: AbortSignal.timeout(5000),
-          },
-        );
-        if (response.status !== 204) throw new Error();
+    button.onclick = () =>
+      submitControl(button, (revoke ? "undo " : "trust ") + id, () => {
         if (revoke) delete controls.rules[id];
         else controls.rules[id] = Date.now();
         refresh();
-      } catch {
-        button.textContent = tr("Not confirmed · Reload to check");
-      } finally {
-        updating = false;
-        $("language")
-          .querySelectorAll("button")
-          .forEach((b) => (b.disabled = false));
-      }
-    };
+      });
     return button;
   }
   // Sensitive observations never enter routine groups.
@@ -1978,6 +1976,16 @@ mountViewer(({ zh, tr, previous }) => {
     previous: previous.page,
     live,
   });
+  const alerts = mountAlerts({
+    data,
+    zh,
+    $,
+    text,
+    chainText,
+    previous: previous.alerts,
+    submit: canChange ? submitControl : null,
+    live,
+  });
   const shown = (id) => $(id).getClientRects().length > 0;
   let timer;
   if (live || (data.state && remaining > 0))
@@ -2010,6 +2018,7 @@ mountViewer(({ zh, tr, previous }) => {
       selection: selected,
       frozen,
       review: reviewState,
+      alerts: alerts?.(),
       replay: replay?.dispose(),
       audit: audit?.(),
       repetition: repetition?.(),

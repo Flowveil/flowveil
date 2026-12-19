@@ -141,6 +141,7 @@ function watchFixture(root, repository) {
       "locale.js",
       "zh-CN.js",
       "navigation.js",
+      "alerts.js",
       "resources.js",
       "tasks.js",
       "repetition.js",
@@ -224,6 +225,38 @@ function watchFixture(root, repository) {
     frame.review = {
       ...previous,
       usage,
+      alerts: {
+        notifications: { enabled: true, submitted: 1, failed: 0, limited: 2 },
+        items: [
+          "peer",
+          "sensitive",
+          "outside",
+          "repeat",
+          "burst",
+          "cpu",
+          "memory",
+          "linked",
+        ].map((kind, index) => ({
+          kind,
+          id: index + 1,
+          at,
+          last: at,
+          agent: 1,
+          name: "Agent A",
+          high: !["peer", "outside", "repeat"].includes(kind),
+          count: 2,
+          samples:
+            kind === "peer"
+              ? ["192.0.2.1:443"]
+              : ["/demo/" + "a".repeat(120) + "<test>"],
+          chain: [
+            ["agent", 101],
+            ["helper", 102],
+          ],
+          value: 120,
+          threshold: 100,
+        })),
+      },
       activity: { ...previous.activity, traces: [], matches: 0, linked: 0 },
       replay: { total: events.length, events },
     };
@@ -633,6 +666,39 @@ async function checkViews(page, open) {
     );
   }
   await page.setViewportSize({ width: 1280, height: 960 });
+  await page.locator('#overview-links [href="#alerts"]').click();
+  const findings = page.locator(".alert-card");
+  const tabs = page.locator(".alert-tabs button");
+  assert.equal(await findings.count(), 5);
+  assert.match(await findings.first().innerText(), /Sensitive path open/);
+  assert.equal(await findings.first().locator("button").count(), 1);
+  await page.locator("#alert-center > button").click();
+  assert.equal(await findings.count(), 8);
+  assert.equal(await findings.locator("test").count(), 0);
+  await findings.first().locator("button").click();
+  await findings
+    .filter({ hasText: "Unfamiliar TCP peer" })
+    .locator("button")
+    .last()
+    .click();
+  assert.equal(await tabs.nth(0).innerText(), "Open · 6");
+  await tabs.nth(1).click();
+  assert.equal(await findings.count(), 4);
+  await language(page, "zh-CN");
+  assert.match(await page.locator("#alert-center").innerText(), /持续高负载/);
+  await page.reload();
+  assert.equal(await findings.count(), 4);
+  assert.equal(await tabs.nth(2).innerText(), "已核查 · 1");
+  await tabs.nth(2).click();
+  await findings.first().locator("button").click();
+  await tabs.nth(3).click();
+  assert.match(await findings.first().innerText(), /192.0.2.1:443/);
+  await findings.first().locator("button").click();
+  await tabs.first().click();
+  assert.equal(await tabs.first().innerText(), "待核查 · 8");
+  await findings.first().locator("a").click();
+  assert.equal(await page.locator("body").getAttribute("data-view"), "files");
+  await language(page, "en");
   await open("yesterday.html");
   assert.match(await tasks.innerText(), /No activity retained/);
   await page.locator("#task-filter").selectOption("all");

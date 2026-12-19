@@ -2116,3 +2116,121 @@ button.resource-row:is(:hover, [aria-pressed="true"]) {
     gap: 6px;
   }
 }
+
+#alert-center {
+  margin: 26px 0;
+  overflow-wrap: anywhere;
+}
+.alert-top,
+.alert-delivery,
+.alert-actions,
+.alert-tabs,
+.alert-card-head {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.alert-top {
+  justify-content: space-between;
+}
+.alert-tabs {
+  margin: 16px 0;
+  gap: 6px;
+}
+#alert-center button {
+  font-size: 13px;
+  padding: 7px 12px;
+}
+.alert-tabs button[aria-pressed="true"] {
+  background: #292340;
+  border-color: #7668d6;
+  color: #ebe6ff;
+}
+.alert-delivery,
+.alert-foot,
+.alert-card small,
+.alert-card time,
+.alert-info p {
+  font-size: 13px;
+  color: var(--gray);
+}
+.alert-delivery small,
+#overview-links .urgent b {
+  color: #ffb292;
+}
+.alert-card {
+  padding: 19px 24px;
+  border-inline-start: 3px solid #9481fa;
+}
+.alert-card + .alert-card {
+  border-top: 1px solid var(--line);
+}
+.alert-card.severe {
+  border-inline-start-color: #ff9468;
+}
+.alert-card-head span {
+  font-size: 12px;
+  background: #252037;
+  color: #c7baff;
+  padding: 2px 9px;
+  border-radius: 5px;
+}
+.severe .alert-card-head span {
+  color: #ffbe99;
+  background: #382521;
+}
+.alert-card-head time {
+  margin-left: auto;
+}
+.alert-card-head b {
+  font-size: 17px;
+}
+.alert-card p {
+  color: #c5c5d0;
+  font-size: 14px;
+  margin: 7px 0;
+}
+.alert-card code,
+.alert-info code {
+  display: block;
+  font: 12px/1.8 var(--mono);
+  color: #a6b8dc;
+  white-space: pre-wrap;
+}
+.alert-card .alert-advice {
+  color: #ebebf1;
+}
+.alert-actions {
+  margin-top: 12px;
+}
+.alert-actions a {
+  font-size: 14px;
+  color: #bdafff;
+  margin-right: auto;
+}
+.alert-info summary {
+  font-size: 14px;
+  color: var(--violet);
+  padding: 0;
+}
+.alert-info p {
+  margin: 8px 0;
+}
+#alert-center > button {
+  margin-top: 10px;
+}
+@media (max-width: 620px) {
+  .alert-card {
+    padding: 14px;
+  }
+  .alert-card-head time {
+    width: 100%;
+  }
+  .alert-actions a {
+    width: 100%;
+  }
+  .alert-tabs {
+    gap: 5px;
+  }
+}

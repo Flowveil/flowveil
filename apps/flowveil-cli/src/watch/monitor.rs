@@ -20,6 +20,13 @@ pub struct Monitor {
     action: Action,
 }
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Delivery {
+    On,
+    Off,
+    Test,
+}
+
 #[derive(Subcommand)]
 enum Action {
     /// Follow all instances of these executables, including future launches.
@@ -42,6 +49,9 @@ enum Action {
         allowlist: Option<PathBuf>,
         #[arg(long, help = "Workspace directory. Repeat to include additional roots")]
         workspace: Vec<PathBuf>,
+        /// Send rate-limited, redacted high-priority macOS notifications.
+        #[arg(long)]
+        notify: bool,
         /// Compare workspace file metadata while a target is active.
         #[arg(long, requires = "workspace")]
         audit_workspace: bool,
@@ -74,6 +84,13 @@ enum Action {
         #[arg(long)]
         output: PathBuf,
     },
+    /// Change desktop notifications for this run or send a test.
+    Notifications {
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(value_enum)]
+        mode: Delivery,
+    },
     /// Suspend process and file sampling.
     Pause {
         #[arg(long)]
@@ -94,6 +111,14 @@ enum Action {
 impl Monitor {
     pub fn run(self, limits: InputLimits) -> Result<()> {
         match self.action {
+            Action::Notifications { output, mode } => request(
+                &output,
+                match mode {
+                    Delivery::On => b'+',
+                    Delivery::Off => b'-',
+                    Delivery::Test => b't',
+                },
+            ),
             Action::Status { output } => request(&output, b'?'),
             Action::Pause { output } => request(&output, b'p'),
             Action::Resume { output } => request(&output, b'r'),
@@ -105,6 +130,7 @@ impl Monitor {
                 allowlist,
                 workspace,
                 audit_workspace,
+                notify,
                 sensitive_path,
                 baseline,
                 daily_store,
@@ -173,6 +199,14 @@ impl Monitor {
                     baseline.as_deref(),
                     sensitive_path,
                 )?);
+                worker
+                    .tracker
+                    .as_mut()
+                    .unwrap()
+                    .view
+                    .alerts
+                    .notifications
+                    .enabled = notify;
                 if let Some(path) = daily_store {
                     worker.tracker.as_mut().unwrap().journal = daily::Journal::open(path)?;
                 }
@@ -337,6 +371,7 @@ impl Worker {
                 );
             }
             if let Some(audit) = &mut self.audit {
+                let before = audit.total();
                 audit.observe(
                     at,
                     &next,
@@ -345,6 +380,7 @@ impl Worker {
                     &self.rules,
                     t,
                 );
+                t.view.alerts.workspace(at, audit.delta(before));
             }
             t.observe(
                 &next,
@@ -416,6 +452,9 @@ impl Worker {
         let mut last_write = Instant::now();
         let mut next = Instant::now() + Duration::from_secs(2);
         loop {
+            if let Some(t) = &mut self.tracker {
+                t.view.alerts.notifications.poll();
+            }
             if Instant::now() >= next {
                 if std::fs::symlink_metadata(SOCKET)?.ino() != inode {
                     return Err("control socket changed".into());
@@ -434,8 +473,8 @@ impl Worker {
                 }
                 next = Instant::now() + Duration::from_secs(2);
             }
-            if let (Some(trust), Some(tracker)) = (&mut self.trust, &self.tracker) {
-                if trust.poll(|id| tracker.eligible(id)) {
+            if let (Some(trust), Some(tracker)) = (&mut self.trust, &mut self.tracker) {
+                if trust.poll(tracker) {
                     self.publish(&dashboard)?;
                     last_write = Instant::now();
                 }
@@ -455,6 +494,15 @@ impl Worker {
                 continue;
             }
             match cmd[0] {
+                action @ (b'+' | b'-' | b't') => {
+                    if let Some(t) = &mut self.tracker {
+                        let reply = t.view.alerts.notifications.control(action);
+                        self.publish(&dashboard)?;
+                        last_write = Instant::now();
+                        let _ = write!(stream, "{reply}");
+                    }
+                    continue;
+                }
                 b'p' => {
                     self.health
                         .interrupt(chrono::Utc::now().timestamp_millis(), "Manual pause");
