@@ -2,6 +2,7 @@
 "use strict";
 
 function mountAlerts({
+  prompts,
   learn,
   sessions,
   openSession,
@@ -335,6 +336,7 @@ function mountAlerts({
               l(" launches at detection", " 次启动时触发"),
           ),
         );
+        prompts?.alert(evidence, item, 0);
         line.append(evidence);
         if (item.pattern && !offered.has(item.pattern)) {
           const rule = learn.button(item.pattern);
@@ -344,7 +346,10 @@ function mountAlerts({
         row.append(line);
       } else {
         if (item.chain.length) row.append(text("code", chainText(item.chain)));
-        for (const sample of item.samples) row.append(text("code", sample));
+        item.samples.forEach((sample, index) => {
+          row.append(text("code", sample));
+          prompts?.alert(row, item, index);
+        });
       }
     }
     const actions = text("div", "", "alert-actions");

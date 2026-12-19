@@ -64,6 +64,8 @@ Only `--trust-store` enables a loopback port. Use the optional [menu app](#macos
 
 By default the monitor resolves each `--executable` path once at startup and compares
 it with the executable path reported by macOS for the current user's processes.
+For programs launched through a symlink, the monitor also checks the running
+executable image against the configured paths.
 It follows all matching instances and their visible descendants. Matching
 uses paths, so it cannot authenticate a binary or distinguish prompts. Select
 the executable inside an app bundle. A script's process may appear under its
@@ -249,6 +251,33 @@ unlinked. Hooks may be missing or supplied by other local programs. No hook
 event changes an alert or grants trust. The timeline keeps up to 40 turns,
 32 recent tools and 32 replay references per turn. Older observations can
 expire from replay. Task reports and daily summaries omit prompt text.
+
+### Task relevance
+
+In **Alerts**, expand **View prompt** below a file, connection or repeated
+launch. **Activity → Replay → View evidence** offers the same lookup for
+individual observations. **Open in timeline** highlights that observation
+in its turn. With metadata only or a withheld preview, **View turn details**
+shows the available context without the prompt text. Capture must have been
+enabled when the agent submitted the prompt. Earlier chats cannot be recovered.
+
+Lookup uses the observation time, process chain and resource to find a
+retained replay event and its existing prompt link. For grouped findings
+only the latest sample has a timestamp. A sensitive file and a later TCP
+peer are checked separately. Aggregate resource alerts have no individual
+prompt link. Even a process tree match is an estimate.
+
+In **Sessions → Prompt timeline**, expand a turn and choose **Review only**
+to focus on weak matches, sensitive paths and new non-loopback TCP peers
+observed in the same process within 30 seconds of a sensitive file.
+This sequence cannot establish a transfer. A file named in the prompt
+can still trigger a sensitive path warning.
+
+The dashboard compares the retained preview with filenames, the task folder
+or workspace, tool names and process observations. It recognizes common
+English and Chinese task words. Without a preview or with timing alone,
+task relevance stays unknown and sensitive observations remain visible.
+These local rules use no model calls, grant no permissions and never block actions.
 
 ### Task scope
 

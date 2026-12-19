@@ -373,6 +373,8 @@ impl Dashboard {
                 "\n",
                 include_str!("report/resources.js"),
                 "\n",
+                include_str!("report/relevance.js"),
+                "\n",
                 include_str!("report/sessions.js"),
                 "\n",
                 include_str!("report/scope.js"),

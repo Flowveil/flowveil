@@ -75,6 +75,8 @@ jobs:
           node-version: '22'
       - name: Build the Rust CLI
         run: cargo +stable build -p flowveil --locked
+      - name: Check local task relevance rules
+        run: node tools/test-relevance.cjs
       - name: Install isolated browser test tools
         run: |
           npm install --prefix "$RUNNER_TEMP/flowveil-browser-tools" --ignore-scripts --no-audit --no-fund playwright@1.65.0

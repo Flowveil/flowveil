@@ -519,14 +519,38 @@ impl Worker {
 
     fn sample(&mut self) -> Result<Snapshot> {
         let current = processes(self.limits.max_bytes)?;
-        let selected = self
+        let mut selected = self
             .selected
             .resolve(&self.targets, self.follow_releases, &current);
-        let roots = current
-            .iter()
-            .filter_map(|(&id, p)| selected.paths.contains(&p.executable).then_some(id))
-            .collect();
+        // ps may retain a launch symlink, while configured targets are canonical.
+        // Use the running image, not the present destination of a mutable link.
+        let mut aliases = BTreeMap::new();
+        let mut roots = BTreeSet::new();
+        for (&id, p) in &current {
+            if selected.paths.contains(&p.executable) {
+                roots.insert(id);
+            } else if let Some(path) =
+                executable_path(id).filter(|path| selected.paths.contains(path))
+            {
+                aliases.insert(id, path);
+                roots.insert(id);
+            }
+        }
         let mut next = snapshot(current, &roots, &self.rules, self.limits)?;
+        if !aliases.is_empty() {
+            for (pid, path) in aliases {
+                if executable_path(pid).as_ref() != Some(&path) {
+                    return Err("selected executable changed during sampling".into());
+                }
+                next.current.get_mut(&pid).unwrap().executable = path;
+            }
+            // The descriptor parser already applied exclusions for the launch name.
+            next.files
+                .retain(|(pid, path)| !self.rules.excludes(&next.current[pid].executable, path));
+            selected = self
+                .selected
+                .resolve(&self.targets, self.follow_releases, &next.current);
+        }
         if let (Some(trust), Some(tracker)) = (&self.trust, &self.tracker) {
             next.files.retain(|(pid, path)| {
                 tracker.protected(path)

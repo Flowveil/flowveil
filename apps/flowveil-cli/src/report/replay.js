@@ -97,6 +97,7 @@ function explainActivity(events, routineFolder, loopback) {
 }
 
 function mountReplay({
+  prompts,
   review,
   zh,
   tr,
@@ -330,6 +331,7 @@ function mountReplay({
           text("small", chainText(e.chain)),
         );
         if (e.listener) li.append(text("small", listenerLabel(e.listener, zh)));
+        prompts?.replay(li, e);
         list.append(li);
       }
     }

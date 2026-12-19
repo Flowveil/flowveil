@@ -73,6 +73,8 @@ fn background_monitor_tracks_restarts_and_obeys_controls() {
     // A dedicated copy of this test executable runs only the fixture below.
     let agent = root.join("fixture  agent");
     std::fs::copy(std::env::current_exe().unwrap(), &agent).unwrap();
+    let launcher = root.join("agent-link");
+    std::os::unix::fs::symlink(&agent, &launcher).unwrap();
     let skip = root.join("excluded.txt");
     let keep = root.join("visible.txt");
     let workspace = root.join("workspace");
@@ -151,7 +153,7 @@ fn background_monitor_tracks_restarts_and_obeys_controls() {
         let started = status()["task"]["started"].as_i64().unwrap();
         assert!(!control("task-start").status.success());
         for attempt in 0..2 {
-            let mut child = Command::new(&agent)
+            let mut child = Command::new(if attempt == 0 { &launcher } else { &agent })
                 .args(["--exact", "monitor_fixture"])
                 .env("FLOWVEIL_TEST_FILES", &root)
                 .spawn()

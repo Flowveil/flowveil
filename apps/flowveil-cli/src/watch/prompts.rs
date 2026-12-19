@@ -27,7 +27,9 @@ impl Agent {
     fn matches(self, process: &Process) -> bool {
         match self {
             Self::Codex => process.name().eq_ignore_ascii_case("codex"),
-            Self::Claude => process.name().eq_ignore_ascii_case("claude"),
+            Self::Claude => ["claude", "claude.exe"]
+                .iter()
+                .any(|n| process.name().eq_ignore_ascii_case(n)),
         }
     }
 }

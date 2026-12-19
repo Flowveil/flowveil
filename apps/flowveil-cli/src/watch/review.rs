@@ -271,6 +271,8 @@ impl Tracker {
             snapshot,
             previous,
             replay::Context {
+                task: view.task.as_ref().filter(|task| task.ended.is_none()),
+                activity: &view.activity,
                 targets,
                 owners: &owners,
                 listeners: &view.listeners,

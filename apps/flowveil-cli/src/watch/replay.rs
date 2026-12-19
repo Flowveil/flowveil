@@ -36,6 +36,10 @@ impl Window {
 
 #[derive(Serialize)]
 struct Event {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    boundary: Option<&'static str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    after_sensitive: bool,
     id: u64,
     group: u64,
     task: u64,
@@ -64,6 +68,8 @@ pub(super) struct Log {
 }
 
 pub(super) struct Context<'a> {
+    pub task: Option<&'a scope::Task>,
+    pub activity: &'a activity::Activity,
     pub targets: &'a BTreeSet<String>,
     pub listeners: &'a network::Listeners,
     pub owners: &'a BTreeMap<u32, u32>,
@@ -231,6 +237,16 @@ impl Log {
                 self.events.pop_front();
             }
             self.events.push_back(Event {
+                // Freeze the folder comparison now. Starting another task must
+                // not change the meaning of earlier observations.
+                boundary: if matches!(kind, "file" | "workspace" | "outside") {
+                    ctx.task.map(|task| task.boundary(resource)).or_else(|| {
+                        (kind == "outside" && scope::cache(resource)).then_some("cache")
+                    })
+                } else {
+                    None
+                },
+                after_sensitive: kind == "peer" && ctx.activity.after_sensitive(at, pid, resource),
                 id: self.total,
                 group,
                 task,
@@ -377,6 +393,8 @@ mod tests {
             s,
             old,
             Context {
+                task: Some(&scope::Task::new("/other".into(), 0)),
+                activity: &activity::Activity::default(),
                 targets: &BTreeSet::from(["/opt/agent".into()]),
                 listeners: &network::Listeners::default(),
                 owners: &BTreeMap::from([(10, 10), (11, 10), (12, 10), (13, 10)]),
@@ -398,6 +416,7 @@ mod tests {
         assert_eq!(e[1].group, e[2].group);
         assert_ne!(e[1].group, e[3].group);
         assert_eq!(e[4].kind, "workspace");
+        assert_eq!(e[4].boundary, Some("outside"));
         let group = e[4].group;
         step(&mut log, 4001, &s, Some(&s));
         assert_eq!(log.total, 5);

@@ -143,6 +143,7 @@ function watchFixture(root, repository) {
       "navigation.js",
       "alerts.js",
       "resources.js",
+      "relevance.js",
       "sessions.js",
       "scope.js",
       "tasks.js",
@@ -355,6 +356,17 @@ function watchFixture(root, repository) {
       ],
     };
     write("sessions.html");
+    frame.review.replay.events.push(
+      {
+        ...file,
+        id: 45,
+        resource: "/other/controller.rs",
+        boundary: "outside",
+      },
+      { ...file, id: 46, resource: "/demo/.env", hint: "Environment file" },
+      { ...file, id: 47, resource: "/demo/theme.css" },
+      { ...peer, id: 48, after_sensitive: true },
+    );
     frame.review.prompts = {
       mode: "preview",
       unmatched: 1,
@@ -365,13 +377,17 @@ function watchFixture(root, repository) {
           session_number: 1,
           at: at - 14500,
           ended: at + 1000,
-          preview: "Check <test> " + "x".repeat(100),
+          preview: "Check <test> theme.css " + "x".repeat(100),
           tools: [
             { name: "Bash", at: at - 10000, exact: true, result: "returned" },
           ],
           links: [
             [42, "process"],
             [43, "time"],
+            [45, "process"],
+            [46, "process"],
+            [47, "process"],
+            [48, "process"],
             [9, "time"],
           ],
         },
@@ -387,6 +403,26 @@ function watchFixture(root, repository) {
         },
       ],
     };
+    frame.review.alerts.items = [
+      {
+        ...repeat,
+        id: 12,
+        kind: "sensitive",
+        task: undefined,
+        high: true,
+        last: file.at,
+        at: file.at,
+        samples: ["/demo/.env"],
+      },
+      {
+        ...repeat,
+        id: 13,
+        kind: "outside",
+        task: undefined,
+        last: file.at + 1,
+        samples: ["/other/controller.rs"],
+      },
+    ];
     write("prompts.html");
     delete frame.changes;
     frame.review = previous;
@@ -848,12 +884,37 @@ async function checkSessions(page, open) {
   await language(page, "en");
   await view(page, "sessions");
   const panel = page.locator("#prompts");
+  await view(page, "alerts");
+  const origin = page.locator(".alert-card .prompt-origin");
+  assert.equal(await origin.count(), 1);
+  assert.match(await origin.innerText(), /View prompt/);
+  await origin.locator("summary").click();
+  assert.match(await origin.innerText(), /Check <test>/);
+  assert.equal(await origin.locator("test").count(), 0);
+  assert.match(
+    await page.locator(".prompt-missing:visible").first().innerText(),
+    /No unique/,
+  );
+  await origin.locator("button").click();
+  assert.match(
+    await panel.locator(".prompt-selected").innerText(),
+    /demo\/\.env/,
+  );
+  await panel.locator("summary").first().click();
   assert.match(await panel.innerText(), /Check <test>/);
   assert.equal(await panel.locator("test").count(), 0);
   await panel.locator("summary").first().click();
   assert.match(await panel.innerText(), /Turn ID/);
   assert.match(await panel.innerText(), /\/demo\/a.txt/);
+  assert.match(await panel.innerText(), /Task match/);
+  assert.match(await panel.innerText(), /High priority/);
+  assert.equal(await panel.locator(".prompt-review").innerText(), "Review 3");
+  await panel.locator(".prompt-filter").click();
+  assert.equal(await panel.locator(".prompt-step:visible").count(), 3);
+  await panel.locator(".prompt-filter").click();
   await language(page, "zh-CN");
+  assert.match(await panel.innerText(), /相关性较低/);
+  assert.match(await panel.innerText(), /核对敏感路径/);
   assert.match(await panel.innerText(), /仅时间接近/);
   assert.match(await panel.innerText(), /进程链/);
   await page.setViewportSize({ width: 375, height: 844 });
@@ -863,8 +924,13 @@ async function checkSessions(page, open) {
     ),
   );
   await page.setViewportSize({ width: 1280, height: 960 });
-  await panel.locator("button").first().click();
+  await panel.locator(".prompt-step button").first().click();
   assert(await page.locator("#replay-body").isVisible());
+  const fromReplay = page.locator("#replay-events .prompt-origin").first();
+  await fromReplay.locator("summary").click();
+  assert.match(await fromReplay.innerText(), /查看当时的提示词/);
+  await fromReplay.locator("button").click();
+  assert(await panel.locator(".prompt-selected").isVisible());
   await open("sessions.html");
   await language(page, "en");
   await view(page, "alerts");

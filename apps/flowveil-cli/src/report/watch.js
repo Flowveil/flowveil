@@ -1906,9 +1906,14 @@ mountViewer(({ zh, tr, previous }) => {
       loopback,
       previous: previous.audit,
     });
+  const prompts = promptLookup(data.review, zh, text, time, (id) => {
+    pages?.go("sessions");
+    sessions.openPrompt(id);
+  });
   const replay =
     data.review &&
     mountReplay({
+      prompts,
       review: data.review,
       zh,
       tr,
@@ -2007,6 +2012,7 @@ mountViewer(({ zh, tr, previous }) => {
     live,
   });
   const alerts = mountAlerts({
+    prompts,
     learn,
     sessions,
     openSession,

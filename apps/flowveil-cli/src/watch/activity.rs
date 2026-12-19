@@ -57,6 +57,17 @@ pub(super) struct Activity {
 }
 
 impl Activity {
+    pub fn after_sensitive(&self, at: i64, pid: u32, peer: &str) -> bool {
+        alerts::external(peer)
+            && self.traces.iter().any(|trace| {
+                trace.pid == pid
+                    && trace
+                        .peer
+                        .as_ref()
+                        .is_some_and(|(when, addr)| *when == at && addr == peer)
+            })
+    }
+
     pub fn sensitive(&self, index: usize) -> bool {
         self.current
             .binary_search_by_key(&index, |&(i, _)| i)
@@ -232,6 +243,9 @@ mod tests {
         a.observe(&u, Some(&t), &targets, &[], 4000);
         assert_eq!(a.matches, 1);
         assert_eq!(a.linked, 1);
+        assert!(a.after_sensitive(4000, 3, "192.0.2.4:443"));
+        assert!(!a.after_sensitive(4000, 2, "192.0.2.4:443"));
+        assert!(!a.after_sensitive(6000, 3, "192.0.2.4:443"));
         let trace = &a.traces[0];
         assert_eq!(trace.peer, Some((4000, "192.0.2.4:443".into())));
         assert_eq!(

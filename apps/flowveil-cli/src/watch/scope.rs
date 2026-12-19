@@ -48,7 +48,7 @@ pub(super) struct Task {
 
 // Only conventional cache locations get this hint. In particular, another
 // checkout in a temporary directory is still outside the chosen workspace.
-fn cache(path: &str) -> bool {
+pub(super) fn cache(path: &str) -> bool {
     if path.starts_with("/Library/Caches/") {
         return true;
     }
@@ -70,6 +70,15 @@ fn cache(path: &str) -> bool {
 }
 
 impl Task {
+    pub fn boundary(&self, path: &str) -> &'static str {
+        if Path::new(path).starts_with(&self.workspace) {
+            "inside"
+        } else if cache(path) {
+            "cache"
+        } else {
+            "outside"
+        }
+    }
     pub fn identify(&mut self, p: &Process) {
         let name = application::label(&p.executable).unwrap_or_else(|| p.name());
         self.agents.entry(name.into()).or_default();
@@ -194,12 +203,12 @@ impl Task {
                 self.pending.push_front(row.clone());
                 self.pending.truncate(64);
                 self.sensitive.record(row);
-            } else if Path::new(path).starts_with(&self.workspace) {
-                self.inside.record(row);
-            } else if cache(path) {
-                self.routine.record(row);
             } else {
-                self.outside.record(row);
+                match self.boundary(path) {
+                    "inside" => self.inside.record(row),
+                    "cache" => self.routine.record(row),
+                    _ => self.outside.record(row),
+                }
             }
         }
     }

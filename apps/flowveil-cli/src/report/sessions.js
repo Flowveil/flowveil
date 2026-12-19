@@ -533,6 +533,22 @@ function mountSessions({
   return {
     busy,
     links,
+    openPrompt(id) {
+      const panel = $("prompts");
+      const step = panel.querySelector('[data-observation="' + id + '"]');
+      if (!step) return;
+      const row = step.closest("details");
+      row.open = true;
+      if (step.closest(".flagged-only") && !step.classList.contains("flagged"))
+        row.querySelector(".prompt-filter").click();
+      panel
+        .querySelector(".prompt-selected")
+        ?.classList.remove("prompt-selected");
+      step.classList.add("prompt-selected");
+      step.tabIndex = -1;
+      step.focus({ preventScroll: true });
+      step.scrollIntoView({ block: "center" });
+    },
     has: (key) => byTask.has(key),
     open(key) {
       app.value = "";
@@ -596,8 +612,8 @@ function mountPrompts({ timeline, log, zh, $, text, chainText, openActivity }) {
       text(
         "p",
         l(
-          "Tool calls come from agent hooks. Nearby file and network activity is estimated and cannot establish intent.",
-          "工具调用来自 Agent 钩子。文件和网络活动为推测关联，无法据此判断意图。",
+          "Task relevance compares the preview with tool names and observed activity using local rules. A match cannot prove intent or permission.",
+          "任务相关性由本地规则比对提示词预览、工具名和观测记录。匹配结果不能证明意图或授权。",
         ),
         "session-hint",
       ),
@@ -633,6 +649,15 @@ function mountPrompts({ timeline, log, zh, $, text, chainText, openActivity }) {
       .map(([id, basis]) => ({ event: events.get(id), basis }))
       .filter((x) => x.event)
       .map((x) => ({ ...x, at: x.event.at }));
+    const entries = [...tools, ...signals]
+      .sort((a, b) => a.at - b.at)
+      .map((step) => ({
+        ...step,
+        assessment: assessRelevance(t.preview, step, zh),
+      }));
+    const needsReview = ({ assessment }) =>
+      ["priority", "review", "weak"].includes(assessment.level);
+    const flagged = entries.filter(needsReview);
     info.append(
       text(
         "small",
@@ -658,12 +683,36 @@ function mountPrompts({ timeline, log, zh, $, text, chainText, openActivity }) {
           signals.length,
       ),
     );
+    if (flagged.length) {
+      const count = text(
+        "span",
+        l("Review ", "待核对 ") + flagged.length,
+        "prompt-review",
+      );
+      title.append(count);
+    }
     row.append(title);
     const steps = text("div", "", "prompt-steps");
-    for (const { at, event, basis, tool } of [...tools, ...signals].sort(
-      (a, b) => a.at - b.at,
-    )) {
+    if (flagged.length && flagged.length < entries.length) {
+      const filter = text(
+        "button",
+        l("Review only", "只看待核对项"),
+        "quiet prompt-filter",
+      );
+      filter.setAttribute("aria-pressed", "false");
+      filter.onclick = () => {
+        const on = steps.classList.toggle("flagged-only");
+        filter.setAttribute("aria-pressed", String(on));
+        filter.textContent = on
+          ? l("Show all", "显示全部")
+          : l("Review only", "只看待核对项");
+      };
+      steps.append(filter);
+    }
+    for (const step of entries) {
+      const { at, event, basis, tool, assessment } = step;
       const item = text("div", "", "prompt-step");
+      if (needsReview(step)) item.classList.add("flagged");
       const kind = tool
         ? tool.exact
           ? l("Turn ID", "轮次 ID 匹配")
@@ -690,6 +739,7 @@ function mountPrompts({ timeline, log, zh, $, text, chainText, openActivity }) {
               ? l("Process", "进程")
               : l("Open file", "文件处于打开状态");
         const button = text("button", l("Replay", "回放"), "quiet");
+        item.dataset.observation = event.id;
         button.onclick = () => openActivity(event.group);
         body.append(
           text("small", kind + " · " + chainText(event.chain)),
@@ -698,6 +748,13 @@ function mountPrompts({ timeline, log, zh, $, text, chainText, openActivity }) {
         item.append(body, button);
       }
       if (tool) item.append(body);
+      const note = text("div", "", "relevance");
+      note.dataset.level = assessment.level;
+      note.append(
+        text("strong", assessment.label),
+        text("span", assessment.reason),
+      );
+      body.append(note);
       steps.append(item);
     }
     if (!tools.length)
