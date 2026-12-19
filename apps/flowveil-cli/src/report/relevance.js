@@ -23,7 +23,7 @@ function assessRelevance(preview, { event, tool, basis }, zh = false) {
       "The same process had a sensitive file open and gained a non-loopback TCP peer within 30 seconds. This does not establish a transfer.",
       "同一进程打开敏感路径后 30 秒内出现非回环 TCP 连接。仅凭先后顺序无法确认传输了文件。",
     );
-  if (event?.hint)
+  if (event?.hint || tool?.file?.sensitive)
     return result(
       "review",
       "A sensitive path rule matched. Check whether this task needed the file.",
@@ -70,6 +70,23 @@ function assessRelevance(preview, { event, tool, basis }, zh = false) {
   const docs = /\b(?:documentation|docs?|readme|markdown)\b|文档|说明书/.test(
     p,
   );
+  if (tool?.file) {
+    const name = tool.file.path.split("/").pop().toLowerCase();
+    if (
+      name.includes(".") &&
+      p.split(/[^a-z0-9._-]+/).some((word) => word.replace(/\.$/, "") === name)
+    )
+      return result(
+        "related",
+        "The prompt names the same file as the tool. Its directory may differ.",
+        "提示词和工具提到了相同的文件名，目录可能不同。",
+      );
+    return result(
+      "unknown",
+      "The preview does not explicitly name this target. Check the tool request.",
+      "预览中未明确提及这个文件名，请核对工具请求。",
+    );
+  }
   if (tool) {
     const name = tool.name.toLowerCase();
     if (read && ["read", "grep", "glob", "filesearch"].includes(name))
@@ -196,6 +213,12 @@ function assessRelevance(preview, { event, tool, basis }, zh = false) {
   );
 }
 
+// A tool position is local to this immutable dashboard snapshot. Keep its
+// navigation key distinct from numeric replay IDs.
+function hookStepId(turn, index) {
+  return "hook-" + turn.number + "-" + index;
+}
+
 // Resolve individual observations, never the whole session or nearest prompt.
 // A grouped finding has a timestamp for its latest sample only. Linked alerts
 // also retain the elapsed time between the file observation and TCP peer.
@@ -268,8 +291,12 @@ function promptLookup(review, zh, text, time, openTurn) {
       turn.preview && !turn.redacted
         ? l("View prompt", "查看当时的提示词")
         : l("View turn details", "查看轮次信息");
-    const label =
-      basis === "process"
+    const paired = turn.tools.find(
+      (tool) => tool.file?.observation === event.id,
+    );
+    const label = paired
+      ? l("Hook + OS sample", "Hook 与系统采样一致")
+      : basis === "process"
         ? l("Process tree · estimate", "进程链 · 推测")
         : l("Time only · estimate", "仅时间接近 · 推测");
     const button = text(
@@ -296,6 +323,9 @@ function promptLookup(review, zh, text, time, openTurn) {
     parent.append(box);
   }
   return {
+    openTool(turn, index) {
+      openTurn(hookStepId(turn, index));
+    },
     alert(parent, item, i) {
       if (!i || item.kind === "linked") append(parent, index.find(item, i));
     },

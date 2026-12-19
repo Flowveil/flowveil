@@ -74,7 +74,7 @@ pub(super) struct Tracker {
     store: BaselineStore,
     ordinals: BTreeMap<String, usize>,
     next_ordinal: usize,
-    sensitive: Vec<PathBuf>,
+    pub(super) sensitive: Vec<PathBuf>,
     pub view: Review,
     pub journal: daily::Journal,
 }

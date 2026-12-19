@@ -2596,3 +2596,26 @@ body[data-view="alerts"] .unread-banner {display:none;}
   .unread-banner span:empty {display:none;}
   .unread-banner span {grid-column:1; margin-left:16px;}
 }
+
+.file-coverage, .file-coverage span, .hook-files > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+.file-coverage {margin: 10px 0;}
+.file-coverage span, .hook-files {
+  font-size: 13px;
+  background: #1a1825;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.file-coverage span {padding: 6px 12px; color: #c5bedf;}
+.file-coverage b {color: #eeeaff; font-size: 16px;}
+.hook-files {margin: 14px 0; padding: 0 16px;}
+.hook-files summary {color: #ffcd96; padding: 13px 0; cursor: pointer;}
+.hook-files small, .hook-files p {color: #c5bedf;}
+.hook-files p {margin: 0 0 12px;}
+.hook-files > div {border-top: 1px solid var(--line); padding: 12px 0;}
+.hook-files code {flex: 1 1 260px; min-width: 0; white-space: pre-wrap;}
+.paired-process {display: block; margin-top: 5px;}

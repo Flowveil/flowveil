@@ -289,8 +289,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let info =
       mode == "preview"
       ? t(
-        "Up to 160 characters per prompt will be saved in the local dashboard. Automatic masking can miss secrets. Previous reports may retain text.",
-        "本地仪表盘将保存每条提示词的前 160 个字符。自动脱敏可能遗漏隐私，历史报告可能保留原文。")
+        "The local dashboard saves up to 160 characters per prompt and file paths from supported tool requests. Masking may miss secrets. Archived reports can retain both.",
+        "本地仪表盘会保存每条提示词的前 160 个字符和支持的工具请求中的文件路径。脱敏可能遗漏隐私，历史报告可能保留这些内容。")
       : mode == "metadata"
         ? t("Record tool names and timing without prompt text.", "只记录工具名和时间，不保存提示词原文。")
         : t(

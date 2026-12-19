@@ -109,3 +109,19 @@ assert(!index([file], [a, { ...a, number: 3 }]).find(latest, 0));
 assert(!index([{ ...file, baseline: true }]).find(latest, 0));
 assert(!index([]).find(latest, 0));
 console.log("Reverse prompt checks passed");
+
+check(
+  "review",
+  { tool: { name: "Read", file: { path: "/demo/.env", sensitive: true } } },
+  "",
+);
+check(
+  "related",
+  { tool: { name: "Bash", file: { path: "/demo/theme.css" } } },
+  "Inspect theme.css",
+);
+check(
+  "unknown",
+  { tool: { name: "Bash", file: { path: "/demo/other.css" } } },
+  "Inspect theme.css",
+);

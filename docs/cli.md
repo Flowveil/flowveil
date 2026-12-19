@@ -202,8 +202,8 @@ The optional adapters for [Codex](https://developers.openai.com/codex/hooks/)
 and [Claude Code](https://code.claude.com/docs/en/hooks) listen for new hook
 events. They do not read conversation files. All installed user-level hooks
 can send events from **any project** to this monitor, including sessions
-outside the task folder. File exclusions apply to sampled files. They do
-not filter words or paths in user prompts.
+outside the task folder. File exclusions apply to sampled files and to extracted
+tool paths. They do not filter words or paths in user prompts.
 
 1. For Codex, choose **Connect Codex…** in the macOS menu. Install the
    Flowveil hooks if prompted. The panel can add Flowveil labels to an
@@ -224,9 +224,10 @@ not filter words or paths in user prompts.
    focus. It never grants trust. If verification is unavailable, inspect
    `/hooks` in the agent you use. A project or custom agent home may differ.
 4. In **Prompt timeline**, choose **Metadata only** to retain tool names,
-   times and local session numbers. **Include prompt previews** also stores a short excerpt in the
-   dashboard. Flowveil withholds likely private text using keyword and
-   pattern checks. This can miss secrets or hide ordinary text.
+   times and local session numbers. **Include prompt previews** also stores
+   up to 160 characters per prompt and selected file paths in the dashboard.
+   Keyword and pattern checks can miss secrets or hide ordinary prompt text.
+   File paths are visible in full and can reveal private information.
 5. Submit a new prompt in a new session. Open **Sessions → Prompt timeline** and expand its
    row. Use **Replay** to inspect the original process chain and observation.
 
@@ -246,8 +247,9 @@ exec /absolute/path/flowveil monitor hook --agent codex --output /absolute/path/
 ```
 
 The helper consumes up to 1 MiB of hook JSON on stdin. It sends selected
-fields over the monitor's local socket and emits no decision. Tool inputs,
-tool outputs and assistant replies are omitted. For an existing monitor,
+fields over the monitor's local socket and emits no decision. Only preview
+mode extracts the file target described below from tool inputs. Raw commands,
+file contents, tool outputs and assistant replies are omitted. For an existing monitor,
 select the mode with `flowveil monitor prompts metadata --output captures/menu`
 or replace `metadata` with `preview` or `off`.
 
@@ -264,6 +266,36 @@ unlinked. Hooks may be missing or supplied by other local programs. No hook
 event changes an alert or grants trust. The timeline keeps up to 40 turns,
 32 recent tools and 32 replay references per turn. Older observations can
 expire from replay. Task reports and daily summaries omit prompt text.
+
+#### Short-lived file requests
+
+**Sessions → Prompt timeline** compares file requests with sampled open
+paths locally, without calling a model. Counts include requested, returned
+and failed calls. The same path can appear in several requests.
+
+- **Hook only** means the tool named a file and there was no matching sample.
+  A fast open can fall between samples. A tool may also fail or never run.
+- **Hook + OS sample** means a new open path matched the same monitored
+  process tree and one outstanding request within ten seconds. The path
+  must match exactly, before the return, failure or end hook arrives.
+  A matching descriptor cannot establish which operation opened the file
+  or whether it read or wrote any bytes.
+
+**Alerts → Sensitive paths · Hook only** lists returned requests for sensitive
+targets without a matching sample. **View in timeline** jumps to that step.
+These entries stay separate from unread counts, desktop notifications,
+file observations and network correlation. They expire with the timeline.
+
+The adapter accepts a literal `file_path` from `Read`, `Edit`, `MultiEdit`
+and `Write`, or a single simple path in a Bash `cat`, `head` or `tail` command.
+It skips compound commands, shell expansion and parent directory traversal.
+Relative paths need an absolute working directory. Paths are compared by
+spelling, without resolving symlinks. The monitor must have sampled the hook
+parent as a selected agent. A matching startup exclusion for any executable
+suppresses the tool path. Exact trust rules are checked for sampled processes
+and the corresponding standard utilities. A missing path can also mean
+the operation was unsupported, the agent had just started or the hook
+was missing. These counts cannot measure overall capture coverage.
 
 ### Task relevance
 

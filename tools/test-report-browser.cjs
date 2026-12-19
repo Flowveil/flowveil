@@ -424,6 +424,32 @@ function watchFixture(root, repository) {
       },
     ];
     write("prompts.html");
+    const tool = {
+      name: "Read",
+      at: at - 12000,
+      exact: true,
+      result: "returned",
+    };
+    const target = {
+      path: "/demo/private.key",
+      sensitive: true,
+      observation: null,
+    };
+    frame.review.prompts.turns[0].tools = [
+      { ...tool, file: target },
+      { ...tool, file: { ...target, path: "/demo/.env", observation: 46 } },
+      {
+        ...tool,
+        file: { ...target, path: "/demo/failed.key" },
+        result: "failed",
+      },
+      { ...tool, file: { ...target, path: "/demo/pending.key" }, result: null },
+      {
+        ...tool,
+        file: { ...target, path: "/demo/theme.css", sensitive: false },
+      },
+    ];
+    write("hook-files.html");
     delete frame.changes;
     frame.review = previous;
     delete frame.targets;
@@ -901,6 +927,31 @@ async function checkViews(page, open) {
 }
 
 async function checkSessions(page, open) {
+  await open("hook-files.html");
+  await language(page, "en");
+  await view(page, "alerts");
+  const hookFiles = page.locator(".hook-files");
+  assert.match(await hookFiles.innerText(), /Sensitive paths · Hook only · 1/);
+  assert.equal(await hookFiles.locator("button").count(), 1);
+  await hookFiles.locator("button").click();
+  assert.equal(
+    await page.locator("#prompts [data-observation='46']").count(),
+    1,
+  );
+  assert.equal(await page.locator("#prompts .paired-process").count(), 1);
+  const selected = page.locator("#prompts .prompt-selected");
+  assert.match(await selected.innerText(), /private.key/);
+  assert.match(await selected.innerText(), /Hook only/);
+  assert.match(await page.locator("#prompts").innerText(), /Hook \+ OS sample/);
+  await language(page, "zh-CN");
+  await view(page, "alerts");
+  assert.match(await hookFiles.innerText(), /敏感路径 · 仅 Hook · 1/);
+  await hookFiles.locator("button").click();
+  assert.match(await selected.innerText(), /仅 Hook/);
+  assert.match(
+    await page.locator("#prompts").innerText(),
+    /Hook 与系统采样一致/,
+  );
   await open("prompts.html");
   await language(page, "en");
   await view(page, "sessions");

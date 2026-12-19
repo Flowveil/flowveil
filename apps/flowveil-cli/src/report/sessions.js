@@ -630,6 +630,47 @@ function mountPrompts({ timeline, log, zh, $, text, chainText, openActivity }) {
       ),
     );
   if (!timeline.turns.length) return;
+  const files = timeline.turns.flatMap((t) =>
+    t.tools.filter((tool) => tool.file),
+  );
+  if (files.length) {
+    const paired = files.filter((tool) => tool.file.observation != null).length;
+    const stats = text("div", "", "file-coverage");
+    for (const [label, count] of [
+      [l("Tool file targets", "工具指定文件"), files.length],
+      [l("Hook + OS sample", "Hook 与系统采样一致"), paired],
+      [l("Hook only", "仅 Hook"), files.length - paired],
+    ]) {
+      const metric = text("span", label);
+      metric.append(text("b", count));
+      stats.append(metric);
+    }
+    box.append(
+      stats,
+      text(
+        "p",
+        l(
+          "Counts include pending and failed requests. Fast opens can fall between samples. Even a matching open path cannot confirm a read or write.",
+          "按工具请求次数统计，含待返回和失败的请求。短暂打开可能落在两次采样之间。即使系统看到文件打开，也无法确认读写。",
+        ),
+        "session-hint",
+      ),
+    );
+  } else if (
+    timeline.mode === "preview" &&
+    timeline.turns.some((t) => t.tools.length)
+  ) {
+    box.append(
+      text(
+        "p",
+        l(
+          "No tool paths retained. Flowveil needs a sampled agent and a supported single-file request. Excluded paths and complex commands are skipped.",
+          "尚未保留工具路径。需要先采样到 Agent，并收到支持的单文件请求。白名单路径和复杂命令会跳过。",
+        ),
+        "session-hint",
+      ),
+    );
+  }
   const events = new Map(log.events.map((e) => [e.id, e]));
   const list = text("div", "", "list");
   box.append(list);
@@ -644,16 +685,31 @@ function mountPrompts({ timeline, log, zh, $, text, chainText, openActivity }) {
           "可能含有隐私信息，已隐藏预览",
         )
       : t.preview || l("Prompt text not saved", "未保存提示词内容");
-    const tools = t.tools.map((tool) => ({ at: tool.at, tool }));
+    const tools = t.tools.map((tool, index) => ({ at: tool.at, tool, index }));
     const signals = t.links
       .map(([id, basis]) => ({ event: events.get(id), basis }))
       .filter((x) => x.event)
       .map((x) => ({ ...x, at: x.event.at }));
-    const entries = [...tools, ...signals]
+    // A paired sample is displayed on its tool step so a single sensitive
+    // target is counted once and replay still links to the precise step.
+    const pairedIds = new Set(tools.map(({ tool }) => tool.file?.observation));
+    const entries = [
+      ...tools,
+      ...signals.filter(({ event }) => !pairedIds.has(event.id)),
+    ]
       .sort((a, b) => a.at - b.at)
       .map((step) => ({
         ...step,
-        assessment: assessRelevance(t.preview, step, zh),
+        assessment: assessRelevance(
+          t.preview,
+          events.has(step.tool?.file?.observation)
+            ? {
+                event: events.get(step.tool.file.observation),
+                basis: "process",
+              }
+            : step,
+          zh,
+        ),
       }));
     const needsReview = ({ assessment }) =>
       ["priority", "review", "weak"].includes(assessment.level);
@@ -731,6 +787,47 @@ function mountPrompts({ timeline, log, zh, $, text, chainText, openActivity }) {
               ? l(" · failed", " · 失败")
               : l(" · requested", " · 已请求");
         body.append(text("b", tool.name), text("small", status));
+        if (tool.file) {
+          item.dataset.observation = hookStepId(t, step.index);
+          const paired = tool.file.observation != null;
+          const source = paired
+            ? l("Hook + OS sample", "Hook 与系统采样一致")
+            : l("Hook only", "仅 Hook");
+          const origin =
+            tool.name === "Bash"
+              ? l("Command operand", "命令指定路径")
+              : l("Tool target", "工具指定路径");
+          body.append(
+            text("code", tool.file.path),
+            text(
+              "small",
+              source + " · " + origin,
+              paired ? "exact" : "estimate",
+            ),
+          );
+          const observed = events.get(tool.file.observation);
+          if (observed) {
+            item.dataset.observation = observed.id;
+            body.append(
+              text(
+                "small",
+                stamp(observed.at) + " · " + chainText(observed.chain),
+                "paired-process",
+              ),
+            );
+            const replay = text("button", l("Replay", "回放"), "quiet");
+            replay.onclick = () => openActivity(observed.group);
+            item.append(body, replay);
+          } else if (paired) {
+            body.append(
+              text(
+                "small",
+                l("Replay expired", "原始回放已过期"),
+                "paired-process",
+              ),
+            );
+          }
+        }
       } else {
         const kind =
           event.kind === "peer"
@@ -747,7 +844,7 @@ function mountPrompts({ timeline, log, zh, $, text, chainText, openActivity }) {
         );
         item.append(body, button);
       }
-      if (tool) item.append(body);
+      if (!body.parentNode) item.append(body);
       const note = text("div", "", "relevance");
       note.dataset.level = assessment.level;
       note.append(

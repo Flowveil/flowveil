@@ -98,7 +98,9 @@ impl Log {
                 .get(root)
                 .filter(|p| targets.contains(&p.executable))
             {
-                prompts.link(event.at, event.id, *root, owner);
+                let path = matches!(event.kind, "file" | "workspace" | "outside")
+                    .then_some(event.resource.as_str());
+                prompts.link(event.at, event.id, *root, owner, path);
             }
         }
     }

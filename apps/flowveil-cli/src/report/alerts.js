@@ -202,6 +202,62 @@ function mountAlerts({
     storage = text("small", "");
   top.append(text("h2", l("Alert center", "告警中心")), status);
   panel.append(top, tabs, list, more, foot, storage);
+  // Hook-only paths have no descriptor evidence. They must not participate
+  // in alert grouping, read state, notifications or persistent exclusions.
+  const targets = [];
+  if (prompts) {
+    for (const turn of data.review.prompts.turns)
+      turn.tools.forEach((tool, index) => {
+        if (
+          tool.result === "returned" &&
+          tool.file?.sensitive &&
+          tool.file.observation == null
+        )
+          targets.push({ turn, tool, index });
+      });
+  }
+  if (targets.length) {
+    const box = text("details", "", "hook-files");
+    box.open = targets.length <= 3;
+    box.append(
+      text(
+        "summary",
+        l("Sensitive paths · Hook only · ", "敏感路径 · 仅 Hook · ") +
+          targets.length,
+      ),
+      text(
+        "p",
+        l(
+          "These tools returned without a matching open file in OS samples. A return cannot confirm file access. These entries do not count as unread alerts.",
+          "工具已返回，系统采样未匹配到打开的文件。无法确认是否读写，不计入未读告警。",
+        ),
+      ),
+    );
+    targets.sort((a, b) => b.tool.at - a.tool.at);
+    for (const { turn, tool, index } of targets) {
+      const row = text("div", "");
+      const button = text(
+        "button",
+        l("View in timeline ↗", "定位到时间线 ↗"),
+        "quiet",
+      );
+      button.onclick = () => prompts.openTool(turn, index);
+      row.append(
+        text(
+          "small",
+          date(tool.at) +
+            " · " +
+            (turn.agent === "codex" ? "Codex" : "Claude Code") +
+            " · " +
+            tool.name,
+        ),
+        text("code", tool.file.path),
+        button,
+      );
+      box.append(row);
+    }
+    top.after(box);
+  }
   function delivery() {
     status.replaceChildren(
       text(
@@ -572,6 +628,9 @@ function mountAlerts({
       (groups.high.length
         ? l(" · High ", " · 高优先级 ") + groups.high.length
         : "");
+    if (targets.length)
+      shortcut.querySelector("b").textContent +=
+        l(" · Hook only ", " · 仅 Hook ") + targets.length;
     shortcut.classList.toggle("urgent", !!groups.high.length);
     shortcut.onclick = () => {
       tab = "open";

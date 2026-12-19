@@ -19,6 +19,7 @@ on activity the operating system observed.
 | What did I ask when this happened? | In **Alerts**, choose **View prompt** beside an observation. With [prompt previews](docs/cli.md#task-relevance) enabled, you can compare the request with the file or connection and see how they were linked. |
 | Which prompt requested this tool? | Choose **Connect Codex** or set up Claude Code in [Prompt timeline](docs/cli.md#prompt-timeline). Expand a turn in Sessions to see calls and nearby activity. |
 | Did a task reach outside its project? | Choose **Start task…** in the macOS menu, select a folder and review newly observed open files by agent. |
+| What if a file was opened between samples? | [Prompt timeline](docs/cli.md#prompt-timeline) shows supported tools’ target paths and whether a matching file appeared in an OS sample. |
 | Which activity deserves a closer look? | Open Alerts for a reason, the observations behind it and a suggested check. |
 | What changed in my project? | Compare file sizes and timestamps, see additions and removals, and check which monitored processes had the same path open. |
 | Why is the agent connecting to localhost? | Look up the listening program behind an observed loopback endpoint and spot possible proxies. |
@@ -353,7 +354,8 @@ The programs you monitor retain their own network access.
   affect future output. A sensitive-path rule cannot recover an excluded event.
 - **Choose prompt visibility.** Prompt collection starts off. Metadata mode
   records tool names and timing. Preview mode can save up to 160 characters
-  of each new prompt in local HTML. Masking can miss sensitive text.
+  of each new prompt and selected tool file paths in local HTML. File names
+  can reveal private information. Masking can miss sensitive text.
 - **Keep recordings private.** The OS collectors omit chat history, command
   arguments, file contents, and network payloads. Reports can still reveal
   file paths, process identities, and network addresses. Keep raw captures

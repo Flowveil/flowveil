@@ -397,8 +397,8 @@ final class CodexPanel: NSObject, NSWindowDelegate {
       explain(
         t("Choose what to save", "选择采集内容"),
         t(
-          "Codex approved Flowveil. Enable previews to compare new prompts with activity. You can also choose Metadata only in the Prompt timeline menu.",
-          "Codex 已授权 Flowveil。开启预览后即可对照新提示词与活动。也可在「提示词时间线」菜单中选择「仅元数据」。"))
+          "Codex approved Flowveil. Enable previews to compare new prompts with tool paths and sampled activity. You can also choose Metadata only in the Prompt timeline menu.",
+          "Codex 已授权 Flowveil。开启预览后可对照新提示词、工具指定路径和系统采样。也可在「提示词时间线」菜单中选择「仅元数据」。"))
       offer(t("Enable previews…", "开启提示词预览…")) { [weak self] in
         self?.enable()
         self?.panel.close()

@@ -12,7 +12,9 @@ use std::os::unix::net::UnixStream;
 pub enum Mode {
     #[default]
     Off,
+    /// Keep timing and tool names only.
     Metadata,
+    /// Also save masked prompt excerpts and supported tool file paths.
     Preview,
 }
 
@@ -51,6 +53,8 @@ struct Signal {
     turn: Option<String>,
     kind: Kind,
     tool: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
     call: Option<String>,
     preview: Option<String>,
     redacted: bool,
@@ -111,6 +115,127 @@ fn excerpt(text: &str) -> Option<String> {
     Some(result)
 }
 
+// Extract one literal operand without invoking a shell, resolving symlinks or
+// retaining the command. Reject ambiguous syntax instead of guessing.
+fn shell_operand(command: &str) -> Option<&str> {
+    if command.chars().any(char::is_control) {
+        return None;
+    }
+    let (program, args) = command.trim().split_once(' ')?;
+    if !matches!(
+        program,
+        "cat" | "/bin/cat" | "head" | "/usr/bin/head" | "tail" | "/usr/bin/tail"
+    ) {
+        return None;
+    }
+    let args = args.trim_start();
+    let arg = args.strip_prefix("-- ").unwrap_or(args).trim_start();
+    let operand = match arg.chars().next()? {
+        q @ ('\'' | '"') => arg.strip_prefix(q)?.strip_suffix(q)?,
+        _ if arg.contains(char::is_whitespace) => return None,
+        _ => arg,
+    };
+    (!operand.starts_with('-')
+        && operand
+            .chars()
+            .all(|c| c.is_alphanumeric() || " ./_-".contains(c)))
+    .then_some(operand)
+}
+
+fn file_path(raw: &serde_json::Value) -> Option<String> {
+    let input = raw.get("tool_input")?;
+    let operand = match raw.get("tool_name")?.as_str()? {
+        "Read" | "Edit" | "MultiEdit" | "Write" => input.get("file_path")?.as_str()?,
+        "Bash" => shell_operand(input.get("command")?.as_str()?)?,
+        _ => return None,
+    };
+    if operand.trim().is_empty()
+        || operand.starts_with('~')
+        || operand.ends_with('/')
+        || operand.contains("://")
+    {
+        return None;
+    }
+    let mut path = PathBuf::from(operand);
+    if path.is_relative() {
+        let cwd = input.get("workdir").or_else(|| raw.get("cwd"))?.as_str()?;
+        path = PathBuf::from(cwd).join(path);
+    }
+    let normalized: PathBuf = path.components().collect();
+    let path = normalized.to_str()?;
+    valid_target(path).then(|| path.to_owned())
+}
+
+fn valid_target(path: &str) -> bool {
+    path.len() <= 1024
+        && path.starts_with('/')
+        && !path.contains(char::is_control)
+        && !path[1..]
+            .split('/')
+            .any(|part| matches!(part, "" | "." | ".."))
+}
+
+#[derive(Serialize)]
+struct Target {
+    path: String,
+    sensitive: bool,
+    observation: Option<u64>,
+}
+
+pub(super) struct FilePolicy<'a> {
+    pub rules: &'a FileAllowlist,
+    pub monitored: &'a BTreeSet<String>,
+    pub trust: Option<&'a trust::Controls>,
+    pub sensitive: &'a [PathBuf],
+}
+
+impl FilePolicy<'_> {
+    fn target(&self, e: &Signal, latest: &Snapshot) -> Option<Target> {
+        let path = e.path.as_deref()?;
+        let owner = latest.current.get(&e.parent)?;
+        // A hook cannot identify the eventual descriptor owner. Respect
+        // exclusions even if scoped to another executable in the tree.
+        if e.kind != Kind::PreToolUse
+            || !matches!(
+                e.tool.as_deref(),
+                Some("Read" | "Edit" | "MultiEdit" | "Write" | "Bash")
+            )
+            || !valid_target(path)
+            || !e.agent.matches(owner)
+            || !self.monitored.contains(&owner.executable)
+            || self.rules.excludes_unattributed(path)
+        {
+            return None;
+        }
+        let sensitive =
+            flowveil_detection::assets::asset_hint(std::path::Path::new(path), self.sensitive)
+                .is_some();
+        if !sensitive
+            && self
+                .trust
+                .filter(|c| !c.rules.is_empty())
+                .is_some_and(|controls| {
+                    latest
+                        .current
+                        .values()
+                        .map(|p| p.executable.as_str())
+                        .chain(["/bin/cat", "/usr/bin/head", "/usr/bin/tail"])
+                        .any(|exe| {
+                            trust::exact(exe, path)
+                                .is_some_and(|id| controls.rules.contains_key(&id))
+                        })
+                })
+        {
+            return None;
+        }
+        Some(Target {
+            path: path.to_owned(),
+            sensitive,
+            observation: None,
+        })
+    }
+}
+
 fn parse(raw: &serde_json::Value, agent: Agent, preview: bool) -> Option<Signal> {
     let field = |k: &str| raw.get(k)?.as_str().filter(|s| !s.is_empty());
     let kind: Kind = serde_json::from_value(raw.get("hook_event_name")?.clone()).ok()?;
@@ -122,6 +247,9 @@ fn parse(raw: &serde_json::Value, agent: Agent, preview: bool) -> Option<Signal>
     .map(fingerprint);
     let tool = field("tool_name").map(|s| s.chars().take(80).collect());
     let call = field("tool_use_id").map(fingerprint);
+    let path = (preview && kind == Kind::PreToolUse)
+        .then(|| file_path(raw))
+        .flatten();
     let save = preview && kind == Kind::UserPromptSubmit;
     let preview = if save {
         excerpt(field("prompt")?)
@@ -135,6 +263,7 @@ fn parse(raw: &serde_json::Value, agent: Agent, preview: bool) -> Option<Signal>
         session,
         turn,
         tool,
+        path,
         call,
         redacted: save && preview.is_none(),
         preview,
@@ -175,6 +304,10 @@ struct Tool {
     name: String,
     at: i64,
     exact: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file: Option<Target>,
+    #[serde(skip)]
+    pending: bool,
     result: Option<&'static str>,
     #[serde(skip)]
     call: Option<String>,
@@ -222,7 +355,12 @@ impl Timeline {
             };
         }
     }
-    pub fn receive(&mut self, socket: &mut UnixStream, latest: &Snapshot) -> Result<()> {
+    pub fn receive(
+        &mut self,
+        socket: &mut UnixStream,
+        latest: &Snapshot,
+        files: FilePolicy<'_>,
+    ) -> Result<()> {
         let mode = match self.mode {
             Mode::Off => return Ok(()),
             Mode::Metadata => b'm',
@@ -240,15 +378,17 @@ impl Timeline {
         }
         let mut bytes = vec![0; length];
         socket.read_exact(&mut bytes)?;
-        self.ingest(
-            serde_json::from_slice(&bytes)?,
-            latest,
-            chrono::Utc::now().timestamp_millis(),
-        );
+        let e: Signal = serde_json::from_slice(&bytes)?;
+        let file = if self.mode == Mode::Preview {
+            files.target(&e, latest)
+        } else {
+            None
+        };
+        self.ingest(e, latest, chrono::Utc::now().timestamp_millis(), file);
         Ok(())
     }
 
-    fn ingest(&mut self, e: Signal, latest: &Snapshot, at: i64) {
+    fn ingest(&mut self, e: Signal, latest: &Snapshot, at: i64, file: Option<Target>) {
         if self.mode == Mode::Off {
             return;
         }
@@ -319,8 +459,9 @@ impl Timeline {
             match e.kind {
                 Kind::PostToolUse => existing.result = Some("returned"),
                 Kind::PostToolUseFailure => existing.result = Some("failed"),
-                _ => (),
+                _ => return,
             }
+            existing.pending = false;
             return;
         }
         if e.kind != Kind::PreToolUse {
@@ -330,7 +471,14 @@ impl Timeline {
         let Some(name) = e.tool.filter(|s| s.len() <= 128 && !s.is_empty()) else {
             return;
         };
+        if process.is_some() && turn.process != process {
+            for t in &mut turn.tools {
+                t.pending = false;
+            }
+        }
         turn.tools.push_back(Tool {
+            pending: file.is_some(),
+            file,
             name,
             at,
             exact: e.turn.is_some(),
@@ -349,12 +497,15 @@ impl Timeline {
     pub fn interrupt(&mut self) {
         for t in &mut self.turns {
             t.eligible = false;
+            for tool in &mut t.tools {
+                tool.pending = false;
+            }
         }
     }
 
     // Replay IDs refer only to the already-filtered evidence in this run.
     // Even an exact tool ID is not proof that the tool opened a particular file.
-    pub fn link(&mut self, at: i64, id: u64, root: u32, owner: &Process) {
+    pub fn link(&mut self, at: i64, id: u64, root: u32, owner: &Process, path: Option<&str>) {
         let mut candidates = self.turns.iter_mut().filter(|t| {
             t.eligible
                 && t.agent.matches(owner)
@@ -376,6 +527,19 @@ impl Timeline {
         } else {
             "time"
         };
+        // An observed open descriptor is corroboration only while the same
+        // process has a single matching in-flight request. Never infer a read.
+        if let (Some(path), "process") = (path, basis) {
+            let mut targets = turn
+                .tools
+                .iter_mut()
+                .filter(|t| t.pending && (0..=10_000).contains(&at.saturating_sub(t.at)))
+                .filter_map(|t| t.file.as_mut())
+                .filter(|f| f.path == path);
+            if let Some(target) = targets.next().filter(|_| targets.next().is_none()) {
+                target.observation = Some(id);
+            }
+        }
         turn.links.push_front((id, basis));
         turn.links.truncate(32);
     }
@@ -405,21 +569,21 @@ mod tests {
         let mut latest = Snapshot::default();
         latest.current.insert(7, owner());
         for key in ["A", "B"] {
-            tl.ingest(event("UserPromptSubmit", Some(key)), &latest, 1);
-            tl.ingest(event("PreToolUse", Some(key)), &latest, 2);
+            tl.ingest(event("UserPromptSubmit", Some(key)), &latest, 1, None);
+            tl.ingest(event("PreToolUse", Some(key)), &latest, 2, None);
         }
-        tl.ingest(event("PostToolUse", None), &latest, 3);
-        tl.ingest(event("Stop", Some("C")), &latest, 3);
+        tl.ingest(event("PostToolUse", None), &latest, 3, None);
+        tl.ingest(event("Stop", Some("C")), &latest, 3, None);
         assert_eq!(tl.unmatched, 2);
-        tl.link(5, 11, 7, &owner());
+        tl.link(5, 11, 7, &owner(), None);
         assert!(tl
             .turns
             .iter()
             .all(|t| t.links.is_empty() && t.preview.is_none()));
-        tl.ingest(event("Stop", Some("A")), &latest, 6);
-        tl.ingest(event("PostToolUseFailure", Some("B")), &latest, 6);
+        tl.ingest(event("Stop", Some("A")), &latest, 6, None);
+        tl.ingest(event("PostToolUseFailure", Some("B")), &latest, 6, None);
         assert_eq!(tl.turns[0].tools[0].result, Some("failed"));
-        tl.link(7, 12, 8, &owner());
+        tl.link(7, 12, 8, &owner(), None);
         tl.link(
             8,
             13,
@@ -428,9 +592,10 @@ mod tests {
                 started: "B".into(),
                 ..owner()
             },
+            None,
         );
-        tl.link(9, 14, 7, &owner());
-        tl.link(11_000, 15, 7, &owner());
+        tl.link(9, 14, 7, &owner(), None);
+        tl.link(11_000, 15, 7, &owner(), None);
         assert_eq!(tl.turns[0].links, [(14, "process")]);
         assert_eq!(tl.turns[0].session_number, tl.turns[1].session_number);
     }
@@ -440,11 +605,11 @@ mod tests {
         let mut tl = Timeline::default();
         tl.set(Mode::Metadata);
         let latest = Snapshot::default();
-        tl.ingest(event("UserPromptSubmit", None), &latest, 1);
-        tl.ingest(event("PreToolUse", None), &latest, 2);
-        tl.link(3, 1, 7, &owner());
+        tl.ingest(event("UserPromptSubmit", None), &latest, 1, None);
+        tl.ingest(event("PreToolUse", None), &latest, 2, None);
+        tl.link(3, 1, 7, &owner(), None);
         tl.interrupt();
-        tl.link(4, 2, 7, &owner());
+        tl.link(4, 2, 7, &owner(), None);
         assert!(!tl.turns[0].tools[0].exact);
         assert_eq!(tl.turns[0].links, [(1, "time")]);
     }
@@ -468,10 +633,127 @@ mod tests {
                 event("UserPromptSubmit", Some(&i.to_string())),
                 &Snapshot::default(),
                 i,
+                None,
             );
         }
         assert_eq!(tl.turns.len(), 40);
         tl.set(Mode::Metadata);
         assert!(tl.turns.is_empty());
+    }
+    #[test]
+    fn extract_only_literal_file_targets_in_preview() {
+        let mut input = json!({"session_id":"s", "hook_event_name":"PreToolUse", "cwd":"/work",
+            "tool_name":"Write","tool_input":{"file_path":"./theme.css","content":"private-body"},
+            "tool_response":"private-output"});
+        let signal = |raw: &serde_json::Value, preview| parse(raw, Agent::Codex, preview).unwrap();
+        assert!(signal(&input, false).path.is_none());
+        let event = signal(&input, true);
+        assert_eq!(event.path.as_deref(), Some("/work/theme.css"));
+        assert!(!serde_json::to_string(&event).unwrap().contains("private"));
+        input["tool_name"] = json!("Bash");
+        for cmd in [
+            "cat a b",
+            "cat $HOME/a",
+            "cat a|ls",
+            "cat a\nls",
+            "cat -- -",
+            "cat ../x",
+            "cat *.cfg",
+            "cat https://x",
+            "cat $(pwd)",
+            "cat 'a' 'b'",
+            "echo theme.css",
+            "cat --help",
+        ] {
+            input["tool_input"] = json!({"command":cmd});
+            assert!(signal(&input, true).path.is_none(), "{cmd}");
+        }
+        input["tool_input"] = json!({"command":"/bin/cat -- 'theme light.css'"});
+        assert_eq!(
+            signal(&input, true).path.as_deref(),
+            Some("/work/theme light.css")
+        );
+        input["hook_event_name"] = json!("PostToolUse");
+        assert!(signal(&input, true).path.is_none());
+    }
+
+    #[test]
+    fn target_requires_monitored_parent_and_respects_exclusions() {
+        let mut e = event("PreToolUse", Some("A"));
+        e.path = Some("/work/theme.css".into());
+        let mut snapshot = Snapshot::default();
+        let rules: FileAllowlist = serde_json::from_value(
+            json!({"agents":[{"executable":"other","paths":["/work/*.txt"]}]}),
+        )
+        .unwrap();
+        let mut controls = trust::Controls {
+            port: 0,
+            nonce: String::new(),
+            rules: BTreeMap::new(),
+            expected: BTreeMap::new(),
+        };
+        controls
+            .rules
+            .insert(trust::exact("/bin/claude", "/work/trusted.css").unwrap(), 1);
+        let policy = FilePolicy {
+            rules: &rules,
+            monitored: &BTreeSet::from([owner().executable]),
+            trust: Some(&controls),
+            sensitive: &[PathBuf::from("/work/theme.css")],
+        };
+        assert!(policy.target(&e, &snapshot).is_none());
+        snapshot.current.insert(7, owner());
+        assert!(policy.target(&e, &snapshot).unwrap().sensitive);
+        for path in [
+            "/work/a.txt",
+            "/work/trusted.css",
+            "relative",
+            "/work/../escape",
+        ] {
+            e.path = Some(path.into());
+            assert!(policy.target(&e, &snapshot).is_none());
+        }
+    }
+
+    #[test]
+    fn corroboration_requires_one_open_call_same_process_and_same_path() {
+        let mut tl = Timeline::default();
+        tl.set(Mode::Preview);
+        let mut snapshot = Snapshot::default();
+        snapshot.current.insert(7, owner());
+        tl.ingest(event("UserPromptSubmit", Some("A")), &snapshot, 1, None);
+        let path = "/work/theme.css";
+        let start = |tl: &mut Timeline, call: &str, at| {
+            let mut e = event("PreToolUse", Some("A"));
+            e.call = Some(fingerprint(call));
+            tl.ingest(
+                e,
+                &snapshot,
+                at,
+                Some(Target {
+                    path: path.into(),
+                    sensitive: true,
+                    observation: None,
+                }),
+            );
+        };
+        start(&mut tl, "call", 2);
+        tl.link(3, 1, 7, &owner(), Some("/work/unrelated"));
+        tl.link(3, 2, 8, &owner(), Some(path));
+        tl.link(3, 3, 7, &owner(), None);
+        tl.link(3, 4, 7, &owner(), Some(path));
+        tl.ingest(event("PostToolUse", Some("A")), &snapshot, 4, None);
+        tl.link(5, 5, 7, &owner(), Some(path));
+        start(&mut tl, "B", 6);
+        start(&mut tl, "C", 7);
+        tl.link(8, 6, 7, &owner(), Some(path));
+        let ids: Vec<_> = tl.turns[0]
+            .tools
+            .iter()
+            .map(|t| t.file.as_ref().unwrap().observation)
+            .collect();
+        assert_eq!(ids, [Some(4), None, None]);
+        tl.set(Mode::Metadata);
+        assert!(!serde_json::to_string(&tl).unwrap().contains(path));
     }
 }

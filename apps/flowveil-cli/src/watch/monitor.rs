@@ -772,7 +772,19 @@ impl Worker {
                     if self.state != "Paused" {
                         if let Some(t) = &mut self.tracker {
                             if t.view.prompts.mode != prompts::Mode::Off
-                                && t.view.prompts.receive(&mut stream, &self.latest).is_ok()
+                                && t.view
+                                    .prompts
+                                    .receive(
+                                        &mut stream,
+                                        &self.latest,
+                                        prompts::FilePolicy {
+                                            rules: &self.rules,
+                                            monitored: &self.selected.paths,
+                                            sensitive: &t.sensitive,
+                                            trust: self.trust.as_ref().map(|t| &t.controls),
+                                        },
+                                    )
+                                    .is_ok()
                             {
                                 prompts_dirty = true;
                             }
