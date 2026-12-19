@@ -536,18 +536,7 @@ function mountSessions({
     openPrompt(id) {
       const panel = $("prompts");
       const step = panel.querySelector('[data-observation="' + id + '"]');
-      if (!step) return;
-      const row = step.closest("details");
-      row.open = true;
-      if (step.closest(".flagged-only") && !step.classList.contains("flagged"))
-        row.querySelector(".prompt-filter").click();
-      panel
-        .querySelector(".prompt-selected")
-        ?.classList.remove("prompt-selected");
-      step.classList.add("prompt-selected");
-      step.tabIndex = -1;
-      step.focus({ preventScroll: true });
-      step.scrollIntoView({ block: "center" });
+      selectPromptStep(panel, step);
     },
     has: (key) => byTask.has(key),
     open(key) {
@@ -569,6 +558,19 @@ function mountSessions({
       limit,
     }),
   };
+}
+
+function selectPromptStep(panel, step) {
+  if (!step) return;
+  const row = step.closest("details");
+  row.open = true;
+  if (step.closest(".flagged-only") && !step.classList.contains("flagged"))
+    row.querySelector(".prompt-filter").click();
+  panel.querySelector(".prompt-selected")?.classList.remove("prompt-selected");
+  step.classList.add("prompt-selected");
+  step.tabIndex = -1;
+  step.focus({ preventScroll: true });
+  step.scrollIntoView({ block: "center" });
 }
 
 // Only IDs issued by the agent can tie a tool call to a particular turn.
@@ -728,6 +730,30 @@ function mountPrompts({ timeline, log, zh, $, text, chainText, openActivity }) {
       ),
       text("b", name),
     );
+    const highlight = promptHighlight(entries, zh);
+    const jump = text("button", l("View evidence ↓", "查看依据 ↓"));
+    if (highlight) {
+      const line = text("div", "", "turn-highlight");
+      line.dataset.level = highlight.step.assessment.level;
+      line.append(
+        text("strong", highlight.source),
+        text("span", highlight.message),
+        jump,
+      );
+      info.append(line);
+    } else {
+      info.append(
+        text(
+          "p",
+          t.links.length
+            ? l(
+                "Linked observations have expired.",
+                "关联的观测已超出回放保留范围。",
+              )
+            : l("No linked activity recorded.", "暂无关联的活动记录。"),
+        ),
+      );
+    }
     title.append(
       info,
       text(
@@ -768,6 +794,12 @@ function mountPrompts({ timeline, log, zh, $, text, chainText, openActivity }) {
     for (const step of entries) {
       const { at, event, basis, tool, assessment } = step;
       const item = text("div", "", "prompt-step");
+      if (step === highlight.step) {
+        jump.onclick = (event) => {
+          event.preventDefault();
+          selectPromptStep(box, item);
+        };
+      }
       if (needsReview(step)) item.classList.add("flagged");
       const kind = tool
         ? tool.exact

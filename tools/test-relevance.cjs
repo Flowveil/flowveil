@@ -125,3 +125,110 @@ check(
   { tool: { name: "Bash", file: { path: "/demo/other.css" } } },
   "Inspect theme.css",
 );
+
+// Highlights must point to a single retained step. A time match or a
+// separate file in the same turn must never supply a missing causal link.
+const highlight = vm.runInNewContext(
+  fs.readFileSync(sourceFile, "utf8") + "\nglobalThis.promptHighlight",
+);
+assert.equal(
+  typeof highlight,
+  "function",
+  "A prompt needs a collapsed highlight",
+);
+const assess = (step) => ({
+  ...step,
+  assessment: evaluate("Inspect theme.css", step),
+});
+const toolStep = (result, observation = null) =>
+  assess({
+    tool: {
+      name: "Read",
+      result,
+      exact: true,
+      file: { path: "/private/hidden.key", sensitive: true, observation },
+    },
+  });
+const request = toolStep(null);
+const failure = toolStep("failed");
+const returned = toolStep("returned");
+const paired = toolStep("returned", 42);
+const connection = assess({
+  basis: "process",
+  event: { ...peer, resource: "192.0.2.7:443", after_sensitive: true },
+});
+const first = highlight([paired, connection, failure]);
+assert.equal(first.step, connection);
+assert.match(first.message, /192\.0\.2\.7:443/);
+assert.match(first.message, /30 seconds/);
+assert.doesNotMatch(first.message, /hidden.key|uploaded|sent/);
+assert.equal(highlight([request, failure, returned, paired]).step, paired);
+assert.match(highlight([paired]).source, /Hook \+ OS sample/);
+assert.match(highlight([returned]).source, /Hook only/);
+assert.match(highlight([returned]).message, /returned/);
+assert.match(highlight([failure], true).message, /失败/);
+assert.match(highlight([request], true).message, /未收到结果/);
+for (const step of [request, failure, returned]) {
+  const summary = highlight([step]);
+  assert.match(summary.message, /hidden\.key/);
+  assert.doesNotMatch(summary.message, /opened|was read|\/private/);
+}
+const estimated = assess({ tool: { ...returned.tool, exact: false } });
+assert.match(highlight([estimated]).source, /Session estimate/);
+const nearby = assess({ event: file, basis: "time" });
+assert.match(highlight([nearby]).source, /Time only/);
+assert.match(highlight([nearby], true).source, /仅时间接近/);
+const outside = assess(signal("/other/test.rs", { boundary: "outside" }));
+assert.equal(highlight([outside, request]).step, request);
+assert.match(highlight([outside]).message, /test\.rs.*outside/i);
+assert.match(
+  highlight([assess(signal("/work/theme.css"))]).message,
+  /theme\.css/,
+);
+assert.match(
+  highlight([assess({ tool: { name: "Bash", result: "failed" } })]).message,
+  /failed/,
+);
+assert.equal(highlight([]), undefined);
+
+// A scope or task-type match on a paired OS observation is weaker than
+// an explicit filename match. Do not claim the user named the file.
+const matchedStep = (prompt, boundary = "inside") => ({
+  ...paired,
+  tool: { ...paired.tool, file: { path: "/work/theme.css", observation: 42 } },
+  assessment: evaluate(prompt, signal("/work/theme.css", { boundary })),
+});
+assert.doesNotMatch(
+  highlight([matchedStep("Fix the login page styles")]).message,
+  /in the prompt/,
+);
+assert.match(
+  highlight([matchedStep("Fix theme.css")]).message,
+  /in the prompt/,
+);
+assert.match(
+  highlight([matchedStep("修复界面样式")], true).message,
+  /与任务相关/,
+);
+assert.match(
+  highlight([matchedStep("Fix login styles", "outside")]).message,
+  /outside the task folder/,
+);
+assert.match(highlight([failure], true).message, /请求读取/);
+assert.match(
+  highlight([assess({ tool: { ...returned.tool, name: "Write" } })], true)
+    .message,
+  /请求写入/,
+);
+check("unknown", signal("/work/theme.css"), "检查 /project/模块theme.css");
+check("related", signal("/work/主题.css"), "检查 /project/主题.css");
+const otherTool = {
+  tool: { name: "Read", file: { path: "/other/theme.css" } },
+};
+check("unknown", otherTool, "检查 /project/模块theme.css");
+assert.match(
+  highlight([matchedStep("检查 /project/theme.css")], true).message,
+  /同名.*目录未核实/,
+);
+assert.match(highlight([connection], true).message, /采样.*30 秒/);
+console.log("Prompt highlight checks passed");

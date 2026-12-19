@@ -2619,3 +2619,25 @@ body[data-view="alerts"] .unread-banner {display:none;}
 .hook-files > div {border-top: 1px solid var(--line); padding: 12px 0;}
 .hook-files code {flex: 1 1 260px; min-width: 0; white-space: pre-wrap;}
 .paired-process {display: block; margin-top: 5px;}
+
+#prompts .turn-highlight {
+  margin-top: 6px;
+  font-size: 13px;
+  line-height: 1.7;
+}
+#prompts .turn-highlight strong {
+  font-size: 12px;
+  font-weight: 570;
+  color: #b8b0de;
+}
+#prompts .turn-highlight span { color: #d8d6e5; font-size: inherit; margin: 0 8px; }
+#prompts .turn-highlight button {
+  padding: 2px 4px;
+  color: var(--violet);
+  font-size: inherit;
+  background: transparent;
+  box-shadow: none;
+}
+#prompts .turn-highlight button:hover { text-decoration: underline; }
+#prompts .turn-highlight[data-level="priority"] strong { color: #ff96a4; }
+#prompts .turn-highlight:is([data-level="review"],[data-level="weak"]) strong { color: #ffcd96; }

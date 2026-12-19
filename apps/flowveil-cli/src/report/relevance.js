@@ -12,7 +12,8 @@ function assessRelevance(preview, { event, tool, basis }, zh = false) {
     priority: ["High priority", "优先核查"],
     unknown: ["Unknown", "证据不足"],
   };
-  const result = (level, en, cn) => ({
+  const result = (level, en, cn, match) => ({
+    match,
     level,
     label: label[level][zh ? 1 : 0],
     reason: zh ? cn : en,
@@ -21,7 +22,7 @@ function assessRelevance(preview, { event, tool, basis }, zh = false) {
     return result(
       "priority",
       "The same process had a sensitive file open and gained a non-loopback TCP peer within 30 seconds. This does not establish a transfer.",
-      "同一进程打开敏感路径后 30 秒内出现非回环 TCP 连接。仅凭先后顺序无法确认传输了文件。",
+      "采样发现敏感文件处于打开状态，30 秒内同一进程出现非回环 TCP 连接。仅凭先后顺序无法确认传输了文件。",
     );
   if (event?.hint || tool?.file?.sensitive)
     return result(
@@ -70,16 +71,20 @@ function assessRelevance(preview, { event, tool, basis }, zh = false) {
   const docs = /\b(?:documentation|docs?|readme|markdown)\b|文档|说明书/.test(
     p,
   );
+  // Match whole filename tokens, including non-Latin letters and marks.
+  const mentions = (name) =>
+    name.includes(".") &&
+    p
+      .split(/[^\p{L}\p{M}\p{N}._-]+/u)
+      .some((word) => word.replace(/\.$/, "") === name);
   if (tool?.file) {
     const name = tool.file.path.split("/").pop().toLowerCase();
-    if (
-      name.includes(".") &&
-      p.split(/[^a-z0-9._-]+/).some((word) => word.replace(/\.$/, "") === name)
-    )
+    if (mentions(name))
       return result(
         "related",
-        "The prompt names the same file as the tool. Its directory may differ.",
+        "The filename matches the prompt. The directory may differ.",
         "提示词和工具提到了相同的文件名，目录可能不同。",
+        "filename",
       );
     return result(
       "unknown",
@@ -141,9 +146,7 @@ function assessRelevance(preview, { event, tool, basis }, zh = false) {
       "此记录没有匹配的任务规则。",
     );
 
-  const named =
-    name.includes(".") &&
-    p.split(/[^a-z0-9._-]+/).some((token) => token.replace(/\.$/, "") === name);
+  const named = mentions(name);
   const inside = event.boundary
     ? event.boundary === "inside"
     : event.kind === "workspace";
@@ -180,13 +183,15 @@ function assessRelevance(preview, { event, tool, basis }, zh = false) {
         event.boundary === "outside"
           ? "位于所选任务目录外，预览未提到该文件。"
           : "源码或配置文件位于监控工作区外，请核对用途。",
+        event.boundary === "outside" ? "outside-task" : "outside-workspace",
       );
   }
   if (inside && named)
     return result(
       "related",
-      "The preview names this file and its path is in scope.",
-      "预览明确提到了该文件名，路径也在范围内。",
+      "The filename matches the preview and the observed path is in scope. The directory may differ.",
+      "文件名与预览一致，观测路径在范围内，目录可能不同。",
+      "filename",
     );
   if (inside && ui && /\.(css|scss|sass|less|html|vue|svelte)$/.test(name))
     return result(
@@ -211,6 +216,128 @@ function assessRelevance(preview, { event, tool, basis }, zh = false) {
     "No specific file or task pattern matched.",
     "没有足够的文件名或任务类型线索。",
   );
+}
+
+// Choose one existing step within this turn. Never assemble a story from
+// separate observations or infer an operation from an open descriptor.
+function promptHighlight(entries, zh = false) {
+  const l = (en, cn) => (zh ? cn : en);
+  // Steps are chronological. Prefer the latest of equal priority, and
+  // corroborated evidence when several sensitive paths require review.
+  const sensitive = (s) => s.assessment.level === "review";
+  const step =
+    entries.findLast((s) => s.assessment.level === "priority") ??
+    entries.findLast(
+      (s) => sensitive(s) && s.tool?.file?.observation != null,
+    ) ??
+    entries.findLast((s) => sensitive(s) && s.basis === "process") ??
+    entries.findLast((s) => sensitive(s) && s.tool?.result === "returned") ??
+    entries.findLast(sensitive) ??
+    entries.findLast((s) => s.assessment.level === "weak") ??
+    entries.findLast((s) => s.tool?.result === "failed") ??
+    entries.findLast((s) => s.assessment.level === "related") ??
+    entries.findLast((s) => s.tool?.file) ??
+    entries.findLast((s) => s.assessment.level === "support") ??
+    entries.findLast((s) => s.basis === "process") ??
+    entries.findLast((s) => s.tool) ??
+    entries.at(-1);
+  if (!step) return;
+  const { event, tool, basis, assessment } = step;
+  const basename = (path) => path.split("/").pop();
+  const outside =
+    assessment.match === "outside-task"
+      ? l("outside the task folder", "任务目录外")
+      : l("outside the monitored workspaces", "监控工作区外");
+  if (tool) {
+    const file = tool.file;
+    const evidence =
+      file?.observation != null
+        ? l("Hook + OS sample", "Hook 与系统采样一致")
+        : file
+          ? l("Hook only", "仅 Hook")
+          : "Hook";
+    const source =
+      evidence + (tool.exact ? "" : l(" · Session estimate", " · 会话推测"));
+    const status =
+      tool.result === "failed"
+        ? l("failed", "调用失败")
+        : tool.result === "returned"
+          ? l("returned", "工具已返回")
+          : l("has no recorded result", "未收到结果");
+    if (!file)
+      return {
+        step,
+        source,
+        message: l(
+          `The ${tool.name} call ${status}.`,
+          `${tool.name} · ${status}。`,
+        ),
+      };
+    const name = basename(file.path);
+    let target = l(name, `文件 ${name}`);
+    if (file.sensitive)
+      target = l(`sensitive file ${name}`, `敏感文件 ${name}`);
+    else if (assessment.level === "weak")
+      target = l(`${name} ${outside}`, `${outside}的 ${name}`);
+    else if (assessment.match === "filename")
+      target = l(
+        `${name} (same filename as in the prompt, directory unverified)`,
+        `文件 ${name}（与提示词中的文件同名，目录未核实）`,
+      );
+    else if (assessment.level === "related")
+      target = l(`${name} (task match)`, `与任务相关的 ${name}`);
+    const action =
+      {
+        Read: "请求读取",
+        Write: "请求写入",
+        Edit: "请求编辑",
+        MultiEdit: "请求编辑",
+        Bash: "命令指定了",
+      }[tool.name] || "工具指定了";
+    return {
+      step,
+      source,
+      message: l(
+        `The ${tool.name} request for ${target} ${status}.`,
+        `${action}${target}，${status}。`,
+      ),
+    };
+  }
+  const source =
+    basis === "time"
+      ? l("Time only · estimate", "仅时间接近 · 推测")
+      : l("Process tree · estimate", "进程链 · 推测");
+  const name = basename(event.resource);
+  let message;
+  if (event.kind === "peer") {
+    message = event.after_sensitive
+      ? l(
+          `The same process gained a TCP peer (${event.resource}) within 30 seconds of a sample showing a sensitive file open. Transfer unknown.`,
+          `采样发现敏感文件处于打开状态，30 秒内同一进程出现新连接 ${event.resource}，是否传输数据未知。`,
+        )
+      : l(
+          `A TCP connection with ${event.resource} was observed.`,
+          `系统观测到与 ${event.resource} 的 TCP 连接。`,
+        );
+  } else if (event.hint) {
+    message = l(
+      `The sensitive file ${name} was open.`,
+      `系统采样发现敏感文件 ${name} 处于打开状态。`,
+    );
+  } else if (assessment.level === "weak") {
+    message = l(
+      `${name} was open ${outside}.`,
+      `${outside}的 ${name} 处于打开状态。`,
+    );
+  } else if (["target", "program"].includes(event.kind)) {
+    message = l(
+      `The ${name} process appeared.`,
+      `系统采样发现了 ${name} 进程。`,
+    );
+  } else {
+    message = l(`${name} was open.`, `系统采样发现 ${name} 处于打开状态。`);
+  }
+  return { step, message, source };
 }
 
 // A tool position is local to this immutable dashboard snapshot. Keep its

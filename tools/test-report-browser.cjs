@@ -450,6 +450,30 @@ function watchFixture(root, repository) {
       },
     ];
     write("hook-files.html");
+    // Synthetic turns with no preview, with mixed duplicate evidence and
+    // with an observation already outside the retained window.
+    const [first, secondTurn] = frame.review.prompts.turns;
+    frame.review.prompts.turns = [
+      {
+        ...first,
+        preview: null,
+        links: [[46, "process"]],
+        tools: first.tools.slice(0, 2),
+      },
+      { ...secondTurn, links: [[999, "time"]] },
+      {
+        ...secondTurn,
+        number: 3,
+        tools: [
+          {
+            ...tool,
+            result: "failed",
+            file: { ...target, path: "/demo/<sample>.key" },
+          },
+        ],
+      },
+    ];
+    write("turn-highlights.html");
     delete frame.changes;
     frame.review = previous;
     delete frame.targets;
@@ -927,6 +951,29 @@ async function checkViews(page, open) {
 }
 
 async function checkSessions(page, open) {
+  await open("turn-highlights.html");
+  await language(page, "en");
+  await view(page, "sessions");
+  const turns = page.locator("#prompts details");
+  const first = turns.first();
+  assert.match(await first.innerText(), /Prompt text not saved/);
+  assert.match(await first.innerText(), /Hook \+ OS sample/);
+  assert.match(await first.innerText(), /sensitive file \.env/);
+  assert.equal(await first.locator(".prompt-review").innerText(), "Review 2");
+  await first.locator(".turn-highlight button").click();
+  assert.equal(
+    await first.locator(".prompt-selected").getAttribute("data-observation"),
+    "46",
+  );
+  assert.match(await turns.nth(1).innerText(), /expired/);
+  assert.equal(await turns.nth(1).locator(".turn-highlight").count(), 0);
+  assert.match(await turns.last().innerText(), /<sample>.key failed/);
+  assert.equal(await turns.last().locator("sample").count(), 0);
+  await turns.last().locator(".turn-highlight button").click();
+  assert.match(
+    await turns.last().locator(".prompt-selected").innerText(),
+    /failed/,
+  );
   await open("hook-files.html");
   await language(page, "en");
   await view(page, "alerts");
@@ -956,6 +1003,24 @@ async function checkSessions(page, open) {
   await language(page, "en");
   await view(page, "sessions");
   const panel = page.locator("#prompts");
+  const highlight = panel.locator("summary .turn-highlight");
+  assert.equal(await highlight.count(), 1);
+  assert.equal(await highlight.locator("button").count(), 1);
+  await highlight.locator("span").click();
+  assert.equal(await panel.locator("details[open]").count(), 1);
+  await highlight.locator("span").click();
+  assert.equal(await panel.locator("details[open]").count(), 0);
+  assert.match(await highlight.innerText(), /192\.0\.2\.7:443/);
+  assert.equal(await panel.locator("details[open]").count(), 0);
+  assert.match(
+    await panel.locator("summary").last().innerText(),
+    /No linked activity/,
+  );
+  await highlight.locator("button").press("Enter");
+  assert.equal(await selected.getAttribute("data-observation"), "48");
+  assert(await selected.evaluate((node) => document.activeElement === node));
+  await panel.locator("summary").first().click();
+  assert.equal(await panel.locator("details[open]").count(), 0);
   await view(page, "alerts");
   const origin = page.locator(".alert-card .prompt-origin");
   assert.equal(await origin.count(), 1);
@@ -988,6 +1053,9 @@ async function checkSessions(page, open) {
   assert.match(await panel.innerText(), /相关性较低/);
   assert.match(await panel.innerText(), /核对敏感路径/);
   assert.match(await panel.innerText(), /仅时间接近/);
+  assert.match(await highlight.innerText(), /30 秒/);
+  await highlight.locator("button").click();
+  assert.equal(await selected.getAttribute("data-observation"), "48");
   assert.match(await panel.innerText(), /进程链/);
   await page.setViewportSize({ width: 375, height: 844 });
   assert(

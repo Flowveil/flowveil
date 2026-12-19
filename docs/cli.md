@@ -312,11 +312,19 @@ only the latest sample has a timestamp. A sensitive file and a later TCP
 peer are checked separately. Aggregate resource alerts have no individual
 prompt link. Even a process tree match is an estimate.
 
-In **Sessions → Prompt timeline**, expand a turn and choose **Review only**
-to focus on weak matches, sensitive paths and new non-loopback TCP peers
-observed in the same process within 30 seconds of a sensitive file.
-This sequence cannot establish a transfer. A file named in the prompt
-can still trigger a sensitive path warning.
+In **Sessions → Prompt timeline**, each collapsed turn highlights one
+retained step. Choose **View evidence** to jump to that exact step, or
+expand the turn and choose **Review only** to see all flagged steps.
+The highlight prioritizes a new non-loopback TCP peer on the same process
+within 30 seconds of an open sensitive file, then sensitive paths and
+possible scope mismatches. A time-only link is labeled as an estimate.
+A file named in the prompt can still trigger a sensitive path warning.
+
+The highlight shows tool requests, outcomes and observed activity separately.
+A tool returning cannot establish a successful read or write. An open file
+followed by a connection cannot establish a transfer. Missing or expired
+evidence leaves gaps. Highlights use the existing timeline without changing
+alerts, read status or notifications.
 
 The dashboard compares the retained preview with filenames, the task folder
 or workspace, tool names and process observations. It recognizes common
