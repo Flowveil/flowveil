@@ -462,6 +462,76 @@ function missingPromptSubmission(l) {
   );
 }
 
+// Only the monitor knows which tool was eligible when it sampled the
+// event. A later request or return must never rewrite that explanation.
+function explainAlertLink({ turn, basis, event, id }, at, time, l) {
+  const observation = event?.id ?? id;
+  const reason = turn.alert_reasons?.[observation];
+  const paired = turn.tools.find(
+    (tool) => observation != null && tool.file?.observation === observation,
+  );
+  const tool = reason || paired;
+  const timed = basis === "time";
+  const fallback = timed
+    ? l(
+        "Only the agent name and timing matched. The process could not be verified.",
+        "只匹配到应用名称和时间，无法核实进程。",
+      )
+    : l(
+        "Only one turn matched this process tree and the request window. The trigger is unconfirmed.",
+        "同一进程树中只有这一轮符合时间条件，无法确认触发关系。",
+      );
+  if (!tool || !Number.isFinite(tool.at) || at < tool.at) return fallback;
+  const name = time(tool.at) + " · " + tool.name;
+  const origin = turn.missing_submit
+    ? l(
+        name + " was recorded with this turn ID.",
+        name + " 请求带有该轮次 ID。",
+      )
+    : tool.exact
+      ? l(
+          name + " had the same turn ID as the prompt.",
+          name + " 请求与提示词的轮次 ID 一致。",
+        )
+      : l(
+          name + " matched the only open turn in this session.",
+          name + " 请求按会话匹配到唯一未结束的轮次。",
+        );
+  const delta = at - tool.at;
+  const elapsed =
+    delta < 1000
+      ? l(delta + " ms", delta + " 毫秒")
+      : l((delta / 1000).toFixed(1) + "s", (delta / 1000).toFixed(1) + " 秒");
+  let detail;
+  if (timed)
+    detail = l(
+      "The observation followed " +
+        elapsed +
+        " later. Timing alone cannot confirm the trigger.",
+      elapsed + "后观测到活动，仅凭时间接近无法确认触发关系。",
+    );
+  else if (reason ? reason.kind === "target" : paired)
+    detail = l(
+      elapsed +
+        " later, the OS showed the same path open in the same process tree. Only one outstanding request named that path.",
+      elapsed +
+        "后，系统在同一进程树中发现该路径已打开。未返回的请求中，仅此请求指定了同一路径。",
+    );
+  else if (reason.kind === "outstanding")
+    detail = l(
+      elapsed +
+        " later, the activity appeared in the same process tree. Flowveil had received no result for that call yet.",
+      elapsed + "后，同一进程树出现这次活动，当时尚未收到该工具的返回结果。",
+    );
+  else
+    detail = l(
+      elapsed +
+        " later, the activity appeared in the same process tree, within the 10-second matching window.",
+      elapsed + "后，同一进程树出现这次活动，符合 10 秒内的匹配条件。",
+    );
+  return origin + l(" ", "") + detail;
+}
+
 function promptLookup(review, zh, text, time, openTurn, series) {
   if (!review?.prompts || !review.replay) return;
   const index = indexPromptEvidence(review);
@@ -508,7 +578,7 @@ function promptLookup(review, zh, text, time, openTurn, series) {
         "This happened before the earliest retained turn. Earlier chats cannot be recovered.",
         "这条记录早于当前保留的第一轮对话，无法补录之前的对话。",
       );
-    if (baselines.has(at))
+    if (item.baseline || baselines.has(at))
       return l(
         "Already present in a baseline sample at startup or after a gap. The triggering prompt is unknown.",
         "首次采样或采样恢复时已存在，无法确认由哪条提示词触发。",
@@ -538,7 +608,12 @@ function promptLookup(review, zh, text, time, openTurn, series) {
     );
     return box;
   }
-  function candidateLines(group, candidates, heading) {
+  function candidateLines(group, candidates, heading, at) {
+    // Keep available prompt text ahead of incomplete and withheld turns.
+    const visible = ({ turn }) => Boolean(promptPreview(timeline, turn));
+    candidates = [...candidates].sort(
+      (a, b) => Number(visible(b)) - Number(visible(a)),
+    );
     let parent = group;
     for (const [i, { turn, baseline }] of candidates.entries()) {
       if (i === 2) {
@@ -574,6 +649,22 @@ function promptLookup(review, zh, text, time, openTurn, series) {
       box.append(button);
       parent.append(box);
     }
+    const why = candidates.some((c) => c.baseline)
+      ? l(
+          "Sampling started or resumed at " +
+            time(at) +
+            ". The activity was already present. These turns were open in that process, but the start of the activity was missed.",
+          time(at) +
+            " 开始或恢复采样时，活动已经存在。只能确认这些轮次当时在同一进程中，没看到活动何时开始。",
+        )
+      : l(
+          "These turns were open in the same process at " +
+            time(at) +
+            ". No single tool request could be linked to the observation.",
+          time(at) +
+            " 采样时，这些轮次在同一进程中尚未结束。现有记录无法锁定是哪次工具调用触发了活动。",
+        );
+    group.append(alertExplanation(text, l("Why candidates", "候选依据"), why));
   }
   function sampleTitle(linked, sample, groupNumber, context) {
     if (linked && sample)
@@ -612,14 +703,23 @@ function promptLookup(review, zh, text, time, openTurn, series) {
           .filter(Boolean)
           .join(" · ");
         if (candidates.length) {
-          candidateLines(group, candidates, heading);
+          candidateLines(
+            group,
+            candidates,
+            heading,
+            alertSampleTime(item, sample),
+          );
           continue;
         }
         if (!match) {
           const note = text("div", "", "prompt-missing");
           note.append(
-            text("strong", heading),
-            text("span", missing(item, sample)),
+            text("strong", heading + l(" · Unconfirmed", " · 未确认")),
+            alertExplanation(
+              text,
+              l("Why unconfirmed", "未关联原因"),
+              missing(item, sample),
+            ),
           );
           group.append(note);
           continue;
@@ -628,7 +728,9 @@ function promptLookup(review, zh, text, time, openTurn, series) {
         const box = alertLine(
           turn,
           heading,
-          source(turn, basis, event?.id ?? id),
+          turn.alert_reasons?.[event?.id ?? id]?.kind === "target"
+            ? l("Hook + OS sample", "Hook 与系统采样一致")
+            : source(turn, basis, event?.id ?? id),
         );
         const visible =
           event &&
@@ -643,17 +745,15 @@ function promptLookup(review, zh, text, time, openTurn, series) {
         );
         button.onclick = () =>
           openTurn(visible ? event.id : "turn-" + turn.number);
-        box.append(button);
-        if (event) {
-          const assessment = assessRelevance(
-            promptPreview(timeline, turn),
-            { event, basis },
-            zh,
-          );
-          box.append(
-            text("small", assessment.label + " · " + assessment.reason),
-          );
-        } else {
+        box.append(
+          button,
+          alertExplanation(
+            text,
+            l("Why linked", "关联依据"),
+            explainAlertLink(match, alertSampleTime(item, sample), time, l),
+          ),
+        );
+        if (!event) {
           box.append(
             text(
               "small",
@@ -663,6 +763,16 @@ function promptLookup(review, zh, text, time, openTurn, series) {
               ),
             ),
           );
+        } else {
+          const assessment = assessRelevance(
+            promptPreview(timeline, turn),
+            { event, basis },
+            zh,
+          );
+          if (["weak", "related", "support"].includes(assessment.level))
+            box.append(
+              text("small", assessment.label + " · " + assessment.reason),
+            );
         }
         group.append(box);
       }

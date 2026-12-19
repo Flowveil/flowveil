@@ -17,6 +17,9 @@ pub(super) struct Finding {
     name: String,
     high: bool,
     count: u64,
+    // Applies only to the latest sample in a grouped discovery.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    baseline: bool,
     pub samples: Vec<String>,
     chain: activity::Lineage,
     value: Option<f64>,
@@ -40,6 +43,7 @@ impl Finding {
             name: name.into(),
             high: matches!(kind, "sensitive" | "linked" | "burst" | "cpu" | "memory"),
             count: 1,
+            baseline: false,
             samples: vec![],
             chain: vec![],
             value: None,
@@ -108,13 +112,41 @@ pub fn unusual(kind: &str, resource: &str) -> bool {
 impl Center {
     // Freeze links once, at detection. Never reassign an old finding after
     // new prompts arrive or a change of capture mode resets turn numbers.
-    pub fn link_prompts(&mut self, replay: &replay::Log, prompts: &mut prompts::Timeline) {
+    pub fn link_prompts(
+        &mut self,
+        replay: &replay::Log,
+        prompts: &mut prompts::Timeline,
+        baseline: Option<(&Snapshot, &BTreeSet<String>)>,
+    ) {
         let previous = std::mem::replace(&mut self.linked_through, self.total);
-        if previous == self.total || prompts.mode == prompts::Mode::Off {
+        if previous == self.total {
             return;
         }
-        prompts.retain_alerts(&self.items.iter().map(|f| f.id).collect());
-        for finding in self.items.iter().take_while(|f| f.id > previous) {
+        let capture = prompts.mode != prompts::Mode::Off;
+        if capture {
+            prompts.retain_alerts(&self.items.iter().map(|f| f.id).collect());
+        }
+        for finding in self.items.iter_mut().take_while(|f| f.id > previous) {
+            finding.baseline =
+                baseline.is_some() && matches!(finding.kind, "outside" | "peer" | "sensitive");
+            if !capture {
+                continue;
+            }
+            if let Some((snapshot, targets)) = baseline {
+                // Replay deliberately omits ordinary files and peers on a
+                // baseline. Only the latest discovery has a sampled owner.
+                let Some((_, root)) = finding.chain.first().filter(|_| finding.baseline) else {
+                    continue;
+                };
+                if let Some(owner) = snapshot
+                    .current
+                    .get(root)
+                    .filter(|p| targets.contains(&p.executable))
+                {
+                    prompts.pin_baseline(finding.id, finding.last, *root, owner);
+                }
+                continue;
+            }
             for (index, resource) in finding.samples.iter().enumerate() {
                 let (kind, at) = match (finding.kind, index) {
                     ("linked", 0) => {

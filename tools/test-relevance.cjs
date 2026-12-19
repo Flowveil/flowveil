@@ -320,3 +320,35 @@ assert(!preview(enabled, { ...example, missing_submit: true }));
 assert(!preview({ mode: "metadata" }, example));
 assert(!preview({ mode: "off" }, example));
 console.log("Alert candidate and preview checks passed");
+
+// Explain the recorded request, never the last tool now visible in the turn.
+const explain = vm.runInNewContext(
+  fs.readFileSync(sourceFile, "utf8") + "\nexplainAlertLink",
+);
+const en = (english) => english;
+const cn = (_, chinese) => chinese;
+const clock = (at) => "t" + at;
+const matchWhy = (kind, basis = "process", exact = true) => ({
+  id: 100,
+  basis,
+  turn: {
+    tools: [{ at: 25000, name: "LaterTool" }],
+    alert_reasons: { 100: { name: "Read", at: 2000, exact, kind } },
+  },
+});
+const delayed = explain(matchWhy("outstanding"), 15400, clock, cn);
+assert.match(delayed, /t2000.*Read.*轮次.*13\.4 秒.*未收到/);
+assert.doesNotMatch(delayed, /LaterTool/);
+assert.match(explain(matchWhy("target"), 2220, clock, en), /same path/i);
+assert.match(
+  explain(matchWhy("recent", "process", false), 2600, clock, cn),
+  /会话.*同一进程/,
+);
+const timeOnly = explain(matchWhy("recent", "time"), 2600, clock, en);
+assert.match(timeOnly, /timing alone/i);
+assert.doesNotMatch(timeOnly, /same process/i);
+assert.doesNotMatch(
+  explain({ turn: { tools: [] }, basis: "process" }, 2800, clock, en),
+  /Read|undefined|NaN/,
+);
+console.log("Alert explanation checks passed");

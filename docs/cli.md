@@ -305,15 +305,31 @@ was missing. These counts cannot measure overall capture coverage.
 
 ### Task relevance
 
-In **Alerts**, each card starts with the available prompt preview and
-the basis for the link. **View evidence** jumps to the exact step. If
+Open **Alerts → Unread** and read the newest finding on the card.
+The prompt appears first when a preview is available. Three lines
+explain what Flowveil knows.
+
+- **Why linked** identifies the tool request and the time between that
+  request and the observation. A turn ID connects a request to a prompt.
+  An exact path, process instance or timing can connect the request to
+  the observation with different levels of confidence. **Why candidates**
+  explains why more than one turn might fit or why a gap prevents
+  attribution.
+- **Observed** describes what the system sampled, when it happened and
+  which process was involved. Seeing an open file cannot prove a read.
+- **Why flagged** explains the rule, history comparison or threshold
+  that raised the alert. An alert can fire without any prompt hooks.
+
+**View evidence** jumps to the exact step in the prompt timeline. If
 the step has left the timeline, **View turn** opens the retained turn.
 Individual observations show matched prompts above their evidence.
 **Activity → Replay → View evidence** also offers a prompt lookup.
 
 When an alert is created, Flowveil matches each eligible observation by
 timestamp, process chain and resource. It keeps the alert and observation
-IDs with the turn, without copying the prompt. The link survives the
+IDs with the turn, together with the qualifying tool name, request time
+and match type. This preserves the original reason after later tool
+calls arrive, without copying the prompt. The link survives the
 32-step display limit and replay eviction while both the alert and the
 turn remain. New grouped evidence replaces the previous link. Only the
 latest sample has a timestamp. File and connection observations in a

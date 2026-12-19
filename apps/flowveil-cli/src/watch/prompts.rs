@@ -330,6 +330,9 @@ struct Turn {
     // Finding ID, sample index, observation ID and original link basis.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     alert_links: Vec<(u64, usize, u64, &'static str)>,
+    // The request that qualified this turn for each pinned observation.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    alert_reasons: BTreeMap<u64, ToolReason>,
     // Concurrent turns are context only. Never enter them in the replay links.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     alert_contexts: Vec<(u64, usize, bool)>,
@@ -345,8 +348,18 @@ struct Turn {
     eligible: bool,
 }
 
+// Keep only the already permitted fields, never a command or a raw call ID.
+// A qualifying request explains the estimate, not which tool caused the event.
+#[derive(Serialize, Clone)]
+struct ToolReason {
+    at: i64,
+    name: String,
+    exact: bool,
+    kind: &'static str,
+}
+
 enum Association {
-    Link(u64, &'static str),
+    Link(u64, &'static str, ToolReason),
     Context { numbers: Vec<u64>, baseline: bool },
 }
 
@@ -357,18 +370,30 @@ impl Turn {
             .is_some_and(|(pid, p)| *pid == root && p == owner)
     }
 
-    fn candidate(&self, at: i64, root: u32, owner: &Process) -> bool {
+    fn in_context(&self, at: i64, root: u32, owner: &Process) -> bool {
+        let last = self.tools.back().map_or(self.at, |tool| tool.at);
+        self.ended.is_none()
+            && self.same_process(root, owner)
+            && self.at <= at
+            && (0..=CONTEXT_MS).contains(&at.saturating_sub(last))
+    }
+
+    fn candidate(&self, at: i64, root: u32, owner: &Process) -> Option<(usize, &'static str)> {
         if !self.eligible || !self.agent.matches(owner) {
-            return false;
+            return None;
         }
         let same = self.same_process(root, owner);
         if !same && (self.process.is_some() || self.missing_submit) {
-            return false;
+            return None;
+        }
+        let last = self.tools.back()?;
+        if (0..=RECENT_MS).contains(&at.saturating_sub(last.at)) {
+            return Some((self.tools.len() - 1, "recent"));
         }
         self.tools
-            .back()
-            .is_some_and(|tool| (0..=RECENT_MS).contains(&at.saturating_sub(tool.at)))
-            || (same && self.tools.iter().any(|tool| tool.outstanding(at)))
+            .iter()
+            .rposition(|tool| same && tool.outstanding(at))
+            .map(|i| (i, "outstanding"))
     }
 }
 
@@ -493,6 +518,7 @@ impl Timeline {
                 tools: VecDeque::new(),
                 links: VecDeque::new(),
                 alert_links: Vec::new(),
+                alert_reasons: BTreeMap::new(),
                 alert_contexts: Vec::new(),
                 session: e.session.clone(),
                 key: e.turn.clone(),
@@ -588,9 +614,8 @@ impl Timeline {
             .turns
             .iter()
             .enumerate()
-            .filter(|(_, t)| t.candidate(at, root, owner));
-        let first = candidates.next().map(|(i, _)| i);
-        let unique = first.filter(|_| candidates.next().is_none());
+            .filter_map(|(i, t)| t.candidate(at, root, owner).map(|(j, kind)| (i, j, kind)));
+        let unique = candidates.next().filter(|_| candidates.next().is_none());
         // A literal target can distinguish two concurrent sessions in a shared
         // process. A path shared by multiple calls cannot corroborate either.
         let target = path.and_then(|path| {
@@ -606,7 +631,7 @@ impl Timeline {
                     });
             matches.next().filter(|_| matches.next().is_none())
         });
-        let Some(index) = target.map(|(i, _)| i).or(unique) else {
+        let Some((index, j, kind)) = target.map(|(i, j)| (i, j, "target")).or(unique) else {
             self.context(at, id, root, owner, false);
             return;
         };
@@ -616,15 +641,22 @@ impl Timeline {
         } else {
             "time"
         };
-        if let Some((_, j)) = target {
-            if let Some(file) = &mut turn.tools[j].file {
+        let tool = &mut turn.tools[j];
+        if target.is_some() {
+            if let Some(file) = &mut tool.file {
                 file.observation = Some(id);
             }
         }
+        let reason = ToolReason {
+            at: tool.at,
+            name: tool.name.clone(),
+            exact: tool.exact,
+            kind,
+        };
         turn.links.push_front((id, basis));
         turn.links.truncate(32);
         let number = turn.number;
-        self.remember(id, Association::Link(number, basis));
+        self.remember(id, Association::Link(number, basis, reason));
     }
 
     // Freeze candidates at the sample, before later hooks, stops, or PID
@@ -634,15 +666,19 @@ impl Timeline {
         let numbers: Vec<_> = self
             .turns
             .iter()
-            .filter(|t| t.ended.is_none() && t.same_process(root, owner))
-            .filter(|t| {
-                let last = t.tools.back().map_or(t.at, |tool| tool.at);
-                t.at <= at && (0..=CONTEXT_MS).contains(&at.saturating_sub(last))
-            })
+            .filter(|t| t.in_context(at, root, owner))
             .map(|t| t.number)
             .collect();
         if !numbers.is_empty() {
             self.remember(id, Association::Context { numbers, baseline });
+        }
+    }
+
+    pub fn pin_baseline(&mut self, finding: u64, at: i64, root: u32, owner: &Process) {
+        for turn in &mut self.turns {
+            if turn.in_context(at, root, owner) {
+                turn.alert_contexts.push((finding, 0, true));
+            }
         }
     }
 
@@ -656,15 +692,18 @@ impl Timeline {
     pub fn retain_alerts(&mut self, ids: &BTreeSet<u64>) {
         for turn in &mut self.turns {
             turn.alert_links.retain(|link| ids.contains(&link.0));
+            turn.alert_reasons
+                .retain(|id, _| turn.alert_links.iter().any(|link| link.2 == *id));
             turn.alert_contexts.retain(|link| ids.contains(&link.0));
         }
     }
 
     pub fn pin_alert(&mut self, finding: u64, sample: usize, observation: u64) {
         match self.recent.get(&observation) {
-            Some(Association::Link(number, basis)) => {
+            Some(Association::Link(number, basis, reason)) => {
                 if let Some(turn) = self.turns.iter_mut().find(|t| t.number == *number) {
                     turn.alert_links.push((finding, sample, observation, basis));
+                    turn.alert_reasons.insert(observation, reason.clone());
                 }
             }
             Some(Association::Context { numbers, baseline }) => {
@@ -709,6 +748,42 @@ mod tests {
     }
     fn report(tracker: &review::Tracker) -> serde_json::Value {
         serde_json::to_value(&tracker.view).unwrap()
+    }
+
+    #[test]
+    fn alert_explanation_uses_the_original_request_even_after_new_tools_arrive() {
+        let mut tl = Timeline::default();
+        tl.set(Mode::Preview);
+        tl.ingest(event("UserPromptSubmit", Some("A")), &source(), 1, None);
+        let mut first = event("PreToolUse", Some("A"));
+        first.tool = Some("Bash".into());
+        tl.ingest(first, &source(), 2, None);
+        let mut later = event("PreToolUse", Some("A"));
+        later.call = Some(fingerprint("later"));
+        tl.ingest(later, &source(), 3, None);
+        tl.link(4, 10, 7, &owner(), None);
+        let mut later = event("PostToolUse", Some("A"));
+        later.call = Some(fingerprint("later"));
+        tl.ingest(later, &source(), 5, None);
+        tl.link(25_000, 11, 7, &owner(), None);
+        // Returning before a later alert is pinned must not change its basis.
+        tl.ingest(event("PostToolUse", Some("A")), &source(), 25_001, None);
+        tl.pin_alert(7, 0, 10);
+        tl.pin_alert(8, 0, 11);
+        let reasons = &serde_json::to_value(&tl).unwrap()["turns"][0]["alert_reasons"];
+        assert_eq!(
+            reasons["10"],
+            json!({"at":3,"name":"Read","exact":true,"kind":"recent"})
+        );
+        assert_eq!(
+            reasons["11"],
+            json!({"at":2,"name":"Bash","exact":true,"kind":"outstanding"})
+        );
+        assert!(!reasons.to_string().contains(&fingerprint("later")));
+        tl.retain_alerts(&BTreeSet::from([8]));
+        let data = serde_json::to_value(&tl).unwrap();
+        assert!(data["turns"][0]["alert_reasons"].get("10").is_none());
+        assert!(data["turns"][0]["alert_reasons"]["11"].is_object());
     }
 
     #[test]
@@ -804,6 +879,9 @@ mod tests {
         }
         tl.link(4, 1, 7, &owner(), Some("/work/C"));
         tl.link(5, 2, 7, &owner(), Some("/work/A"));
+        tl.pin_alert(1, 0, 2);
+        let data = serde_json::to_value(&tl).unwrap();
+        assert_eq!(data["turns"][1]["alert_reasons"]["2"]["kind"], "target");
         assert!(tl.turns[0].links.is_empty());
         assert_eq!(tl.turns[1].links, [(2, "process")]);
         assert_eq!(
@@ -965,6 +1043,42 @@ mod tests {
     }
 
     #[test]
+    fn baseline_discoveries_freeze_context_without_creating_replay_events() {
+        let workspace = tempfile::tempdir().unwrap();
+        let mut tracker =
+            review::Tracker::new(vec![workspace.path().into()], None, vec![]).unwrap();
+        let targets = BTreeSet::from([owner().executable]);
+        tracker.observe(&source(), &targets, 1, None);
+        prompt(&mut tracker, "A", 2);
+        let mut sample = source();
+        sample.current.insert(
+            8,
+            Process {
+                parent: 7,
+                started: "child".into(),
+                executable: "/bin/tool".into(),
+            },
+        );
+        sample.files.insert((8, "/outside/project.txt".into()));
+        sample.peers.insert((8, "192.0.2.1:443".into()));
+        tracker.observe(&sample, &targets, 3, None);
+        prompt(&mut tracker, "B", 4);
+        tracker.observe(&sample, &targets, 5, Some(&sample));
+        let data = report(&tracker);
+        let turns = &data["prompts"]["turns"];
+        assert_eq!(data["replay"]["events"], json!([]));
+        assert_eq!(
+            turns[1]["alert_contexts"],
+            json!([[2, 0, true], [1, 0, true]])
+        );
+        assert!(turns[1].get("alert_links").is_none());
+        assert!(turns[0].get("alert_contexts").is_none());
+        for finding in data["alerts"]["items"].as_array().unwrap() {
+            assert_eq!(finding["baseline"], true);
+        }
+    }
+
+    #[test]
     fn alert_links_reject_baselines_and_ambiguous_hooks() {
         let targets = BTreeSet::from([owner().executable]);
         for baseline in [false, true] {
@@ -980,6 +1094,7 @@ mod tests {
             tracker.observe(&files, &targets, 3, (!baseline).then_some(&empty));
             let data = report(&tracker);
             assert_eq!(data["alerts"]["items"][0]["kind"], "sensitive");
+            assert_eq!(data["alerts"]["items"][0]["baseline"] == true, baseline);
             let turns = data["prompts"]["turns"].as_array().unwrap();
             assert_eq!(turns.len(), if baseline { 1 } else { 2 });
             for turn in turns {

@@ -163,7 +163,12 @@ impl Tracker {
     ) {
         self.collect(snapshot, targets, at, previous);
         let view = &mut self.view;
-        view.alerts.link_prompts(&view.replay, &mut view.prompts);
+        let baseline = previous.filter(|s| !s.partial).is_none();
+        view.alerts.link_prompts(
+            &view.replay,
+            &mut view.prompts,
+            baseline.then_some((snapshot, targets)),
+        );
     }
 
     fn collect(

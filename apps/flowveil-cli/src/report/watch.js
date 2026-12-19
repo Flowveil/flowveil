@@ -2015,6 +2015,8 @@ mountViewer(({ zh, tr, previous }) => {
     live,
   });
   const alerts = mountAlerts({
+    time,
+    tr,
     prompts,
     learn,
     sessions,

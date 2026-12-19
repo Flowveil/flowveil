@@ -2664,7 +2664,23 @@ body[data-view="alerts"] .unread-banner {display:none;}
 .alert-prompts > * + *, .more-candidates > .alert-prompt {margin-top: 12px;}
 .prompt-candidate > small:first-child {color: #ffcd96;}
 .more-candidates > summary {padding: 2px 0; color: var(--violet); font-size: 14px;}
-.alert-prompts .prompt-missing {display: flex; flex-wrap: wrap; gap: 2px 12px;}
+.alert-prompts .prompt-missing {display: grid; gap: 6px;}
+.alert-explanation {
+  display: grid;
+  grid-template-columns: 8em minmax(0,1fr);
+  gap: 4px 12px;
+  color: #dedee8;
+  font-size: 14px;
+  line-height: 1.6;
+}
+:lang(zh) .alert-explanation {grid-template-columns: 4.5em minmax(0,1fr);}
+.alert-explanation > strong {color: var(--gray); font-size: 13px; font-weight: 500;}
+.alert-prompt > .alert-explanation {grid-column: 1 / -1; margin-top: 6px;}
+.alert-prompts .alert-explanation > strong {color: #bcadff;}
+.detection-evidence {display: grid; gap: 7px; margin: 12px 0;}
+@media (max-width: 540px) {
+  .alert-card .alert-explanation {grid-template-columns: minmax(0,1fr); gap: 1px;}
+}
 .hook-files .alert-prompt {flex-basis: 100%;}
 #prompts summary.prompt-selected {outline: 2px solid var(--violet); outline-offset: -2px;}
 @media(max-width:640px){

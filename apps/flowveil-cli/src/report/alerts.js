@@ -1,7 +1,15 @@
 // Licensed under the Apache License, Version 2.0.
 "use strict";
 
+function alertExplanation(text, label, message, evidence = false) {
+  const line = text("div", "", "alert-explanation");
+  line.append(text("strong", label), text(evidence ? "code" : "span", message));
+  return line;
+}
+
 function mountAlerts({
+  time,
+  tr,
   prompts,
   learn,
   sessions,
@@ -90,6 +98,71 @@ function mountAlerts({
     resources: l("Inspect usage", "查看用量"),
     activity: l("Open activity", "查看活动"),
   };
+  // The timestamp and process chain refer to the newest discovery in a
+  // group. Earlier paths must not inherit that observation's prompt.
+  function observation(i) {
+    const process = i.chain.at(-1)?.[0] || i.name;
+    const stamp = time(i.last);
+    const filename = i.samples[0]?.split("/").pop();
+    switch (i.kind) {
+      case "linked": {
+        const first = time(alertSampleTime(i, 0));
+        return l(
+          `${first} · ${process} had ${filename} open. At ${stamp} the same process had a new TCP connection.`,
+          `${first}，系统发现 ${process} 正打开 ${filename}。到 ${stamp}，同一进程出现新 TCP 连接。`,
+        );
+      }
+      case "outside":
+      case "sensitive":
+        return l(
+          `${stamp} · The OS sample showed ${process} holding ${filename} open. A read is unconfirmed.`,
+          `${stamp}，系统采样发现 ${process} 正打开 ${filename}。无法确认是否读取了内容。`,
+        );
+      case "peer":
+        return l(
+          `${stamp} · The OS sample showed a TCP connection between ${process} and ${i.samples[0]}.`,
+          `${stamp}，系统采样发现 ${process} 与 ${i.samples[0]} 之间存在 TCP 连接。`,
+        );
+      case "repeat":
+        return l(
+          `${stamp} · Flowveil observed another ${process} process under the same parent chain.`,
+          `${stamp}，系统在同一父进程链下又发现了一个 ${process} 进程。`,
+        );
+      case "burst":
+        return l(
+          `Workspace snapshots showed ${i.value} file changes in 30 seconds.`,
+          `对比工作区快照，30 秒内发现 ${i.value} 次文件变更。`,
+        );
+      case "cpu":
+      case "memory": {
+        const metric =
+          i.kind === "cpu" ? "CPU" : l("resident memory", "常驻内存");
+        const unit = i.kind === "cpu" ? "%" : " MiB";
+        return l(
+          `The lowest ${metric} reading for ${i.name} over 60 seconds was ${i.value.toFixed(1)}${unit}.`,
+          `连续 60 秒采样中，${i.name} 的 ${metric} 最低值为 ${i.value.toFixed(1)}${unit}。`,
+        );
+      }
+    }
+  }
+  function sensitiveRule(i) {
+    const hint = data.review.replay?.events.find(
+      (e) =>
+        e.at === i.last &&
+        e.resource === i.samples[0] &&
+        e.hint &&
+        JSON.stringify(e.chain) === JSON.stringify(i.chain),
+    )?.hint;
+    return hint
+      ? l(
+          `The path matched “${tr(hint)}”. This is the first detection of this path for the app in this run.`,
+          `路径命中「${tr(hint)}」规则。本次监控首次在该应用中发现这一敏感路径。`,
+        )
+      : l(
+          "This is the first time this app matched the sensitive path rule for this file in this run.",
+          "该路径命中敏感文件规则，本次监控首次在该应用中发现这一敏感路径。",
+        );
+  }
   function describe(i) {
     const val = Number(i.value).toFixed(1),
       unit = i.kind === "cpu" ? "%" : " MiB";
@@ -101,8 +174,8 @@ function mountAlerts({
             "敏感路径出现后观察到新连接",
           ),
           l(
-            `The same process showed a new non-loopback peer ${val}s later. Timing alone cannot establish a transfer.`,
-            `同一进程在 ${val} 秒后出现新的非回环连接。时间先后无法证明发生了数据传输。`,
+            `The new non-loopback connection appeared ${val}s later, within the 30-second window. This does not establish a transfer.`,
+            `新连接指向非回环地址，与敏感文件采样相隔 ${val} 秒，落在 30 秒内。无法证明发生了数据传输。`,
           ),
           l(
             "Check the process and whether the endpoint belongs to the task.",
@@ -113,10 +186,7 @@ function mountAlerts({
       case "sensitive":
         return [
           l("Sensitive path open", "发现敏感路径"),
-          l(
-            "First observed for this app during this run. An open path does not prove a read.",
-            "本次监控首次发现该应用持有此敏感文件，无法确认是否读取了内容。",
-          ),
+          sensitiveRule(i),
           l(
             "Check whether the task needs this file. Pause the agent if unexpected.",
             "确认任务是否需要该文件。如不符合预期，可暂停对应的 Agent。",
@@ -140,8 +210,8 @@ function mountAlerts({
         return [
           l("New path outside the workspace", "工作区外的新路径"),
           l(
-            "The app’s baseline has no record of this open path outside the selected roots.",
-            "应用的行为基线中没有这条工作区外的打开路径。",
+            "The file is outside the monitored workspaces and this app’s recorded history has no earlier entry for this path.",
+            "文件在监控的工作区之外，且该应用此前的记录中没有这条路径。",
           ),
           l(
             "Check the task scope. Trust an exact path only if it is expected.",
@@ -153,8 +223,8 @@ function mountAlerts({
         return [
           l("Rapid workspace changes", "工作区集中变更"),
           l(
-            `${i.value} file changes in 30s reached the threshold of ${i.threshold}. Other apps can also change these files.`,
-            `30 秒内观测到 ${i.value} 次文件变更，达到 ${i.threshold} 次阈值。其他程序也可能修改这些文件。`,
+            `The threshold is ${i.threshold} changes in 30 seconds. Other apps can also change these files.`,
+            `达到 30 秒内 ${i.threshold} 次的告警阈值。其他程序也可能修改这些文件。`,
           ),
           l(
             "Review changed paths and check for a build or checkout.",
@@ -166,8 +236,8 @@ function mountAlerts({
         return [
           l("Repeated launches", "程序反复启动"),
           l(
-            `${i.value} new instances under one parent chain across at least 3 samples in 10 minutes. This can be intentional.`,
-            `同一父进程链在 10 分钟内至少 3 次采样中出现 ${i.value} 个新实例。这可能是正常的批处理。`,
+            `At least 6 new instances appeared across 3 or more samples in 10 minutes, with no gap over 45 seconds between launches.`,
+            `10 分钟内至少 3 次采样共发现 至少 6 个新实例，相邻启动间隔不超过 45 秒。`,
           ),
           l(
             "Check progress before interrupting the task.",
@@ -182,8 +252,8 @@ function mountAlerts({
             ? l("Sustained CPU load", "CPU 持续高负载")
             : l("Sustained resident memory use", "常驻内存持续偏高"),
           l(
-            `Lowest reading over 60s was ${val}${unit}. The alert threshold was ${i.threshold.toFixed(1)}${unit}.`,
-            `连续 60 秒的最低观测值为 ${val}${unit}，告警阈值为 ${i.threshold.toFixed(1)}${unit}。`,
+            `Every reading during that minute reached the threshold of ${i.threshold.toFixed(1)}${unit}.`,
+            `这一分钟内每次采样都达到 ${i.threshold.toFixed(1)}${unit} 的告警阈值。`,
           ),
           l(
             "Check whether the app is still making progress or running a build.",
@@ -456,29 +526,48 @@ function mountAlerts({
       seen.onclick = () => mark(seen, members);
       head.append(seen);
     }
-    row.append(
-      head,
-      text(
-        "p",
-        members.length === 1
-          ? why
-          : l(
+    row.append(head);
+    if (members.length > 1)
+      row.append(
+        text(
+          "small",
+          l(
+            members.length +
+              " repeat alerts in this session. Each launch group has its own evidence.",
+            "该会话合并了 " +
               members.length +
-                " repeat alerts reached their thresholds in this estimated session.",
-              "该推测会话中有 " + members.length + " 条重复启动告警达到阈值。",
-            ),
-      ),
-    );
+              " 条重复启动告警，每组启动分别列出证据。",
+          ),
+        ),
+      );
     if (i.count > 1)
       row.append(
         text(
           "small",
-          i.count +
-            l(" findings since ", " 条记录，始于 ") +
-            date(i.at) +
-            l(" · Latest evidence", " · 最近证据"),
+          l(
+            `${i.count} findings since ${date(i.at)}. Prompt evidence applies only to the latest finding.`,
+            `自 ${date(i.at)} 起共合并 ${i.count} 次发现。上方提示词只对应最近一次。`,
+          ),
         ),
       );
+    const evidence = text("div", "", "detection-evidence");
+    if (members.length === 1)
+      evidence.append(
+        alertExplanation(text, l("Observed", "如何发现"), observation(i)),
+      );
+    else
+      evidence.append(
+        alertExplanation(
+          text,
+          l("Observed", "如何发现"),
+          l(
+            "Process samples showed new instances in each launch group below.",
+            "系统连续采样进程列表，发现下面各组程序反复启动。",
+          ),
+        ),
+      );
+    evidence.append(alertExplanation(text, l("Why flagged", "告警原因"), why));
+    row.append(evidence);
     const offered = new Set();
     for (const item of members) {
       if (item.kind === "repeat" && item.task != null) {
@@ -502,8 +591,28 @@ function mountAlerts({
         }
         row.append(line);
       } else {
-        if (item.chain.length) row.append(text("code", chainText(item.chain)));
-        for (const sample of item.samples) row.append(text("code", sample));
+        if (item.chain.length)
+          evidence.append(
+            alertExplanation(
+              text,
+              l("Process tree", "进程链"),
+              chainText(item.chain),
+              true,
+            ),
+          );
+        for (const [index, sample] of item.samples.entries()) {
+          const label =
+            item.kind === "linked"
+              ? index
+                ? l("TCP peer", "连接地址")
+                : l("File", "文件路径")
+              : index
+                ? l("Earlier", "较早记录")
+                : item.kind === "peer"
+                  ? l("TCP peer", "连接地址")
+                  : l("Path", "路径");
+          evidence.append(alertExplanation(text, label, sample, true));
+        }
       }
     }
     const actions = text("div", "", "alert-actions");

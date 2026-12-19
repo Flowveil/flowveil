@@ -493,6 +493,14 @@ function watchFixture(root, repository) {
         tools: [],
         preview: "Inspect the stylesheet",
         alert_links: [[81, 0, 12, "process"]],
+        alert_reasons: {
+          12: {
+            at: at - 14400,
+            kind: "outstanding",
+            name: "Bash",
+            exact: true,
+          },
+        },
       },
       {
         ...secondTurn,
@@ -500,6 +508,9 @@ function watchFixture(root, repository) {
         preview: "WITHHELD_TEST",
         redacted: true,
         alert_links: [[81, 1, 13, "time"]],
+        alert_reasons: {
+          13: { at: at - 200, kind: "recent", name: "Read", exact: false },
+        },
       },
     ];
     frame.review.alerts.items = [
@@ -1013,6 +1024,11 @@ async function checkViews(page, open) {
   const tabs = page.locator(".alert-tabs button");
   assert.equal(await findings.count(), 5);
   assert.match(await findings.first().innerText(), /Sensitive path open/);
+  const evidence = findings.first().locator(".detection-evidence");
+  assert.match(await evidence.innerText(), /Observed/);
+  assert.match(await evidence.innerText(), /helper holding/);
+  assert.match(await evidence.innerText(), /Why flagged/);
+  assert.match(await evidence.innerText(), /sensitive path rule/);
   const unread = page.locator(".unread-count");
   assert.equal(await unread.innerText(), "8");
   assert.match(await page.title(), /^\(8\) /);
@@ -1030,6 +1046,12 @@ async function checkViews(page, open) {
   await tabs.first().click();
   await page.locator("#alert-center > button").click();
   assert.equal(await findings.count(), 8);
+  assert.equal(await findings.locator(".detection-evidence").count(), 8);
+  const outside = findings.filter({
+    hasText: "New path outside the workspace",
+  });
+  assert.match(await outside.innerText(), /outside the monitored workspaces/);
+  assert.match(await outside.innerText(), /only to the latest finding/);
   assert.equal(await findings.locator("test").count(), 0);
   await findings.first().locator("button").click();
   await findings
@@ -1103,6 +1125,15 @@ async function checkSessions(page, open) {
   );
   assert.match(await pinned.innerText(), /File.*prompt/i);
   assert.match(await pinned.innerText(), /Inspect the stylesheet/);
+  assert.match(
+    await pinned.innerText(),
+    /Bash.*same turn ID.*12\.4s.*received no result/,
+  );
+  assert.match(await pinned.innerText(), /Read.*200 ms.*Timing alone/);
+  assert.match(
+    await cards.first().locator(".detection-evidence").innerText(),
+    /30-second window/,
+  );
   assert.match(await pinned.innerText(), /Connection.*prompt/i);
   assert.match(await pinned.innerText(), /withheld/i);
   assert.doesNotMatch(await pinned.innerText(), /WITHHELD_TEST/);
@@ -1148,6 +1179,15 @@ async function checkSessions(page, open) {
     /当时的提示词/,
   );
   assert.equal(await cards.first().locator(".alert-prompts test").count(), 0);
+  const evidence = cards.first().locator(".detection-evidence");
+  assert.match(await evidence.innerText(), /如何发现/);
+  assert.match(await evidence.innerText(), /告警原因/);
+  assert.match(await evidence.innerText(), /环境变量文件/);
+  assert.match(await cards.first().innerText(), /关联依据/);
+  assert.match(
+    await cards.first().innerText(),
+    /Read.*轮次 ID.*4\.0 秒.*同一路径/,
+  );
   await hookFiles.locator("button").click();
   assert.match(await selected.innerText(), /仅 Hook/);
   assert.match(
@@ -1304,6 +1344,8 @@ async function checkPromptCandidates(page, open) {
   await view(page, "alerts");
   assert.match(await linked.innerText(), /同进程候选/);
   assert.match(await linked.innerText(), /触发关系未确认/);
+  assert.match(await linked.innerText(), /候选依据/);
+  assert.match(await cards.nth(3).innerText(), /恢复采样时/);
   assert.match(await cards.nth(3).innerText(), /已存在/);
   assert.match(await toolOnly.innerText(), /未收到.*提示词/);
   await candidates
