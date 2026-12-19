@@ -5,6 +5,56 @@ import AppKit
 // Test the actual menu client with an isolated worker. Never register a login item.
 @main
 struct Integration {
+  static func testCodexConnection(_ monitor: Monitor, home: URL) throws {
+    let c = try CodexConnection(client: monitor, home: home)
+    precondition(c.installation == .missing)
+    try HookAgent.codex.install(c.legacy, at: c.file)
+    precondition(c.installation == .legacy)
+    let backup = try c.install()!
+    let before = try Data(contentsOf: backup)
+    precondition(before == c.legacy && c.installation == .named)
+    let repeated = try c.install()
+    precondition(repeated == nil)
+    func result(_ hooks: [[String: Any]]) throws -> CodexConnection.Summary {
+      let data = try JSONSerialization.data(withJSONObject: [
+        "result": ["data": [["hooks": hooks, "errors": [], "warnings": []]]]
+      ])
+      return try c.summary(data)
+    }
+    var hooks: [[String: Any]] = ["userPromptSubmit", "preToolUse", "postToolUse", "stop"].map {
+      [
+        "eventName": $0, "command": c.command, "sourcePath": c.file.path, "enabled": true,
+        "trustStatus": "untrusted",
+      ]
+    }
+    let pending = try result(hooks)
+    precondition(pending.onlyFlowveil && pending.active == 0 && !pending.ready)
+    for i in hooks.indices { hooks[i]["trustStatus"] = "trusted" }
+    let active = try result(hooks)
+    precondition(active.ready)
+    hooks[0]["enabled"] = false
+    let disabled = try result(hooks)
+    precondition(disabled.active == 3 && disabled.disabled == 1 && !disabled.onlyFlowveil)
+    hooks[0]["enabled"] = true
+    hooks[1]["trustStatus"] = "modified"
+    let partial = try result(hooks)
+    precondition(partial.active == 3 && !partial.ready)
+    var other = hooks[0]
+    other["command"] = "echo Flowveil"
+    let mixed = try result(hooks + [other])
+    precondition(!mixed.onlyFlowveil && mixed.installed == 4)
+    let duplicate = try result(hooks + [hooks[0]])
+    precondition(!duplicate.onlyFlowveil && duplicate.installed == 3)
+    let custom = Data(#"{"hooks":{},"other":true}"#.utf8)
+    try custom.write(to: c.file)
+    do {
+      _ = try c.install()
+      preconditionFailure("Overwrote custom hooks")
+    } catch MonitorError.configuration {}
+    let unchanged = try Data(contentsOf: c.file)
+    precondition(unchanged == custom)
+  }
+
   @MainActor
   static func main() throws {
     let app = NSApplication.shared
@@ -44,6 +94,18 @@ struct Integration {
       let hooks = settings["hooks"] as! [String: Any]
       precondition(hooks["UserPromptSubmit"] != nil && hooks["PreToolUse"] != nil)
       precondition((hooks["PostToolUseFailure"] != nil) == (agent == .claude))
+      if agent == .codex {
+        precondition(hooks.count == 4)
+        for event in hooks.keys {
+          let groups = hooks[event] as! [[String: Any]]
+          let entries = groups[0]["hooks"] as! [[String: Any]]
+          let name = entries[0]["statusMessage"] as? String
+          guard name?.hasPrefix("Flowveil · ") == true else {
+            print("FAIL: no Flowveil name in Codex for \(event)")
+            exit(1)
+          }
+        }
+      }
       let target = agent.destination(home: isolated)
       try agent.install(json, at: target)
       let second: Void? = try? agent.install(Data(), at: target)
@@ -51,6 +113,7 @@ struct Integration {
       let installed = try Data(contentsOf: target)
       precondition(installed == json)
     }
+    try testCodexConnection(monitor, home: base.appendingPathComponent("Codex home"))
     defer { _ = try? monitor.perform(.stop) }
     let first = try monitor.perform(.connect)!
     precondition(first.state == "Waiting" && first.targets == 1 && first.active == 0)

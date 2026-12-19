@@ -44,6 +44,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private let menu = NSMenu()
   private let log = Logger(subsystem: "io.flowveil.menu", category: "Menu")
   private var tracking = false
+  private var codexPanel: CodexPanel?
+  private var codexState: String?
   private var client: Monitor?
   private var current: MonitorStatus?
   private var busy = false
@@ -81,6 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       }
     }
     run(.connect)
+    if CommandLine.arguments.contains("--connect-codex") { connectCodex() }
     let timer = Timer(
       timeInterval: 10, target: self, selector: #selector(refresh), userInfo: nil, repeats: true)
     timer.tolerance = 2
@@ -127,6 +130,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       return
     }
     if case .connect = command {
+      codexPanel = nil
+      codexState = nil
       client = try? monitor()
       startupError = false
       stopped = false
@@ -143,6 +148,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         self.busy = false
         switch result {
         case .success(let status):
+          if self.current?.prompts?.mode != status?.prompts?.mode
+            || self.current?.paused != status?.paused
+          {
+            self.codexState = nil
+          }
           self.current = status
           self.stopped = status == nil
           self.startupError = false
@@ -196,6 +206,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     guard let started = sender.representedObject as? Int64, let client else { return }
     NSWorkspace.shared.open(client.config.taskReport(started))
   }
+  @objc private func connectCodex() {
+    guard let client else { return }
+    do {
+      if codexPanel == nil {
+        codexPanel = try CodexPanel(
+          client: client, zh: zh,
+          update: { [weak self] state in
+            self?.codexState = state
+            self?.updateButton()
+          },
+          enable: { [weak self] in
+            guard let self else { return }
+            let item = NSMenuItem(
+              title: self.t("Include prompt previews", "包含提示词预览"), action: nil, keyEquivalent: "")
+            item.representedObject = "preview"
+            self.changePrompts(item)
+          })
+      }
+      codexPanel?.show()
+    } catch { NSAlert(error: error).runModal() }
+  }
+
   @objc private func setupHook(_ sender: NSMenuItem) {
     guard let key = sender.representedObject as? String, let agent = HookAgent(rawValue: key),
       let client
@@ -274,9 +306,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     option(t("View timeline", "查看时间线"), #selector(openReport(_:)), "sessions")
     sub.addItem(.separator())
-    for agent in HookAgent.allCases {
-      option(t("Set up ", "设置 ") + agent.title + "…", #selector(setupHook(_:)), agent.rawValue)
-    }
+    option(t("Connect Codex…", "连接 Codex…"), #selector(connectCodex), "codex")
+    option(t("Set up Claude Code…", "设置 Claude Code…"), #selector(setupHook(_:)), "claude")
     sub.addItem(.separator())
     option(t("Off", "关闭"), #selector(changePrompts(_:)), "off")
     option(t("Metadata only", "仅元数据"), #selector(changePrompts(_:)), "metadata")
@@ -288,6 +319,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   @objc private func notify() { run(.notifications(current?.notifications != true)) }
   @objc private func quit() { NSApp.terminate(nil) }
   @objc private func language() {
+    codexPanel = nil
+    codexState = nil
     zh.toggle()
     UserDefaults.standard.set(zh ? "zh" : "en", forKey: "MenuLanguage")
     updateButton()
@@ -386,7 +419,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       menu.addItem(.separator())
     }
     report(t("Open dashboard", "打开仪表盘"), "overview", "rectangle.grid.2x2")
-    if let status = current?.prompts { promptMenu(status) }
+    if let status = current?.prompts {
+      let connect = t("Connect Codex", "连接 Codex")
+      let connected = t("Codex connected", "Codex 已连接")
+      let label =
+        codexState.map { state in
+          state == connected || state == connect ? state : connect + " · " + state
+        } ?? connect
+      add(label + "…", #selector(connectCodex), "link")
+      promptMenu(status)
+    }
     report(t("Sessions", "会话"), "sessions", "clock.arrow.circlepath")
     let recent = current.map { "  ·  \($0.highRecent)" } ?? ""
     report(t("High priority · Last 10 min", "近 10 分钟高优先级告警") + recent, "alerts", "bell")

@@ -17,7 +17,7 @@ on activity the operating system observed.
 | Question | Where to look |
 | --- | --- |
 | What did I ask when this happened? | In **Alerts**, choose **View prompt** beside an observation. With [prompt previews](docs/cli.md#task-relevance) enabled, you can compare the request with the file or connection and see how they were linked. |
-| Which prompt requested this tool? | Enable the optional [Prompt timeline](docs/cli.md#prompt-timeline) for Codex or Claude Code. Expand a turn in Sessions to see calls and nearby activity. |
+| Which prompt requested this tool? | Choose **Connect Codex** or set up Claude Code in [Prompt timeline](docs/cli.md#prompt-timeline). Expand a turn in Sessions to see calls and nearby activity. |
 | Did a task reach outside its project? | Choose **Start task…** in the macOS menu, select a folder and review newly observed open files by agent. |
 | Which activity deserves a closer look? | Open Alerts for a reason, the observations behind it and a suggested check. |
 | What changed in my project? | Compare file sizes and timestamps, see additions and removals, and check which monitored processes had the same path open. |

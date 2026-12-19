@@ -8,17 +8,28 @@ enum HookAgent: String, CaseIterable {
   func destination(home: URL) -> URL {
     home.appendingPathComponent(self == .codex ? ".codex/hooks.json" : ".claude/settings.json")
   }
-  func settings(binary: URL, output: String) throws -> Data {
+  func command(binary: URL, output: String) -> String {
     func quote(_ value: String) -> String {
       "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
-    let command =
-      "exec " + quote(binary.path) + " monitor hook --agent " + rawValue + " --output "
+    return "exec " + quote(binary.path) + " monitor hook --agent " + rawValue + " --output "
       + quote(output)
-    let hook: [String: Any] = ["type": "command", "command": command, "timeout": 3]
-    var events = ["UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"]
-    if self == .claude { events.append("PostToolUseFailure") }
-    let rules = Dictionary(uniqueKeysWithValues: events.map { ($0, [["hooks": [hook]]]) })
+  }
+  static let labels = [
+    "UserPromptSubmit": "Prompt submitted", "PreToolUse": "Tool started",
+    "PostToolUse": "Tool returned", "Stop": "Turn ended",
+  ]
+  func settings(binary: URL, output: String, named: Bool = true) throws -> Data {
+    var rules = [String: Any]()
+    var events = Self.labels
+    if self == .claude { events["PostToolUseFailure"] = "Tool failed" }
+    for (event, label) in events {
+      var hook: [String: Any] = [
+        "type": "command", "command": command(binary: binary, output: output), "timeout": 3,
+      ]
+      if named { hook["statusMessage"] = "Flowveil · " + label }
+      rules[event] = [["hooks": [hook]]]
+    }
     return try JSONSerialization.data(
       withJSONObject: ["hooks": rules],
       options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])

@@ -47,6 +47,9 @@ def build(destination):
         resources.mkdir()
         icon = resources / "Flowveil.icns"
         build_icon(Path(tmp) / "Flowveil.iconset", icon)
+        launcher = resources / "Flowveil Connect Codex.command"
+        shutil.copyfile(SOURCE / launcher.name, launcher)
+        launcher.chmod(0o755)
         for name in ["LICENSE", "NOTICE"]:
             shutil.copyfile(ROOT / name, resources / name)
         shutil.copytree(ROOT / "third-party", resources / "third-party")
@@ -59,7 +62,7 @@ def build(destination):
                 "CFBundleExecutable": "Flowveil",
                 "CFBundleIconFile": icon.name,
                 "CFBundleShortVersionString": "0.1.0",
-                "CFBundleVersion": "6",
+                "CFBundleVersion": "7",
                 "LSMinimumSystemVersion": "13.0",
                 "LSUIElement": True,
                 "LSMultipleInstancesProhibited": True,
@@ -69,7 +72,7 @@ def build(destination):
         shutil.copy(ROOT / "target/release/flowveil", cli)
         run("xcrun", "swiftc", "-swift-version", "6", "-O", "-target",
             platform.machine() + "-apple-macos13.0", SOURCE / "Monitor.swift",
-            SOURCE / "AppDelegate.swift", SOURCE / "main.swift", "-o", binaries / "Flowveil")
+            SOURCE / "CodexConnection.swift", SOURCE / "AppDelegate.swift", SOURCE / "main.swift", "-o", binaries / "Flowveil")
         run("codesign", "--force", "--sign", "-", "--identifier", "io.flowveil.cli", cli)
         run("codesign", "--force", "--sign", "-", bundle)
         run("codesign", "--verify", "--strict", "--deep", bundle)

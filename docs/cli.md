@@ -157,7 +157,8 @@ and starts with the available targets. If none are available it stays offline.
 | --- | --- |
 | Open dashboard, Sessions, High priority, Daily report | Open the corresponding local report or view in the default browser |
 | Start task… | Select a folder for one task. A dot appears next to the active count while the task is running. |
-| Prompt timeline | Set up individual agent hooks, select a capture mode or open the Sessions view |
+| Connect Codex… | Check Flowveil hook installation, Codex approval and capture mode in one window |
+| Prompt timeline | Connect Codex, set up Claude Code, select a capture mode or open the Sessions view |
 | Task scope | Inspect the live evidence and review count in Overview |
 | End task and view report | Save and open the offline task report without stopping the monitor |
 | Last task report | Reopen the last completed task in the current run |
@@ -202,19 +203,29 @@ can send events from **any project** to this monitor, including sessions
 outside the task folder. File exclusions apply to sampled files. They do
 not filter words or paths in user prompts.
 
-1. In the macOS menu, choose **Prompt timeline** and set up an agent.
-   Check the path in the dialog. Flowveil can create a missing
-   `~/.codex/hooks.json` or `~/.claude/settings.json`. For existing files,
-   choose **Copy hook JSON** and merge the missing handlers into the
-   corresponding event arrays. Use the active settings path if you use
-   a custom agent home. Avoid registering the same hook twice.
-2. Restart the agent. Use `/hooks` to check the installed commands and
-   review any trust requests. Only approve definitions you recognize.
-3. Choose **Metadata only** to retain tool names, times and local session
-   numbers. **Include prompt previews** also stores a short excerpt in the
+1. For Codex, choose **Connect Codex…** in the macOS menu. Install the
+   Flowveil hooks if prompted. The panel can add Flowveil labels to an
+   unchanged legacy installation after saving a backup alongside the file.
+   For Claude Code, choose **Prompt timeline → Set up Claude Code…**.
+   For custom settings, merge only the missing handlers into the event
+   arrays in `~/.codex/hooks.json` or `~/.claude/settings.json`. Check your
+   agent's active home directory first. Duplicate entries can run twice.
+2. Choose **Open Codex in Terminal** or use **Settings → Hooks** in Codex.
+   Expand an event to see its Flowveil label and check the command points to
+   your installed `Flowveil.app/Contents/MacOS/flowveil-cli`. If every pending
+   hook belongs to Flowveil, you can approve them together in the CLI using
+   **Trust all and continue** or the **t** shortcut on the main `/hooks`
+   screen. Otherwise review entries individually. In Claude Code, use
+   `/hooks` to review the installation.
+3. Return to the panel to recheck approval. Flowveil asks the local Codex
+   CLI for hook status in your home directory when the panel opens or regains
+   focus. It never grants trust. If verification is unavailable, inspect
+   `/hooks` in the agent you use. A project or custom agent home may differ.
+4. In **Prompt timeline**, choose **Metadata only** to retain tool names,
+   times and local session numbers. **Include prompt previews** also stores a short excerpt in the
    dashboard. Flowveil withholds likely private text using keyword and
    pattern checks. This can miss secrets or hide ordinary text.
-4. Submit a new prompt. Open **Sessions → Prompt timeline** and expand its
+5. Submit a new prompt in a new session. Open **Sessions → Prompt timeline** and expand its
    row. Use **Replay** to inspect the original process chain and observation.
 
 Changing mode, including choosing **Off**, clears the current timeline.
