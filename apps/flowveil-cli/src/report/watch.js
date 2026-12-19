@@ -1924,6 +1924,7 @@ mountViewer(({ zh, tr, previous }) => {
       previous: previous.replay,
       live,
     });
+  if (data.review?.task) drawTaskScope(data.review.task, {zh, tr, live, state:data.state});
   const sessions = mountSessions({
     data,
     zh,

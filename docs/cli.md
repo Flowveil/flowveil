@@ -154,6 +154,10 @@ and starts with the available targets. If none are available it stays offline.
 | Menu action | Effect |
 | --- | --- |
 | Open dashboard, Sessions, High priority, Daily report | Open the corresponding local report or view in the default browser |
+| Start task… | Select a folder for one task. A dot appears next to the active count while the task is running. |
+| Task scope | Inspect the live evidence and review count in Overview |
+| End task and view report | Save and open the offline task report without stopping the monitor |
+| Last task report | Reopen the last completed task in the current run |
 | Pause monitoring / Resume monitoring | Suspend or resume sampling in the same run |
 | Desktop notifications | Change delivery for this run. Set `--notify` at installation for the startup default. |
 | Stop monitoring / Start monitoring | Finish the current report or start a fresh run. Enabled login items still start at the next login. |
@@ -186,6 +190,46 @@ and reports remain separate and can be retained for a future installation.
 For a build without installation or login registration, run
 `python3 tools/install-menu.py build target/Flowveil.app`.
 
+### Task scope
+
+Choose **Start task…** in the macOS menu before the work begins. Select the
+folder that defines the task. Only one task can run per monitor. The same
+controls work from the CLI against an existing monitor.
+
+```sh
+flowveil monitor task-start --output captures/menu --workspace "$PWD"
+flowveil monitor status --output captures/menu --json
+flowveil monitor task-end --output captures/menu
+```
+
+The first complete sample establishes the starting point. Flowveil compares
+later consecutive samples across all configured agents and their descendants.
+Files already open at the start are excluded until they disappear and reappear.
+The selected folder only classifies observations. It does not change collection,
+permissions, the allowlist, sensitive path rules or workspace auditing.
+
+| Group | How to read it |
+| --- | --- |
+| Sensitive paths | A built-in filename hint or configured sensitive path takes precedence in every folder. |
+| Outside the folder | The path falls outside the task folder, even if it is familiar or belongs to another monitored workspace. |
+| Known cache locations | Common macOS and package cache paths outside the folder are shown separately. A match does not grant trust. |
+| Inside the folder | The path lies under the chosen directory and has no sensitive hint. |
+
+The review count adds sensitive and outside observations. A later non-loopback
+TCP peer on the same process within 30 seconds appears as additional evidence
+without increasing this count. Up to 64 recent sensitive observations can
+await a match. Each group keeps totals and the latest 24 examples. A pause,
+failed sample or interruption breaks the comparison. Brief opens can be missed.
+The monitor cannot establish reads, transfers or which prompt caused activity.
+
+**End task and view report** saves `task-<started>.html` in the private output
+directory. The CLI prints the filename. Automation can pass `--started` with
+the value of `task.started` from the JSON status to avoid ending a different
+task. The status includes counts and omits paths. Pausing keeps the task open.
+Stopping the monitor also attempts to save the current task. Reports contain
+local paths and may include network addresses. They remain in the output
+directory or its archive until you remove them.
+
 ### Dashboard views
 
 The macOS background monitor keeps eight views in one local HTML file.
@@ -194,7 +238,7 @@ the view and filters. PID-only snapshots keep their chart navigation.
 
 | View | What to inspect |
 | --- | --- |
-| Overview | Current-day task highlights, sensitive matches and running applications |
+| Overview | Task scope, current-day task highlights, sensitive matches and running applications |
 | Sessions | Estimated task timelines, related alerts and recurring launch chains |
 | Activity | Replay, trends, program filters, process chains and snapshot evidence |
 | Files | Workspace changes when enabled, open paths by type and recent files |

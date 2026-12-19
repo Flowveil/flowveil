@@ -13,6 +13,7 @@ mod notify;
 mod replay;
 mod resources;
 mod review;
+mod scope;
 mod targets;
 mod trust;
 
@@ -372,6 +373,8 @@ impl Dashboard {
                 include_str!("report/resources.js"),
                 "\n",
                 include_str!("report/sessions.js"),
+                "\n",
+                include_str!("report/scope.js"),
                 "\n",
                 include_str!("report/tasks.js"),
                 "\n",

@@ -146,9 +146,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
           self.current = status
           self.stopped = status == nil
           self.startupError = false
+          if case .endTask(let started) = command {
+            NSWorkspace.shared.open(client.config.taskReport(started))
+          }
         case .failure:
-          self.current = nil
-          if case .connect = command { self.startupError = true }
+          switch command {
+          case .startTask, .endTask:
+            let alert = NSAlert()
+            alert.messageText = self.t("Could not update the task", "未能更新任务")
+            alert.informativeText = self.t(
+              "Check the folder and monitor status, then try again. Only one task can run at a time.",
+              "请检查目录和监控状态后重试。同一时间只能运行一个任务。")
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
+            self.run(.refresh)
+          default:
+            self.current = nil
+            if case .connect = command { self.startupError = true }
+          }
         }
         self.updateButton()
         if let command = self.pending {
@@ -161,6 +176,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
   @objc private func refresh() { run(.refresh) }
   @objc private func connect() { run(.connect) }
+  @objc private func startTask() {
+    let panel = NSOpenPanel()
+    panel.canChooseDirectories = true
+    panel.canChooseFiles = false
+    panel.allowsMultipleSelection = false
+    panel.prompt = t("Start task", "开始任务")
+    panel.message = t(
+      "Choose the task folder. Flowveil compares new open files across all monitored agents.",
+      "选择任务目录。Flowveil 将对比所有受监控 Agent 新打开的文件路径。")
+    NSApp.activate(ignoringOtherApps: true)
+    if panel.runModal() == .OK, let path = panel.url?.path { run(.startTask(path)) }
+  }
+  @objc private func endTask(_ sender: NSMenuItem) {
+    guard let started = sender.representedObject as? Int64 else { return }
+    run(.endTask(started))
+  }
+  @objc private func savedTask(_ sender: NSMenuItem) {
+    guard let started = sender.representedObject as? Int64, let client else { return }
+    NSWorkspace.shared.open(client.config.taskReport(started))
+  }
   @objc private func pause() { run(current?.paused == true ? .resume : .pause) }
   @objc private func stop() { run(.stop) }
   @objc private func notify() { run(.notifications(current?.notifications != true)) }
@@ -247,6 +282,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       if issues > 0 { add(t("Check \(issues) target(s)", "有 \(issues) 个目标需要检查")) }
     }
     menu.addItem(.separator())
+    if let s = current {
+      if let task = s.task, task.running {
+        let count = task.outside + task.sensitive
+        report(t("Task scope · \(count) to review", "任务边界 · \(count) 条待核对"), "task-scope", "scope")
+        add(t("End task and view report", "结束任务并查看报告"), #selector(endTask(_:)), "checkmark.circle")
+          .representedObject = task.started
+      } else {
+        add(t("Start task…", "开始任务…"), #selector(startTask), "folder.badge.plus").isEnabled = !s
+          .paused
+        if let task = s.task {
+          add(t("Last task report", "上次任务报告"), #selector(savedTask(_:)), "doc.text")
+            .representedObject = task.started
+        }
+      }
+      menu.addItem(.separator())
+    }
     report(t("Open dashboard", "打开仪表盘"), "overview", "rectangle.grid.2x2")
     report(t("Sessions", "会话"), "sessions", "clock.arrow.circlepath")
     let recent = current.map { "  ·  \($0.highRecent)" } ?? ""

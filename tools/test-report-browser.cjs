@@ -144,6 +144,7 @@ function watchFixture(root, repository) {
       "alerts.js",
       "resources.js",
       "sessions.js",
+      "scope.js",
       "tasks.js",
       "repetition.js",
       "audit.js",
@@ -169,6 +170,31 @@ function watchFixture(root, repository) {
     );
   frame.daily = true;
   write("watch.html");
+  const hit = {
+    agent: "Agent A",
+    root: 7,
+    pid: 8,
+    program: "helper",
+    path: "/other/<test>/.env",
+    hint: "Environment file",
+    at: at - 5000,
+  };
+  const empty = { count: 0, rows: [] };
+  frame.review.task = {
+    started: at - 60000,
+    ended: at,
+    workspace: "/project/" + "a".repeat(96),
+    gaps: true,
+    comparisons: 19,
+    agents: { "Agent A": 1 },
+    inside: empty,
+    outside: empty,
+    routine: empty,
+    sensitive: { count: 1, rows: [hit] },
+    linked: { count: 1, rows: [{ ...hit, peer: [at, "192.0.2.1:443"] }] },
+  };
+  write("scope.html");
+  delete frame.review.task;
   {
     const previous = frame.review;
     const example = (at, id, tool, kind = "program") => ({
@@ -648,6 +674,24 @@ async function view(page, id) {
 }
 
 async function checkViews(page, open) {
+  await open("scope.html");
+  await language(page, "en");
+  const scope = page.locator("#task-scope");
+  assert.match(await scope.innerText(), /Sensitive path/);
+  await scope.locator("summary").first().click();
+  assert.match(await scope.innerText(), /192.0.2.1:443/);
+  assert.equal(await scope.locator("test").count(), 0);
+  await language(page, "zh-CN");
+  assert.match(await scope.innerText(), /采样缺口/);
+  assert.match(await scope.innerText(), /不能证明/);
+  await page.setViewportSize({ width: 375, height: 844 });
+  assert(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth + 1,
+    ),
+  );
+  await page.setViewportSize({ width: 1280, height: 960 });
+  await language(page, "en");
   await open("views.html");
   await language(page, "en");
   assert.equal(await page.locator("#sections a").count(), 8);

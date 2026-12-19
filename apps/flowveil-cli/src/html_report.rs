@@ -58,7 +58,9 @@ pub(super) fn header(
     max_bytes: usize,
 ) -> Result<usize> {
     let style = format!("{style}\n{}", include_str!("report/locale.css")).replace("\r\n", "\n");
-    let charts = include_str!("report/echarts.min.js").replace("\r\n", "\n");
+    let charts = page
+        .contains("{{chart_hash}}")
+        .then(|| include_str!("report/echarts.min.js").replace("\r\n", "\n"));
     let script = format!(
         "document.addEventListener('DOMContentLoaded',()=>{{\n{}\n{}\n{}\n}});",
         include_str!("report/locale.js"),
@@ -69,7 +71,10 @@ pub(super) fn header(
     let page = page
         .replace("{{activity}}", include_str!("report/activity.svg"))
         .replace("{{style_hash}}", &source_hash(&style))
-        .replace("{{chart_hash}}", &source_hash(&charts))
+        .replace(
+            "{{chart_hash}}",
+            &charts.as_deref().map(source_hash).unwrap_or_default(),
+        )
         .replace("{{script_hash}}", &source_hash(&script));
     let mut output = Bounded {
         inner: BufWriter::new(writer),
@@ -77,10 +82,10 @@ pub(super) fn header(
         max_bytes,
     };
     writeln!(output, "{page}<style>{style}</style>")?;
-    writeln!(
-        output,
-        "<script>{charts}</script>\n<script>{script}</script>"
-    )?;
+    if let Some(charts) = charts {
+        writeln!(output, "<script>{charts}</script>")?;
+    }
+    writeln!(output, "<script>{script}</script>")?;
     write!(
         output,
         "<script id=\"evidence-data\" type=\"application/json\">"

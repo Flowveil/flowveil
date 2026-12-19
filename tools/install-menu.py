@@ -59,7 +59,7 @@ def build(destination):
                 "CFBundleExecutable": "Flowveil",
                 "CFBundleIconFile": icon.name,
                 "CFBundleShortVersionString": "0.1.0",
-                "CFBundleVersion": "3",
+                "CFBundleVersion": "4",
                 "LSMinimumSystemVersion": "13.0",
                 "LSUIElement": True,
                 "LSMultipleInstancesProhibited": True,

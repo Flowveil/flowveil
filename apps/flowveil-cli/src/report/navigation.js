@@ -36,6 +36,7 @@ function mountNavigation({
   const title = $("screen-title");
   const aliases = {
     tasks: "overview",
+    "task-scope": "overview",
     replay: "activity",
     history: "activity",
     breakdown: "activity",
@@ -63,7 +64,7 @@ function mountNavigation({
     for (const node of document.querySelectorAll(selector))
       panels.push([node, pages.split(" ")]);
   }
-  assign(".zone,#tasks,#brief > .line:first-child,#daily", "overview");
+  assign(".zone,#task-scope,#tasks,#brief > .line:first-child,#daily", "overview");
   assign("#applications", "overview activity");
   assign("#brief", "overview activity alerts settings");
   assign("#health,#target-panel,#preferences,#known-patterns", "settings");

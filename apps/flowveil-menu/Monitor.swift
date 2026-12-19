@@ -34,18 +34,30 @@ struct Configuration: Codable {
       + targets.flatMap { ["--executable", $0] } + options
   }
 
+  func taskReport(_ started: Int64) -> URL {
+    URL(fileURLWithPath: output, isDirectory: true).appendingPathComponent("task-\(started).html")
+  }
+
   func report(_ page: String) -> URL {
     let file = page == "daily" ? "daily.html" : "index.html"
     let url = URL(fileURLWithPath: output, isDirectory: true).appendingPathComponent(file)
     guard page != "daily", page != "overview",
       var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
     else { return url }
-    components.fragment = "page=" + page
+    components.fragment = page == "task-scope" ? page : "page=" + page
     return components.url ?? url
   }
 }
 
+struct TaskStatus: Codable {
+  let started: Int64
+  let running: Bool
+  let outside: Int
+  let sensitive: Int
+}
+
 struct MonitorStatus: Codable {
+  let task: TaskStatus?
   let state: String
   let pid: Int
   let processes: Int
@@ -57,7 +69,7 @@ struct MonitorStatus: Codable {
   let sampleMs: Int64?
 
   enum CodingKeys: String, CodingKey {
-    case state, pid, processes, active, targets, notices, notifications
+    case state, pid, processes, active, targets, notices, notifications, task
     case highRecent = "high_recent"
     case sampleMs = "sample_ms"
   }
@@ -67,7 +79,8 @@ struct MonitorStatus: Codable {
   func indicator(configured: Int) -> String {
     if paused { return "Ⅱ" }
     if state == "Unavailable" { return "!" }
-    return String(active) + (highRecent > 0 || notices > 0 || configured > targets ? " !" : "")
+    return String(active) + (task?.running == true ? " •" : "")
+      + (highRecent > 0 || notices > 0 || configured > targets ? " !" : "")
   }
 }
 
@@ -77,6 +90,8 @@ enum MonitorError: Error {
 
 enum Command {
   case connect, refresh, pause, resume, stop
+  case startTask(String)
+  case endTask(Int64)
   case notifications(Bool)
 }
 
@@ -117,6 +132,10 @@ struct Monitor {
       try call(config.startArguments())
     case .refresh:
       break
+    case .startTask(let path):
+      try call(["task-start", "--workspace", path] + output)
+    case .endTask(let started):
+      try call(["task-end", "--started", String(started)] + output)
     case .pause:
       try call(["pause"] + output)
     case .resume:

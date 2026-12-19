@@ -83,6 +83,9 @@ fn background_monitor_tracks_restarts_and_obeys_controls() {
     let control = |action: &str| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_flowveil"));
         cmd.args(["monitor", action, "--output"]).arg(&dir);
+        if action == "task-start" {
+            cmd.arg("--workspace").arg(&workspace);
+        }
         if action == "start" {
             cmd.arg("--executable")
                 .arg(&agent)
@@ -144,6 +147,9 @@ fn background_monitor_tracks_restarts_and_obeys_controls() {
         assert_eq!(idle["high_recent"], 0);
         assert!(ok("status").contains("Waiting"));
         assert!(!control("start").status.success());
+        ok("task-start");
+        let started = status()["task"]["started"].as_i64().unwrap();
+        assert!(!control("task-start").status.success());
         for attempt in 0..2 {
             let mut child = Command::new(&agent)
                 .args(["--exact", "monitor_fixture"])
@@ -163,6 +169,7 @@ fn background_monitor_tracks_restarts_and_obeys_controls() {
                 assert_eq!(active["high_recent"], 1);
                 ok("pause");
                 assert_eq!(status()["state"], "Paused");
+                assert!(!control("task-start").status.success());
                 std::fs::write(workspace.join("paused.txt"), []).unwrap();
                 assert!(ok("status").contains("Paused"));
                 child.kill().unwrap();
@@ -179,6 +186,16 @@ fn background_monitor_tracks_restarts_and_obeys_controls() {
                 wait_for("127.0.0.1:");
                 wait_for("in-project.txt");
                 wait_for(r#""listener":{"pid":"#);
+                ok("task-end");
+                assert!(!control("task-end").status.success());
+                assert_eq!(status()["task"]["running"], false);
+                let task =
+                    std::fs::read_to_string(dir.join(format!("task-{started}.html"))).unwrap();
+                assert!(task.contains("visible.txt") && task.contains(r#""gaps":true"#));
+                assert!(
+                    !task.contains("excluded.txt") && !task.contains("private fixture content")
+                );
+                assert!(!task.contains("127.0.0.1:"));
                 ok("stop");
                 stopped = true;
                 assert!(child.try_wait().unwrap().is_none());

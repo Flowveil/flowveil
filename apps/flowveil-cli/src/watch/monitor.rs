@@ -82,6 +82,21 @@ enum Action {
         )]
         foreground: bool,
     },
+    /// Compare newly observed files against a directory until task-end.
+    TaskStart {
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long)]
+        workspace: PathBuf,
+    },
+    /// Save a private task report. Monitoring continues.
+    TaskEnd {
+        #[arg(long)]
+        output: PathBuf,
+        /// Only end the task with this start timestamp from status --json.
+        #[arg(long)]
+        started: Option<i64>,
+    },
     /// Show the monitor state and selected executables.
     Status {
         /// Return compact status JSON without captured paths or endpoints.
@@ -117,6 +132,19 @@ enum Action {
 impl Monitor {
     pub fn run(self, limits: InputLimits) -> Result<()> {
         match self.action {
+            Action::TaskStart { output, workspace } => {
+                let root = workspace.canonicalize()?;
+                task_request(
+                    &output,
+                    b'B',
+                    root.to_str().ok_or("workspace must be UTF-8")?,
+                )
+            }
+            Action::TaskEnd { output, started } => task_request(
+                &output,
+                b'E',
+                &started.map(|v| v.to_string()).unwrap_or_default(),
+            ),
             Action::Notifications { output, mode } => request(
                 &output,
                 match mode {
@@ -327,17 +355,35 @@ fn launch(output: &Path) -> Result<()> {
     Ok(())
 }
 
-fn request(dir: &Path, command: u8) -> Result<()> {
+fn task_request(dir: &Path, command: u8, arg: &str) -> Result<()> {
+    let length = u16::try_from(arg.len())?;
+    let reply = exchange(
+        dir,
+        &[&[command][..], &length.to_be_bytes(), arg.as_bytes()].concat(),
+    )?;
+    display::line(format_args!("{}", display::visible(reply)))?;
+    Ok(())
+}
+
+fn exchange(dir: &Path, packet: &[u8]) -> Result<String> {
     std::env::set_current_dir(dir)?;
     let mut socket =
         UnixStream::connect(SOCKET).map_err(|_| "no active monitor in the selected directory")?;
     socket.set_read_timeout(Some(Duration::from_secs(10)))?;
-    socket.write_all(&[command])?;
+    socket.write_all(packet)?;
     let mut reply = String::new();
     socket.take(65536).read_to_string(&mut reply)?;
     if reply.is_empty() {
         return Err("monitor did not acknowledge the request".into());
     }
+    if let Some(error) = reply.strip_prefix("Error: ") {
+        return Err(error.to_owned().into());
+    }
+    Ok(reply)
+}
+
+fn request(dir: &Path, command: u8) -> Result<()> {
+    let reply = exchange(dir, &[command])?;
     if command == b'j' {
         let status: serde_json::Value = serde_json::from_str(&reply)?;
         display::json(&status)?;
@@ -366,6 +412,65 @@ struct Worker {
 }
 
 impl Worker {
+    fn task(&self) -> Option<&scope::Task> {
+        self.tracker.as_ref()?.view.task.as_ref()
+    }
+
+    fn interrupt_task(&mut self) {
+        if let Some(task) = self.tracker.as_mut().and_then(|t| t.view.task.as_mut()) {
+            task.interrupt();
+        }
+    }
+
+    fn task_command(&mut self, cmd: u8, arg: &str) -> Result<String> {
+        let active = self.task().filter(|t| t.ended.is_none());
+        if cmd == b'B' {
+            if active.is_some() {
+                return Err("a task is already running".into());
+            }
+            if self.state == "Paused" {
+                return Err("resume monitoring before starting a task".into());
+            }
+            let root = Path::new(arg);
+            if !root.is_absolute() || !root.is_dir() || root.canonicalize()? != root {
+                return Err("select an existing workspace directory".into());
+            }
+            // Refresh the baseline now so already-open files are not attributed to the task.
+            self.tick();
+            if self.state == "Unavailable" || self.latest.partial {
+                return Err("could not obtain a complete starting sample. Retry task-start".into());
+            }
+            let at = chrono::Utc::now().timestamp_millis();
+            let mut task = scope::Task::new(root.to_owned(), at);
+            for p in self.latest.current.values() {
+                if self.selected.paths.contains(&p.executable) {
+                    task.identify(p);
+                }
+            }
+            self.tracker
+                .as_mut()
+                .ok_or("task tracking unavailable")?
+                .view
+                .task = Some(task);
+            Ok(format!("Task started ({at})"))
+        } else {
+            let task = active.ok_or("no task is running")?;
+            if !arg.is_empty() && arg != task.started.to_string() {
+                return Err("active task changed".into());
+            }
+            if self.state != "Paused" {
+                self.tick();
+            }
+            self.tracker
+                .as_mut()
+                .ok_or("task tracking unavailable")?
+                .view
+                .task
+                .as_mut()
+                .ok_or("no task is running")?
+                .finish(Path::new("."), chrono::Utc::now().timestamp_millis())
+        }
+    }
     fn new(targets: BTreeSet<String>, rules: FileAllowlist, limits: InputLimits) -> Self {
         Self {
             tracker: None,
@@ -411,6 +516,7 @@ impl Worker {
         let Ok(next) = self.sample() else {
             let at = chrono::Utc::now().timestamp_millis();
             self.health.failure(at);
+            self.interrupt_task();
             if let Some(t) = &mut self.tracker {
                 t.journal.failure(at);
             }
@@ -427,6 +533,9 @@ impl Worker {
 
     fn record(&mut self, next: Snapshot) {
         self.partial |= next.partial;
+        if next.partial {
+            self.interrupt_task();
+        }
         self.state = if next.current.is_empty() {
             "Waiting"
         } else {
@@ -533,6 +642,7 @@ impl Worker {
         let now = chrono::Utc::now().timestamp_millis();
         serde_json::json!({
             "state": self.state,
+            "task":self.task().map(scope::Task::status),
             "pid":std::process::id(),
             "processes":self.latest.current.len(),
             "targets":self.targets.len(),
@@ -596,6 +706,31 @@ impl Worker {
                 continue;
             }
             match cmd[0] {
+                action @ (b'B' | b'E') => {
+                    let mut length = [0; 2];
+                    if stream.read_exact(&mut length).is_err() {
+                        continue;
+                    }
+                    let mut bytes = vec![0; usize::from(u16::from_be_bytes(length))];
+                    if stream.read_exact(&mut bytes).is_err() {
+                        continue;
+                    }
+                    let Ok(arg) = std::str::from_utf8(&bytes) else {
+                        continue;
+                    };
+                    match self.task_command(action, arg) {
+                        Ok(reply) => {
+                            self.publish(&dashboard)?;
+                            last_write = Instant::now();
+                            next = last_write + Duration::from_secs(2);
+                            let _ = write!(stream, "{reply}");
+                        }
+                        Err(error) => {
+                            let _ = write!(stream, "Error: {error}");
+                        }
+                    }
+                    continue;
+                }
                 b'j' => {
                     let _ = serde_json::to_writer(&mut stream, &self.menu_status());
                     continue;
@@ -610,13 +745,23 @@ impl Worker {
                     continue;
                 }
                 b'p' => {
+                    self.interrupt_task();
                     self.health
                         .interrupt(chrono::Utc::now().timestamp_millis(), "Manual pause");
                     self.state = "Paused";
                     self.gap = true;
                 }
                 b'r' if self.state == "Paused" => self.tick(),
-                b'q' => self.state = "Stopped",
+                b'q' => {
+                    if self.task().is_some_and(|t| t.ended.is_none()) {
+                        // Always honor stop. The final dashboard retains the evidence
+                        // even if creating the separate task report failed.
+                        if self.task_command(b'E', "").is_err() {
+                            self.interrupt_task();
+                        }
+                    }
+                    self.state = "Stopped";
+                }
                 b'?' | b'r' => (),
                 _ => continue,
             }

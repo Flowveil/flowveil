@@ -1,5 +1,7 @@
 // Licensed under the Apache License, Version 2.0.
 const zhCN = {
+  "Flowveil · Task report": "Flowveil · 任务报告",
+  "Task report": "任务报告",
   "Resumes after sleep": "休眠后恢复次数",
   "Task summary": "任务摘要",
   "Filter tasks by application": "按应用筛选任务",

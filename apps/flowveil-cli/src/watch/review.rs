@@ -8,6 +8,8 @@ use std::path::Path;
 const MAX_REVIEWS: usize = 100;
 #[derive(Serialize)]
 pub(super) struct Review {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<scope::Task>,
     pub alerts: alerts::Center,
     activity: activity::Activity,
     replay: replay::Log,
@@ -116,6 +118,7 @@ impl Tracker {
             next_ordinal: 1,
             journal: daily::Journal::default(),
             view: Review {
+                task: None,
                 alerts: alerts::Center::default(),
                 activity: activity::Activity::default(),
                 replay: replay::Log::default(),
@@ -223,6 +226,9 @@ impl Tracker {
                 id = p.parent;
             };
             let Some(root) = root else {
+                if let Some(task) = &mut view.task {
+                    task.interrupt();
+                }
                 day.gaps = true;
                 view.activity.gaps = true;
                 view.replay.interrupt();
@@ -252,6 +258,9 @@ impl Tracker {
         }
         view.usage
             .observe(at, previous.is_some(), snapshot, &owners, &self.ordinals);
+        if let Some(task) = &mut view.task {
+            task.observe(snapshot, previous, at, &owners, &self.sensitive);
+        }
         view.replay.observe(
             at,
             snapshot,

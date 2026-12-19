@@ -16,6 +16,7 @@ on activity the operating system observed.
 
 | Question | Where to look |
 | --- | --- |
+| Did a task reach outside its project? | Choose **Start task…** in the macOS menu, select a folder and review newly observed open files by agent. |
 | Which activity deserves a closer look? | Open Alerts for a reason, the observations behind it and a suggested check. |
 | What changed in my project? | Compare file sizes and timestamps, see additions and removals, and check which monitored processes had the same path open. |
 | Why is the agent connecting to localhost? | Look up the listening program behind an observed loopback endpoint and spot possible proxies. |
@@ -119,6 +120,13 @@ python3 tools/install-menu.py install --login \
 Look for the Flowveil mark and active target count in the menu bar. Open
 the dashboard, inspect sessions or pause monitoring there. Uncheck
 **Launch at login** to disable automatic startup. [Setup and removal](docs/cli.md#macos-menu-bar)
+
+**Review one task.** Choose **Start task…** before giving your agent work.
+Select the project folder, then choose **End task and view report** when
+the work is done. Flowveil highlights sensitive paths and files outside the
+folder, including paths seen on previous days. The [task report](docs/cli.md#task-scope)
+covers all monitored agents during that interval, so concurrent work can
+appear together. It stays on your Mac and requires no model calls.
 
 The local dashboard opens on **Overview** with highlights from the current
 monitor day. Switch between **Sessions**, **Activity**, **Files**, **Network**,

@@ -2417,3 +2417,65 @@ button.resource-row:is(:hover, [aria-pressed="true"]) {
     margin-left: 8px;
   }
 }
+
+/* Task scope is shared with the standalone, offline task report. */
+#task-scope {
+  margin: 32px auto;
+  overflow-wrap: anywhere;
+  scroll-margin-top: 100px;
+}
+#task-scope .scope-intro {
+  background: linear-gradient(112deg, #201937, #111017 72%);
+  padding: 20px 24px;
+}
+#task-scope h3 {
+  font-size: clamp(20px, 3vw, 30px);
+  letter-spacing: -0.035em;
+  margin: 6px 0;
+  line-height: 1.3;
+}
+#task-scope code {
+  display: block;
+  white-space: pre-wrap;
+  font: 13px/1.6 var(--mono);
+  color: #e9e3ff;
+}
+#task-scope small, #task-scope p {
+  color: #b7b5c8;
+  font-size: 13px;
+}
+#task-scope .scope-intro p { margin: 10px 0 0; }
+#task-scope .scope-bar svg {
+  display: block;
+  margin-top: 20px;
+  width: 100%;
+  height: 7px;
+  border-radius: 5px;
+}
+.scope-linked,.scope-sensitive { --tone: #ff94a8; }
+.scope-outside { --tone: #ffd087; }
+.scope-routine { --tone: #9595ae; }
+.scope-inside { --tone: #a792ff; }
+#task-scope rect { fill: var(--tone); }
+#task-scope summary { padding: 15px 24px; }
+#task-scope summary i {
+  background: var(--tone);
+  width: 9px;
+  height: 9px;
+  flex: none;
+  border-radius: 50%;
+}
+#task-scope summary strong {
+  margin-left: auto;
+  font: 17px var(--mono);
+  color: var(--tone);
+}
+#task-scope details p { margin: 0 24px 14px; }
+#task-scope > p { margin: 14px 0; }
+#task-scope .scope-warning { color: #ffd087; }
+#task-scope .scope-row {
+  border-top: 1px solid var(--line);
+  margin: 0 24px;
+  padding: 12px 0;
+}
+#task-scope .scope-row span { font-size: 13px; color: var(--tone); }

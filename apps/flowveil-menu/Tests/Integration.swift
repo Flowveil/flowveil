@@ -44,10 +44,19 @@ struct Integration {
     precondition(config.report("sessions").fragment == "page=sessions")
     precondition(config.report("daily").lastPathComponent == "daily.html")
     precondition(manager.fileExists(atPath: config.report("sessions").path))
+    let started = try monitor.perform(.startTask(base.path))!.task!
+    precondition(started.running && started.outside == 0 && started.sensitive == 0)
+    let stale = try? monitor.perform(.endTask(started.started - 1))
+    precondition(stale == nil)
     let paused = try monitor.perform(.pause)!
     precondition(paused.paused && paused.indicator(configured: 2) == "Ⅱ")
     let attached = try monitor.perform(.connect)!
     precondition(attached.pid == first.pid && attached.paused)
+    precondition(attached.task?.started == started.started)
+    let finished = try monitor.perform(.endTask(started.started))!
+    precondition(finished.paused && finished.task?.running == false)
+    let saved = try String(contentsOf: config.taskReport(started.started), encoding: .utf8)
+    precondition(saved.contains("\"gaps\":true") && !saved.contains("echarts.min.js"))
     let resumed = try monitor.perform(.resume)!
     precondition(!resumed.paused)
     let on = try monitor.perform(.notifications(true))!
