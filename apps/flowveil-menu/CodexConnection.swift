@@ -255,6 +255,9 @@ final class CodexPanel: NSObject, NSWindowDelegate {
     place(primary, 237, 372, 225, 34)
   }
 
+  var isVisible: Bool { panel.isVisible }
+  func close() { panel.close() }
+
   func show() {
     NSApp.activate(ignoringOtherApps: true)
     panel.makeKeyAndOrderFront(nil)

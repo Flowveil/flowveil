@@ -6,9 +6,25 @@ use super::*;
 use std::process::Child;
 
 const COOLDOWN: Duration = Duration::from_secs(300);
-const ALERT: &str = r#"display notification "High-priority activity detected. Review Alerts in your local dashboard." with title "Flowveil""#;
-const TEST: &str =
-    r#"display notification "Test notification from your local monitor." with title "Flowveil""#;
+const NOTIFICATION: &str = r#"use framework "Foundation"
+use scripting additions
+on run messages
+    set preferred to (current application's NSLocale's preferredLanguages()'s firstObject()) as text
+    if preferred is "zh" or preferred starts with "zh-" then
+        set bodyText to item 2 of messages
+    else
+        set bodyText to item 1 of messages
+    end if
+    display notification bodyText with title "Flowveil"
+end run"#;
+const ALERT: [&str; 2] = [
+    "High-priority activity detected. Review Alerts in your local dashboard.",
+    "发现高优先级活动，请打开本地仪表盘查看告警。",
+];
+const TEST: [&str; 2] = [
+    "Test notification from your local monitor.",
+    "这是本地监控发出的测试通知。",
+];
 
 #[derive(Default, Serialize)]
 pub(super) struct Notifier {
@@ -29,12 +45,13 @@ impl Notifier {
         self.pending = self.enabled;
     }
 
-    fn start(&mut self, script: &'static str) -> bool {
+    fn start(&mut self, messages: [&'static str; 2]) -> bool {
         if self.child.is_some() {
             return false;
         }
         let result = Command::new("/usr/bin/osascript")
-            .args(["-e", script])
+            .args(["-e", NOTIFICATION])
+            .args(messages)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

@@ -174,8 +174,8 @@ Repeat `--executable`, `--workspace` or `--sensitive-path` for multiple
 entries. The installer also accepts `--allowlist`, `--follow-releases`
 and `--notify`. Configuration paths are absolute. The file contains target
 paths and startup options, so keep it private. Stop monitoring before
-editing it and choose **Start monitoring** to reload. The menu language
-initially follows macOS and can be changed independently of the dashboard.
+editing it and choose **Start monitoring** to reload. The menu and desktop
+notifications follow the preferred macOS language.
 
 The app uses `monitor start --archive-previous` to keep a stable dashboard
 path. Only directories created with that option can be reused. An exclusive
@@ -335,8 +335,10 @@ directory or its archive until you remove them.
 ### Dashboard views
 
 The macOS background monitor keeps eight views in one local HTML file.
-The selected view persists across refreshes. Language switching preserves
-the view and filters. PID-only snapshots keep their chart navigation.
+The selected view persists across refreshes. Reports use Simplified Chinese
+when the browser’s first preferred language is Chinese and English otherwise.
+A browser language change preserves the current view and filters. PID-only
+snapshots keep their chart navigation.
 
 | View | What to inspect |
 | --- | --- |

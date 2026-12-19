@@ -1274,9 +1274,6 @@ mountViewer(({ zh, tr, previous }) => {
   async function submitControl(button, action, refresh) {
     if (updating) return;
     updating = true;
-    $("language")
-      .querySelectorAll("button")
-      .forEach((b) => (b.disabled = true));
     button.disabled = true;
     try {
       const response = await fetch(
@@ -1296,9 +1293,6 @@ mountViewer(({ zh, tr, previous }) => {
       button.textContent = tr("Not confirmed · Reload to check");
     } finally {
       updating = false;
-      $("language")
-        .querySelectorAll("button")
-        .forEach((b) => (b.disabled = false));
     }
   }
   function trustButton(id, refresh) {

@@ -307,7 +307,6 @@ main {
   }
   header a,
   .actions,
-  #language,
   #hour {
     display: none;
   }

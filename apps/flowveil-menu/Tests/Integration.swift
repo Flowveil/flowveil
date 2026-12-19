@@ -59,6 +59,11 @@ struct Integration {
   static func main() throws {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
+    precondition(AppDelegate.prefersChinese(["zh-Hans-CN", "en-CN"]))
+    precondition(AppDelegate.prefersChinese(["zh-TW"]))
+    precondition(!AppDelegate.prefersChinese(["en-US", "zh-Hans"]))
+    precondition(!AppDelegate.prefersChinese(["fr"]))
+    precondition(!AppDelegate.prefersChinese([]))
     let delegate = AppDelegate()
     delegate.installMenu()
     let item = delegate.item
@@ -68,6 +73,7 @@ struct Integration {
       print("FAIL: status item has no usable menu on first click")
       exit(1)
     }
+    precondition(!menu.items.contains { ["English", "简体中文"].contains($0.title) })
     guard
       delegate.responds(
         to: #selector(NSApplicationDelegate.applicationShouldHandleReopen(_:hasVisibleWindows:)))

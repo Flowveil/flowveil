@@ -68,8 +68,8 @@ exclusions apply before replay. Stopping the monitor leaves these details
 in the private dashboard. The daily store receives no replay records.
 Browser tab storage holds review IDs, expected replay IDs and display
 preferences only.
-The dashboard and evidence report save the language preference (`en` or
-`zh-CN`) under `flowveil-language` in browser local storage when available.
+The dashboard and reports use the browser’s preferred language locally.
+They do not save a language preference or use older language overrides.
 
 The monitor’s `daily.html` and optional `--daily-store` contain application
 display names, dates, sample windows and aggregate counts. Unknown programs

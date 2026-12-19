@@ -1,40 +1,4 @@
 /* Licensed under the Apache License, Version 2.0. */
-#language {
-  display: inline-flex;
-  flex: none;
-  gap: 2px;
-  border-radius: 8px;
-  padding: 3px;
-  border: 1px solid #373541;
-  background: #101015;
-}
-#language button {
-  background: transparent;
-  color: #bfbdce;
-  border: 0;
-  border-radius: 5px;
-  box-shadow: none;
-  min-width: 36px;
-  font:
-    550 12px/22px -apple-system,
-    BlinkMacSystemFont,
-    "PingFang SC",
-    sans-serif;
-  padding: 1px 6px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-#language button:hover {
-  background: #242233;
-}
-#language button[aria-pressed="true"] {
-  color: #ede8ff;
-  background: #423667;
-}
-#language button:focus-visible {
-  outline: 2px solid #c7baff;
-  outline-offset: 1px;
-}
 :lang(zh-CN):is(h1, h2, h3, .eyebrow) {
   letter-spacing: normal;
 }
@@ -73,15 +37,6 @@
 }
 @media (max-width: 370px) {
   nav header .brand svg {
-    display: none;
-  }
-  #language button {
-    min-width: 30px;
-    padding-inline: 3px;
-  }
-}
-@media print {
-  #language {
     display: none;
   }
 }

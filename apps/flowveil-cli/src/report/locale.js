@@ -2,22 +2,19 @@
 "use strict";
 
 // Translate the pristine interface before any captured data enters the DOM.
-// A switch rebuilds the view from the same snapshot, including when frozen.
+// Use the viewer’s language even when the file came from a different machine.
 function mountViewer(render) {
-  const storageKey = "flowveil-language";
+  function prefersChinese() {
+    const preferred = navigator.languages?.[0] || navigator.language || "en";
+    return /^zh(?:[-_]|$)/i.test(preferred);
+  }
   const roots = Array.from(document.body.children).filter((el) =>
     el.matches("header, nav, .zone, main, dialog"),
   );
   const templates = roots.map((el) => el.cloneNode(true));
   const title = document.title;
-  let language = history.state?.flowveilLanguage || "en";
-  try {
-    language = localStorage.getItem(storageKey) || language;
-  } catch {
-    // Some browsers restrict storage on local files.
-  }
+  let zh = prefersChinese();
   function draw(previous) {
-    const zh = language === "zh-CN";
     const tr = (label) =>
       zh && Object.hasOwn(zhCN, label) ? zhCN[label] : label;
     document.documentElement.lang = zh ? "zh-CN" : "en";
@@ -36,37 +33,19 @@ function mountViewer(render) {
         }
       }
     }
-    const cleanup = render({ zh, tr, previous });
-    for (const button of document.querySelectorAll("#language button")) {
-      button.setAttribute(
-        "aria-pressed",
-        button.lang === document.documentElement.lang,
-      );
-      button.onclick = () => {
-        if (button.lang === document.documentElement.lang) return;
-        const state = cleanup();
-        language = button.lang;
-        try {
-          localStorage.setItem(storageKey, language);
-        } catch {
-          try {
-            history.replaceState(
-              { ...history.state, flowveilLanguage: language },
-              "",
-            );
-          } catch {}
-        }
-        roots.forEach((el, i) => {
-          const clone = templates[i].cloneNode(true);
-          el.replaceWith(clone);
-          roots[i] = clone;
-        });
-        draw(state);
-        document
-          .querySelector('#language [aria-pressed="true"]')
-          .focus({ preventScroll: true });
-      };
-    }
+    return render({ zh, tr, previous });
   }
-  draw({});
+  let cleanup = draw({});
+  window.addEventListener("languagechange", () => {
+    const next = prefersChinese();
+    if (next === zh) return;
+    const previous = cleanup();
+    zh = next;
+    roots.forEach((el, i) => {
+      const clone = templates[i].cloneNode(true);
+      el.replaceWith(clone);
+      roots[i] = clone;
+    });
+    cleanup = draw(previous);
+  });
 }

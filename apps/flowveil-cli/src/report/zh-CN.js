@@ -84,7 +84,6 @@ const zhCN = {
   "Already visible at first sample or after a gap":
     "首次采样或中断恢复时已可见",
 
-  Language: "语言",
   "Daily report ↗": "活动日报 ↗",
   "Daily report unavailable": "日报生成失败",
   "Flowveil · Daily activity": "Flowveil · 活动日报",

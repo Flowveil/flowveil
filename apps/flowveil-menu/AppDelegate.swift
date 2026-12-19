@@ -54,9 +54,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private var startupError = false
   private var loginError = false
   private var timer: Timer?
-  private var zh =
-    UserDefaults.standard.string(forKey: "MenuLanguage").map { $0 == "zh" }
-    ?? (Locale.preferredLanguages.first?.hasPrefix("zh") == true)
+  static func prefersChinese(_ languages: [String]) -> Bool {
+    guard let first = languages.first else { return false }
+    return first.lowercased().prefix { $0 != "-" && $0 != "_" } == "zh"
+  }
+  private var zh = AppDelegate.prefersChinese(Locale.preferredLanguages)
 
   private func t(_ english: String, _ chinese: String) -> String { zh ? chinese : english }
 
@@ -74,6 +76,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     installMenu()
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(localeChanged), name: NSLocale.currentLocaleDidChangeNotification,
+      object: nil)
     if CommandLine.arguments.contains("--enable-login")
       && ["off", "unavailable"].contains(loginStatus())
     {
@@ -331,12 +336,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   @objc private func stop() { run(.stop) }
   @objc private func notify() { run(.notifications(current?.notifications != true)) }
   @objc private func quit() { NSApp.terminate(nil) }
-  @objc private func language() {
+  @objc private func localeChanged() {
+    let next = Self.prefersChinese(Locale.preferredLanguages)
+    guard zh != next else { return }
+    zh = next
+    let visible = codexPanel?.isVisible == true
+    codexPanel?.close()
     codexPanel = nil
     codexState = nil
-    zh.toggle()
-    UserDefaults.standard.set(zh ? "zh" : "en", forKey: "MenuLanguage")
     updateButton()
+    if visible { connectCodex() }
   }
   @objc private func settings() { SMAppService.openSystemSettingsLoginItems() }
   @objc private func config() { NSWorkspace.shared.open(Configuration.directory) }
@@ -473,7 +482,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       #selector(login))
     toggle.state = registration == "enabled" ? .on : needsApproval ? .mixed : .off
     add(t("Show configuration", "打开配置目录"), #selector(config), "folder")
-    add(zh ? "English" : "简体中文", #selector(language), "globe")
     menu.addItem(.separator())
     add(t("Quit menu only", "仅退出菜单栏"), #selector(quit))
   }

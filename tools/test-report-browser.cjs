@@ -1312,13 +1312,46 @@ async function checkApplications(page) {
   assert.match(await rows.innerText(), /process.log/);
 }
 
+// Simulate the browser announcing a new preferred language while a report is open.
+// Keep the emulated locale across reloads without relying on report storage.
 async function language(page, lang) {
-  await page.locator('#language button[lang="' + lang + '"]').click();
+  await page.evaluate((value) => {
+    sessionStorage.setItem("test-browser-locale", value);
+    window.dispatchEvent(new Event("languagechange"));
+  }, lang);
   assert.equal(await page.locator("html").getAttribute("lang"), lang);
-  assert.equal(
-    await page.locator('#language [aria-pressed="true"]').getAttribute("lang"),
-    lang,
-  );
+  assert.equal(await page.locator("#language").count(), 0);
+}
+
+async function checkAutoLanguage(browser, root) {
+  for (const [locale, expected] of [
+    ["zh-CN", "zh-CN"],
+    ["zh-TW", "zh-CN"],
+    ["en-US", "en"],
+    ["fr-FR", "en"],
+  ]) {
+    const page = await browser.newPage({ locale });
+    try {
+      await page.addInitScript(
+        (oldValue) => {
+          localStorage.setItem("flowveil-language", oldValue);
+          history.replaceState({ flowveilLanguage: oldValue }, "");
+        },
+        expected === "en" ? "zh-CN" : "en",
+      );
+      for (const name of ["watch.html", "daily.html", "sample.html"]) {
+        await page.goto(pathToFileURL(path.join(root, name)).href);
+        assert.equal(
+          await page.locator("html").getAttribute("lang"),
+          expected,
+          locale + " " + name,
+        );
+        assert.equal(await page.locator("#language").count(), 0);
+      }
+    } finally {
+      await page.close();
+    }
+  }
 }
 
 async function checkWatchCharts(page) {
@@ -1597,8 +1630,17 @@ async function main() {
   fixtures(binary, root);
   const browser = await chromium.launch({ headless: true });
   try {
+    await checkAutoLanguage(browser, root);
     const page = await browser.newPage({
       viewport: { width: 1280, height: 960 },
+    });
+    await page.addInitScript(() => {
+      const locale = () =>
+        sessionStorage.getItem("test-browser-locale") || "en";
+      Object.defineProperties(navigator, {
+        language: { get: locale },
+        languages: { get: () => [locale()] },
+      });
     });
     const errors = [],
       requests = [];
