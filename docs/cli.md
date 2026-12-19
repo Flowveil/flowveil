@@ -137,6 +137,11 @@ Without it the app still opens immediately. **Launch at login** changes
 registration. If macOS requests approval, choose **Check Login Items**
 to open System Settings. The app runs in the graphical login session.
 
+Click the Flowveil mark in the menu bar to open the controls. If the mark
+is hidden while Flowveil is running, open `~/Applications/Flowveil.app`
+again in Finder or Spotlight. The menu appears at the pointer. This keeps
+the current monitor and any paused state intact.
+
 The menu uses the bundled CLI and the private control socket. It refreshes
 about every ten seconds, including while the browser is closed. The number
 next to the mark counts matching executable targets. An exclamation mark

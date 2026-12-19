@@ -1,0 +1,278 @@
+// Licensed under the Apache License, Version 2.0.
+
+import AppKit
+import OSLog
+import ServiceManagement
+
+func loginStatus() -> String {
+  switch SMAppService.mainApp.status {
+  case .enabled: return "enabled"
+  case .requiresApproval: return "approval"
+  case .notRegistered: return "off"
+  case .notFound: return "unavailable"
+  @unknown default: return "unknown"
+  }
+}
+
+func monitor() throws -> Monitor {
+  guard let directory = Bundle.main.executableURL?.deletingLastPathComponent() else {
+    throw MonitorError.configuration
+  }
+  return Monitor(
+    binary: directory.appendingPathComponent("flowveil-cli"), config: try Configuration.load())
+}
+
+private func mark() -> NSImage {
+  let icon = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
+    NSColor.black.setFill()
+    for (y, width) in [(13, 16), (8, 12), (3, 7)] {
+      NSBezierPath(
+        roundedRect: NSRect(x: 1, y: y, width: width, height: 3),
+        xRadius: 1.5, yRadius: 1.5
+      ).fill()
+    }
+    return true
+  }
+  icon.isTemplate = true
+  return icon
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+  private let queue = DispatchQueue(label: "io.flowveil.menu.control", qos: .utility)
+  let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+  private let menu = NSMenu()
+  private let log = Logger(subsystem: "io.flowveil.menu", category: "Menu")
+  private var tracking = false
+  private var client: Monitor?
+  private var current: MonitorStatus?
+  private var busy = false
+  private var pending: Command?
+  private var stopped = false
+  private var startupError = false
+  private var loginError = false
+  private var timer: Timer?
+  private var zh =
+    UserDefaults.standard.string(forKey: "MenuLanguage").map { $0 == "zh" }
+    ?? (Locale.preferredLanguages.first?.hasPrefix("zh") == true)
+
+  private func t(_ english: String, _ chinese: String) -> String { zh ? chinese : english }
+
+  func installMenu() {
+    menu.autoenablesItems = false
+    menu.delegate = self
+    // Publish a populated menu even when AppKit hasn't requested an update.
+    rebuildMenu()
+    item.menu = menu
+    item.button?.image = mark()
+    item.button?.imagePosition = .imageLeading
+    item.button?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+    item.button?.setAccessibilityLabel("Flowveil")
+  }
+
+  func applicationDidFinishLaunching(_ notification: Notification) {
+    installMenu()
+    if CommandLine.arguments.contains("--enable-login")
+      && ["off", "unavailable"].contains(loginStatus())
+    {
+      do { try SMAppService.mainApp.register() } catch {
+        loginError = true
+        NSLog("Login registration failed (%ld)", (error as NSError).code)
+      }
+    }
+    run(.connect)
+    let timer = Timer(
+      timeInterval: 10, target: self, selector: #selector(refresh), userInfo: nil, repeats: true)
+    timer.tolerance = 2
+    RunLoop.main.add(timer, forMode: .common)
+    self.timer = timer
+  }
+
+  func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows _: Bool) -> Bool {
+    // Finder and Spotlight must still work when the status item is hidden.
+    DispatchQueue.main.async { [weak self] in
+      guard let self, !self.tracking else { return }
+      self.rebuildMenu()
+      self.menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+    }
+    return false
+  }
+
+  private var state: String {
+    if client == nil { return t("Check monitor.json", "请检查 monitor.json 配置") }
+    if startupError { return t("Start failed · Check configuration", "启动失败，请检查配置") }
+    if stopped { return t("Stopped", "已停止") }
+    switch current?.state {
+    case "Sampling": return t("Monitoring", "监控中")
+    case "Waiting": return t("Waiting for agents", "等待应用启动")
+    case "Paused": return t("Paused", "已暂停")
+    case "Unavailable": return t("Sample unavailable", "本次采样失败")
+    default: return busy ? t("Connecting…", "连接中…") : t("Monitor offline", "后台未连接")
+    }
+  }
+
+  private func updateButton() {
+    let indicator =
+      current?.indicator(configured: client?.config.executables.count ?? 0)
+      ?? (stopped ? "–" : busy ? "…" : "!")
+    item.button?.title = " " + indicator
+    item.button?.toolTip = "Flowveil · " + state
+    if !tracking { rebuildMenu() }
+  }
+
+  private func run(_ command: Command) {
+    if busy {
+      if case .refresh = command { return }
+      pending = command
+      return
+    }
+    if case .connect = command {
+      client = try? monitor()
+      startupError = false
+      stopped = false
+    }
+    guard let client else {
+      updateButton()
+      return
+    }
+    busy = true
+    if current == nil { updateButton() }
+    queue.async {
+      let result = Result { try client.perform(command) }
+      DispatchQueue.main.async {
+        self.busy = false
+        switch result {
+        case .success(let status):
+          self.current = status
+          self.stopped = status == nil
+          self.startupError = false
+        case .failure:
+          self.current = nil
+          if case .connect = command { self.startupError = true }
+        }
+        self.updateButton()
+        if let command = self.pending {
+          self.pending = nil
+          self.run(command)
+        }
+      }
+    }
+  }
+
+  @objc private func refresh() { run(.refresh) }
+  @objc private func connect() { run(.connect) }
+  @objc private func pause() { run(current?.paused == true ? .resume : .pause) }
+  @objc private func stop() { run(.stop) }
+  @objc private func notify() { run(.notifications(current?.notifications != true)) }
+  @objc private func quit() { NSApp.terminate(nil) }
+  @objc private func language() {
+    zh.toggle()
+    UserDefaults.standard.set(zh ? "zh" : "en", forKey: "MenuLanguage")
+    updateButton()
+  }
+  @objc private func settings() { SMAppService.openSystemSettingsLoginItems() }
+  @objc private func config() { NSWorkspace.shared.open(Configuration.directory) }
+  @objc private func login() {
+    loginError = false
+    if loginStatus() == "approval" {
+      settings()
+      return
+    }
+    do {
+      if loginStatus() == "enabled" {
+        try SMAppService.mainApp.unregister()
+      } else {
+        try SMAppService.mainApp.register()
+      }
+    } catch {
+      loginError = true
+      settings()
+    }
+  }
+  @objc private func openReport(_ sender: NSMenuItem) {
+    guard let key = sender.representedObject as? String, let client else { return }
+    NSWorkspace.shared.open(client.config.report(key))
+  }
+
+  @discardableResult
+  private func add(_ title: String, _ action: Selector? = nil, _ symbol: String? = nil)
+    -> NSMenuItem
+  {
+    let row = NSMenuItem(title: title, action: action, keyEquivalent: "")
+    row.target = self
+    row.isEnabled = action != nil
+    if let symbol { row.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
+    menu.addItem(row)
+    return row
+  }
+
+  private func report(_ title: String, _ page: String, _ symbol: String) {
+    let row = add(title, #selector(openReport(_:)), symbol)
+    row.representedObject = page
+    row.isEnabled =
+      client.map { FileManager.default.fileExists(atPath: $0.config.report(page).path) } ?? false
+  }
+
+  func menuWillOpen(_ menu: NSMenu) {
+    tracking = true
+    log.debug("Opening menu with \(menu.numberOfItems) items")
+  }
+
+  func menuDidClose(_ menu: NSMenu) {
+    tracking = false
+    log.debug("Menu closed")
+    // Let AppKit dispatch the selected item's action before replacing it.
+    DispatchQueue.main.async { [weak self] in
+      guard let self, !self.tracking else { return }
+      self.rebuildMenu()
+    }
+  }
+
+  private func rebuildMenu() {
+    menu.removeAllItems()
+    let logo = NSApp.applicationIconImage?.copy() as? NSImage
+    logo?.size = NSSize(width: 22, height: 22)
+    add("Flowveil  ·  " + state).image = logo
+    if let s = current {
+      let total = client?.config.executables.count ?? s.targets
+      let label = "\(s.active)/\(total)"
+      add(t("\(label) targets · \(s.processes) processes", "\(label) 个目标运行中 · \(s.processes) 个进程"))
+      if let ms = s.sampleMs {
+        let stamp = DateFormatter.localizedString(
+          from: Date(timeIntervalSince1970: Double(ms) / 1000), dateStyle: .none, timeStyle: .medium
+        )
+        add(t("Last sample  \(stamp)", "上次采样  \(stamp)"))
+      }
+      let issues = s.notices + max(total - s.targets, 0)
+      if issues > 0 { add(t("Check \(issues) target(s)", "有 \(issues) 个目标需要检查")) }
+    }
+    menu.addItem(.separator())
+    report(t("Open dashboard", "打开仪表盘"), "overview", "rectangle.grid.2x2")
+    report(t("Sessions", "会话"), "sessions", "clock.arrow.circlepath")
+    let recent = current.map { "  ·  \($0.highRecent)" } ?? ""
+    report(t("High priority · Last 10 min", "近 10 分钟高优先级告警") + recent, "alerts", "bell")
+    report(t("Daily report", "活动日报"), "daily", "calendar")
+    menu.addItem(.separator())
+    if let s = current {
+      add(
+        s.paused ? t("Resume monitoring", "恢复监控") : t("Pause monitoring", "暂停监控"),
+        #selector(pause), s.paused ? "play.circle" : "pause.circle")
+      add(t("Desktop notifications", "桌面通知"), #selector(notify)).state =
+        s.notifications ? .on : .off
+      add(t("Stop monitoring", "停止监控"), #selector(stop), "stop.circle")
+    } else {
+      add(t("Start monitoring", "启动监控"), #selector(connect), "play.circle")
+    }
+    menu.addItem(.separator())
+    let registration = loginStatus()
+    let needsApproval = registration == "approval" || loginError
+    let toggle = add(
+      needsApproval ? t("Check Login Items…", "检查登录项…") : t("Launch at login", "登录时启动"),
+      #selector(login))
+    toggle.state = registration == "enabled" ? .on : needsApproval ? .mixed : .off
+    add(t("Show configuration", "打开配置目录"), #selector(config), "folder")
+    add(zh ? "English" : "简体中文", #selector(language), "globe")
+    menu.addItem(.separator())
+    add(t("Quit menu only", "仅退出菜单栏"), #selector(quit))
+  }
+}

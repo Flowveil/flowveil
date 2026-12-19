@@ -1,11 +1,31 @@
 // Licensed under the Apache License, Version 2.0.
 
-import Foundation
+import AppKit
 
 // Test the actual menu client with an isolated worker. Never register a login item.
 @main
 struct Integration {
+  @MainActor
   static func main() throws {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    let delegate = AppDelegate()
+    delegate.installMenu()
+    let item = delegate.item
+    defer { NSStatusBar.system.removeStatusItem(item) }
+    guard let menu = item.menu, menu.items.contains(where: { $0.isEnabled && $0.action != nil })
+    else {
+      print("FAIL: status item has no usable menu on first click")
+      exit(1)
+    }
+    guard
+      delegate.responds(
+        to: #selector(NSApplicationDelegate.applicationShouldHandleReopen(_:hasVisibleWindows:)))
+    else {
+      print("FAIL: application cannot reopen the menu")
+      exit(1)
+    }
+
     let manager = FileManager.default
     let base = manager.temporaryDirectory.appendingPathComponent(
       "Flowveil test " + UUID().uuidString)

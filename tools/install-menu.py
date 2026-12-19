@@ -59,7 +59,7 @@ def build(destination):
                 "CFBundleExecutable": "Flowveil",
                 "CFBundleIconFile": icon.name,
                 "CFBundleShortVersionString": "0.1.0",
-                "CFBundleVersion": "2",
+                "CFBundleVersion": "3",
                 "LSMinimumSystemVersion": "13.0",
                 "LSUIElement": True,
                 "LSMultipleInstancesProhibited": True,
@@ -69,7 +69,7 @@ def build(destination):
         shutil.copy(ROOT / "target/release/flowveil", cli)
         run("xcrun", "swiftc", "-swift-version", "6", "-O", "-target",
             platform.machine() + "-apple-macos13.0", SOURCE / "Monitor.swift",
-            SOURCE / "main.swift", "-o", binaries / "Flowveil")
+            SOURCE / "AppDelegate.swift", SOURCE / "main.swift", "-o", binaries / "Flowveil")
         run("codesign", "--force", "--sign", "-", "--identifier", "io.flowveil.cli", cli)
         run("codesign", "--force", "--sign", "-", bundle)
         run("codesign", "--verify", "--strict", "--deep", bundle)
