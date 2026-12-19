@@ -408,6 +408,9 @@ impl Worker {
         self.health.refresh(at);
         let visits = self.history.len() as u64;
         if let Some(t) = &mut self.tracker {
+            if let Some(trust) = &self.trust {
+                t.view.alerts.match_rules(&trust.controls.expected);
+            }
             t.journal
                 .publish(at, matches!(self.state, "Stopped" | "Paused"), dashboard);
         }

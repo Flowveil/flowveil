@@ -114,13 +114,14 @@ private files until you remove them.
 
 ### Dashboard views
 
-The macOS background monitor keeps seven views in one local HTML file.
+The macOS background monitor keeps eight views in one local HTML file.
 The selected view persists across refreshes. Language switching preserves
 the view and filters. PID-only snapshots keep their chart navigation.
 
 | View | What to inspect |
 | --- | --- |
 | Overview | Current-day task highlights, sensitive matches and running applications |
+| Sessions | Estimated task timelines, related alerts and recurring launch chains |
 | Activity | Replay, trends, program filters, process chains and snapshot evidence |
 | Files | Workspace changes when enabled, open paths by type and recent files |
 | Network | Local listener matches and TCP peers by port |
@@ -130,6 +131,33 @@ the view and filters. PID-only snapshots keep their chart navigation.
 
 Target paths, file patterns and workspace roots are set at startup. Managing
 exact trust rules requires a configured trust store.
+
+### Estimated sessions
+
+Open **Sessions** or choose **View session** from a task or a linked alert.
+A session covers the retained observations on one continuously sampled
+branch under a monitored process. The first child identifies the branch.
+Parallel branches stay separate. A changed process instance, a sampling
+gap, more than 60 seconds without activity or a ten-minute limit starts
+a new session. Root-only and truncated chains stay in a single 30-second
+replay chapter. Older snapshots can fall back to replay chapters.
+
+The time span runs from the first to the last retained observation. A
+single sample gives no duration. The last 512 events can cover several
+prompts or only part of one. Use the application and activity filters
+to find a session. Expand a row to inspect its timeline, then replay
+the observation behind its summary. Reset the view to resume refresh.
+
+A workspace change appears alongside a session only when its timestamp
+falls in that span and an open path and PID chain match. Other programs
+could have made the change. File and TCP alerts are linked by their latest
+evidence. Repeated launches link to the session where the threshold was
+reached. Aggregate workspace and resource alerts stay in the alert center.
+
+**Recurring launch chains** ranks identical executable paths seen across
+at least two retained sessions by session count and then launch count.
+This summary is computed locally. Frequent activity still needs review
+until you explicitly save a rule.
 
 ### Alert center
 
@@ -160,7 +188,9 @@ test. With fewer than 30 earlier readings the upper bounds apply.
 
 Up to 100 groups remain in the report. Similar signals for the same app
 are grouped for ten minutes from the first observation. Repeated launches
-use their own process families. A new observation reopens a reviewed group.
+use their own process families. Repeat alerts that reach their thresholds
+in the same estimated session share a card within each filter. The session
+timeline retains individual alert records. A new observation reopens a reviewed group.
 Review marks and muted app categories use tab storage. High-priority groups
 cannot be muted individually. The observation list below has separate
 counts and review marks. Neither list changes the underlying baseline.
@@ -308,12 +338,35 @@ entries must match that process chain and sample time. Later activity and
 short-lived processes may be missing. A TCP observation cannot tell you
 how many requests ran, what they returned or whether a program retried.
 
-**Mark expected** sets aside the current group until another child appears.
+**Expected once** sets aside the current group until another child appears.
 **Mute this pattern** also covers later groups with that fingerprint. Open
 **Expected or muted** to undo either action. A sensitive path observed
 alongside a child keeps that group visible. The tab stores observation IDs
 and up to 128 muted fingerprints for this monitor run. Neither action
 changes collection, the review queue, replay or the allowlist.
+
+### Expected launch rules
+
+With `--trust-store FILE`, choose **Remember as expected** on an eligible
+repeat alert. The rule moves matching ordinary repeats to **Expected** and
+leaves sampling, file exclusions and high-priority alerts unchanged. A
+retained sensitive path in the triggering session keeps the corresponding
+repeat alert out of this rule. Revoke rules in **Settings → Expected launch
+rules** or directly on an expected alert.
+
+The fingerprint covers the ordered executable paths from monitored root
+to child. It ignores PIDs, arguments and start times, so the same tools
+can match in different projects when they share a store. A changed path
+starts a new pattern. For an abbreviated process name the monitor checks
+the macOS executable path on both sides of descriptor collection. Missing,
+ambiguous or truncated chains cannot create persistent rules.
+
+The owner-only trust store keeps up to 128 launch fingerprints and save
+times separately from exact file rules. It contains no raw launch paths.
+Reuse that store across restarts. Older stores load with no launch rules.
+Older versions may reject a store containing launch rules. If an executable
+chain is no longer in the report, Settings identifies its rule by the
+fingerprint prefix and save time.
 
 ### Activity replay
 

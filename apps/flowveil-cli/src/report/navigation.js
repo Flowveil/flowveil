@@ -1,7 +1,7 @@
 // Licensed under the Apache License, Version 2.0.
 "use strict";
 
-// The seven monitor views share one immutable local snapshot. PID-only
+// The monitor views share one immutable local snapshot. PID-only
 // snapshots retain their simpler chart and evidence navigation.
 function mountNavigation({
   data,
@@ -19,6 +19,7 @@ function mountNavigation({
   const lang = (en, cn) => (zh ? cn : en);
   const screens = {
     overview: lang("Overview", "概览"),
+    sessions: lang("Sessions", "会话"),
     activity: lang("Activity", "活动"),
     files: lang("Files", "文件"),
     network: lang("Network", "网络"),
@@ -65,12 +66,13 @@ function mountNavigation({
   assign(".zone,#tasks,#brief > .line:first-child,#daily", "overview");
   assign("#applications", "overview activity");
   assign("#brief", "overview activity alerts settings");
-  assign("#health,#target-panel,#preferences", "settings");
+  assign("#health,#target-panel,#preferences,#known-patterns", "settings");
   assign(
     "#alert-center,#observation-key,#priorities,#review,#repeats",
     "alerts",
   );
   assign("#brief > .line:not(:first-child),#trace-panel", "activity alerts");
+  assign("#sessions", "sessions");
   assign("#replay,.charts", "activity");
   assign("#audit", "files network");
   assign("#file-audit,.splits > :first-child,#file-scope", "files");

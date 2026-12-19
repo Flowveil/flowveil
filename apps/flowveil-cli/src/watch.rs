@@ -78,19 +78,28 @@ fn output(cmd: &mut Command, limit: usize) -> Result<(Vec<u8>, bool)> {
 
 fn processes(limit: usize) -> Result<Processes> {
     let (bytes, _) = output(
-        Command::new("/bin/ps").args(["-x", "-ww", "-o", "pid=,ppid=,lstart=,comm="]),
+        Command::new("/bin/ps").args(["-x", "-ww", "-o", "pid=,ppid=,state=,lstart=,comm="]),
         limit,
     )?;
+    process_table(&bytes)
+}
+
+fn process_table(bytes: &[u8]) -> Result<Processes> {
     let mut table = Processes::new();
-    for line in String::from_utf8_lossy(&bytes).lines() {
+    for line in String::from_utf8_lossy(bytes).lines() {
         let mut fields = line.split_whitespace();
         let (Some(pid), Some(parent)) = (fields.next(), fields.next()) else {
             continue;
         };
+        // Unreaped children have exited and no longer own descriptors.
+        // Including them in the lsof selection can invalidate every sample.
+        if fields.next().is_none_or(|state| state.starts_with('Z')) {
+            continue;
+        }
         let started = fields.by_ref().take(5).collect::<Vec<_>>().join(" ");
         // Keep spaces inside the executable path intact for exact matching.
         let mut executable = line.trim_start();
-        for _ in 0..7 {
+        for _ in 0..8 {
             executable = executable
                 .split_once(char::is_whitespace)
                 .map_or("", |(_, tail)| tail.trim_start());
@@ -214,6 +223,9 @@ struct Frame<'a> {
 
 #[derive(Default)]
 struct Snapshot {
+    // Only used for launch-chain fingerprints. Keep file exclusions and
+    // existing process grouping on their original observed identifiers.
+    resolved: BTreeMap<u32, String>,
     current: Processes,
     files: Entries,
     peers: Entries,
@@ -253,6 +265,26 @@ impl Snapshot {
     }
 }
 
+fn executable_path(pid: u32) -> Option<String> {
+    let mut bytes = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: proc_pidpath receives a writable buffer of the advertised size.
+    let length = unsafe {
+        libc::proc_pidpath(
+            i32::try_from(pid).ok()?,
+            bytes.as_mut_ptr().cast(),
+            bytes.len() as u32,
+        )
+    };
+    if length <= 0 {
+        return None;
+    }
+    let path = std::ffi::CStr::from_bytes_until_nul(&bytes)
+        .ok()?
+        .to_str()
+        .ok()?;
+    path.starts_with('/').then(|| path.into())
+}
+
 fn snapshot(
     mut current: Processes,
     roots: &BTreeSet<u32>,
@@ -268,6 +300,11 @@ fn snapshot(
         return Err("too many processes in snapshot".into());
     }
     current.retain(|id, _| ids.contains(id));
+    let mut resolved: BTreeMap<_, _> = current
+        .iter()
+        .filter(|(_, p)| !p.executable.starts_with('/'))
+        .filter_map(|(&pid, _)| executable_path(pid).map(|path| (pid, path)))
+        .collect();
     let names = ids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
     let (bytes, missing) = output(
         Command::new("/usr/sbin/lsof").args(["-nP", "-a", "-p", &names, "-F0pftnT"]),
@@ -287,7 +324,11 @@ fn snapshot(
         return Err("snapshot exceeds --max-events".into());
     }
 
+    resolved.retain(|pid, path| {
+        current.contains_key(pid) && executable_path(*pid).as_ref() == Some(path)
+    });
     Ok(Snapshot {
+        resolved,
         current,
         files,
         peers,
@@ -329,6 +370,8 @@ impl Dashboard {
                 include_str!("report/alerts.js"),
                 "\n",
                 include_str!("report/resources.js"),
+                "\n",
+                include_str!("report/sessions.js"),
                 "\n",
                 include_str!("report/tasks.js"),
                 "\n",
@@ -489,6 +532,16 @@ mod tests {
 #[cfg(test)]
 mod changes_tests {
     use super::*;
+    #[test]
+    fn excludes_exited_children_and_preserves_command_spacing() {
+        let table=process_table(b"1 0 S+ Mon Dec  7 10:20:30 2026 /opt/my  agent\n2 1 Z Mon Dec  7 10:21:22 2026 tool\n").unwrap();
+        assert_eq!(table.len(), 1);
+        assert_eq!(table[&1].executable, "/opt/my  agent");
+        assert_eq!(table[&1].started, "Mon Dec 7 10:20:30 2026");
+        assert!(executable_path(std::process::id())
+            .unwrap()
+            .starts_with('/'));
+    }
     fn frame(started: &str, file: &str, peer: &str) -> Snapshot {
         Snapshot {
             current: BTreeMap::from([(
@@ -501,6 +554,7 @@ mod changes_tests {
             )]),
             files: BTreeSet::from([(9, file.into())]),
             peers: BTreeSet::from([(9, peer.into())]),
+            resolved: BTreeMap::new(),
             partial: false,
         }
     }

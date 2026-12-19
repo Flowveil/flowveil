@@ -21,6 +21,11 @@ pub(super) struct Finding {
     chain: activity::Lineage,
     value: Option<f64>,
     threshold: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
+    expected: bool,
 }
 
 impl Finding {
@@ -38,6 +43,9 @@ impl Finding {
             chain: vec![],
             value: None,
             threshold: None,
+            task: None,
+            pattern: None,
+            expected: false,
         }
     }
 
@@ -94,6 +102,26 @@ pub fn unusual(kind: &str, resource: &str) -> bool {
 }
 
 impl Center {
+    pub fn match_rules(&mut self, rules: &BTreeMap<String, i64>) {
+        for i in &mut self.items {
+            i.expected = i.pattern.as_ref().is_some_and(|id| rules.contains_key(id));
+        }
+    }
+
+    pub fn can_expect(&self, id: &str) -> bool {
+        self.items
+            .iter()
+            .any(|i| i.kind == "repeat" && !i.high && i.pattern.as_deref() == Some(id))
+    }
+
+    pub fn protect(&mut self, tasks: &BTreeSet<u64>) {
+        for item in &mut self.items {
+            if item.task.is_some_and(|id| tasks.contains(&id)) {
+                item.pattern = None;
+            }
+        }
+    }
+
     pub fn discovery(
         &mut self,
         at: i64,
@@ -332,6 +360,22 @@ mod tests {
         assert_eq!(center.items[0].count, 2);
         assert_eq!(center.items[0].id, 2);
         assert_eq!(center.items[0].value, Some(22.));
+    }
+
+    #[test]
+    fn sensitive_evidence_revokes_eligibility_for_the_matching_session_only() {
+        let mut c = Center::default();
+        for (id, key) in [(1, "first"), (2, "second")] {
+            let mut f = Finding::new(0, "repeat", 1, "agent");
+            f.task = Some(id);
+            f.pattern = Some(key.into());
+            c.add(f);
+        }
+        assert!(c.can_expect("first"));
+        c.protect(&BTreeSet::from([1]));
+        assert!(!c.can_expect("first"));
+        assert!(c.can_expect("second"));
+        assert_eq!(c.items.len(), 2);
     }
 
     #[test]

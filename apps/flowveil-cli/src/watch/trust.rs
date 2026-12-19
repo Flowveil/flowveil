@@ -12,10 +12,12 @@ use std::path::Path;
 const MAX_RULES: usize = 512;
 type Rules = BTreeMap<String, i64>;
 
-#[derive(serde::Deserialize, Serialize)]
+#[derive(Default, PartialEq, serde::Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Store {
     flowveil_exact_v1: Rules,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    expected_launches: Rules,
 }
 
 #[derive(Serialize)]
@@ -23,6 +25,7 @@ pub(super) struct Controls {
     pub port: u16,
     pub nonce: String,
     pub rules: Rules,
+    pub expected: Rules,
 }
 
 pub(super) struct Trust {
@@ -57,31 +60,28 @@ fn key(executable: &str, path: &str) -> String {
     )
 }
 
-fn load(path: &Path) -> Result<Rules> {
+fn load(path: &Path) -> Result<Store> {
     let m = path.symlink_metadata()?;
-    if !m.is_file() || m.permissions().mode() & 0o077 != 0 || m.len() > 65536 {
-        return Err("trust store must be a private regular file under 64 KiB".into());
+    if !m.is_file() || m.permissions().mode() & 0o077 != 0 || m.len() > 98304 {
+        return Err("trust store must be a private regular file under 96 KiB".into());
     }
     let store: Store = serde_json::from_slice(&std::fs::read(path)?)?;
-    let rules = store.flowveil_exact_v1;
-    if rules.len() > MAX_RULES
-        || rules
+    if store.flowveil_exact_v1.len() > MAX_RULES
+        || store.expected_launches.len() > 128
+        || store
+            .flowveil_exact_v1
             .keys()
+            .chain(store.expected_launches.keys())
             .any(|k| k.len() != 64 || !k.bytes().all(|v| v.is_ascii_hexdigit()))
     {
         return Err("invalid trust store".into());
     }
-    Ok(rules)
+    Ok(store)
 }
 
-fn save(path: &Path, rules: &Rules, create: bool) -> Result<()> {
+fn save(path: &Path, store: &Store, create: bool) -> Result<()> {
     let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
-    serde_json::to_writer(
-        &mut tmp,
-        &Store {
-            flowveil_exact_v1: rules.clone(),
-        },
-    )?;
+    serde_json::to_writer(&mut tmp, store)?;
     tmp.as_file().sync_all()?;
     if create {
         tmp.persist_noclobber(path)?;
@@ -108,9 +108,9 @@ impl Trust {
     pub fn new(path: PathBuf) -> Result<Self> {
         let path = std::env::current_dir()?.join(path);
         if !path.try_exists()? {
-            save(&path, &Rules::new(), true)?;
+            save(&path, &Store::default(), true)?;
         }
-        let rules = load(&path)?;
+        let store = load(&path)?;
         let mut bytes = [0; 32];
         std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
@@ -122,12 +122,13 @@ impl Trust {
             controls: Controls {
                 port,
                 nonce: format!("{:x}", Sha256::digest(bytes)),
-                rules,
+                rules: store.flowveil_exact_v1,
+                expected: store.expected_launches,
             },
         })
     }
 
-    fn change(&mut self, request: &str, eligible: impl FnOnce(&str) -> bool) -> Result<()> {
+    fn change(&mut self, request: &str, eligible: impl Fn(&str, &str) -> bool) -> Result<()> {
         let mut parts = request.split(' ');
         let (Some(nonce), Some(action), Some(id), None) =
             (parts.next(), parts.next(), parts.next(), parts.next())
@@ -137,21 +138,33 @@ impl Trust {
         if nonce != self.controls.nonce || id.len() != 64 {
             return Err("bad token".into());
         }
-        let mut rules = self.controls.rules.clone();
+        let mut store = load(&self.path)?;
+        if store.flowveil_exact_v1 != self.controls.rules
+            || store.expected_launches != self.controls.expected
+        {
+            return Err("trust store changed".into());
+        }
+        let rules = &mut store.flowveil_exact_v1;
+        let expected = &mut store.expected_launches;
+        let now = chrono::Utc::now().timestamp_millis();
         match action {
-            "trust" if rules.len() < MAX_RULES && eligible(id) => {
-                rules.insert(id.into(), chrono::Utc::now().timestamp_millis());
+            "trust" if rules.len() < MAX_RULES && eligible(action, id) => {
+                rules.insert(id.into(), now);
             }
             "undo" if rules.contains_key(id) => {
                 rules.remove(id);
             }
+            "expect" if expected.len() < 128 && eligible(action, id) => {
+                expected.insert(id.into(), now);
+            }
+            "forget" if expected.contains_key(id) => {
+                expected.remove(id);
+            }
             _ => return Err("unknown rule".into()),
         }
-        if load(&self.path)? != self.controls.rules {
-            return Err("trust store changed".into());
-        }
-        save(&self.path, &rules, false)?;
-        self.controls.rules = rules;
+        save(&self.path, &store, false)?;
+        self.controls.rules = store.flowveil_exact_v1;
+        self.controls.expected = store.expected_launches;
         Ok(())
     }
 
@@ -218,7 +231,12 @@ impl Trust {
                 tracker.view.alerts.notifications.control(cmd);
                 return true;
             }
-            self.change(&s, |id| tracker.eligible(id)).is_ok()
+            self.change(&s, |action, id| match action {
+                "expect" => tracker.view.alerts.can_expect(id),
+                "trust" => tracker.eligible(id),
+                _ => false,
+            })
+            .is_ok()
         });
         let status = if changed {
             "204 No Content"
@@ -234,6 +252,39 @@ impl Trust {
 mod tests {
     use super::*;
     #[test]
+    fn launch_expectations_survive_restart_and_never_exclude_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rules.json");
+        let mut t = Trust::new(path.clone()).unwrap();
+        let id = "a".repeat(64);
+        let file = "b".repeat(64);
+        t.change(&format!("{} trust {file}", t.controls.nonce), |kind, _| {
+            kind == "trust"
+        })
+        .unwrap();
+        let request = format!("{} expect {id}", t.controls.nonce);
+        assert!(t.change(&request, |_, _| false).is_err());
+        t.change(&request, |kind, key| kind == "expect" && key == id)
+            .unwrap();
+        let mut other = Trust::new(path.clone()).unwrap();
+        assert!(other.controls.expected.contains_key(&id));
+        assert_eq!(other.controls.rules.len(), 1);
+        assert!(other.controls.rules.contains_key(&file));
+        assert!(other.change(&request, |_, _| true).is_err());
+        other
+            .change(&format!("{} forget {id}", other.controls.nonce), |_, _| {
+                false
+            })
+            .unwrap();
+        assert!(t
+            .change(&format!("{} undo {file}", t.controls.nonce), |_, _| false)
+            .is_err());
+        let stored = load(&path).unwrap();
+        assert!(stored.expected_launches.is_empty());
+        assert!(stored.flowveil_exact_v1.contains_key(&file));
+    }
+
+    #[test]
     fn only_observed_pairs_can_be_saved_and_revoked() {
         let d = tempfile::tempdir().unwrap();
         let path = d.path().join("private.json");
@@ -243,9 +294,9 @@ mod tests {
         assert!(exact("/app/helper", "/work/�").is_none());
         assert!(exact("helper", "/work/test.txt").is_none());
         let request = format!("{} trust {id}", t.controls.nonce);
-        assert!(t.change(&request, |_| false).is_err());
-        assert!(t.change(&format!("wrong trust {id}"), |_| true).is_err());
-        t.change(&request, |candidate| candidate == id).unwrap();
+        assert!(t.change(&request, |_, _| false).is_err());
+        assert!(t.change(&format!("wrong trust {id}"), |_, _| true).is_err());
+        t.change(&request, |_, candidate| candidate == id).unwrap();
         assert!(!std::fs::read_to_string(&path).unwrap().contains("test.txt"));
         let mut reopened = Trust::new(path.clone()).unwrap();
         assert!(reopened.controls.rules.contains_key(&id));
@@ -253,10 +304,12 @@ mod tests {
             .controls
             .rules
             .contains_key(&key("/other/helper", "/work/test.txt")));
-        assert!(reopened.change(&request, |_| true).is_err());
+        assert!(reopened.change(&request, |_, _| true).is_err());
         reopened
-            .change(&format!("{} undo {id}", reopened.controls.nonce), |_| false)
+            .change(&format!("{} undo {id}", reopened.controls.nonce), |_, _| {
+                false
+            })
             .unwrap();
-        assert!(load(&path).unwrap().is_empty());
+        assert!(load(&path).unwrap().flowveil_exact_v1.is_empty());
     }
 }

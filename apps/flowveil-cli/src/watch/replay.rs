@@ -49,6 +49,8 @@ struct Event {
     #[serde(skip_serializing_if = "Option::is_none")]
     family: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pattern: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     listener: Option<network::Listener>,
 }
 
@@ -80,6 +82,12 @@ impl Log {
         ids: &BTreeMap<String, usize>,
         center: &mut alerts::Center,
     ) {
+        let sensitive: BTreeSet<_> = self
+            .events
+            .iter()
+            .filter(|e| e.hint.is_some())
+            .map(|e| e.task)
+            .collect();
         let mut runs = BTreeMap::new();
         for e in &self.events {
             let Some(key) = e
@@ -89,12 +97,13 @@ impl Log {
             else {
                 continue;
             };
-            let run = runs.entry(key).or_insert((e.at, e.at, 0, 1));
+            let run = runs.entry(key).or_insert((e.at, e.at, 0, 1, false));
             if !(0..=45_000).contains(&e.at.saturating_sub(run.1))
                 || e.at.saturating_sub(run.0) > 600_000
             {
-                *run = (e.at, e.at, 0, 1);
+                *run = (e.at, e.at, 0, 1, false);
             }
+            run.4 |= sensitive.contains(&e.task);
             let reached = run.2 >= 6 && run.3 >= 3;
             if run.1 != e.at {
                 run.3 += 1;
@@ -107,13 +116,18 @@ impl Log {
                     continue;
                 };
                 let id = ids[&snapshot.current[root].executable];
-                center.add(
-                    alerts::Finding::new(at, "repeat", id, &e.agent)
-                        .evidence(&e.resource, &e.chain)
-                        .measure(run.2 as f64, 6.),
-                );
+                let mut finding = alerts::Finding::new(at, "repeat", id, &e.agent)
+                    .evidence(&e.resource, &e.chain)
+                    .measure(run.2 as f64, 6.);
+                finding.task = Some(e.task);
+                if !run.4 {
+                    finding.pattern = e.pattern.clone();
+                }
+                center.add(finding);
             }
         }
+        // A path may appear after a launch was marked expected.
+        center.protect(&sensitive);
     }
 
     pub fn interrupt(&mut self) {
@@ -199,6 +213,11 @@ impl Log {
                 agent,
                 kind,
                 resource: resource.into(),
+                pattern: if kind == "program" && complete {
+                    pattern(next, &chain)
+                } else {
+                    None
+                },
                 family: if kind == "program" {
                     family(generation, next, &chain)
                 } else {
@@ -261,6 +280,28 @@ impl Log {
             }
         }
     }
+}
+
+// An expectation follows executable paths across restarts. Never use
+// display names, truncated chains or instance IDs as persistent rules.
+fn pattern(snapshot: &Snapshot, chain: &activity::Lineage) -> Option<String> {
+    let mut hash = Sha256::new().chain_update(b"flowveil/launch/v1\0");
+    for (_, pid) in chain {
+        let path = snapshot
+            .resolved
+            .get(pid)
+            .unwrap_or(&snapshot.current.get(pid)?.executable);
+        if *pid == 0
+            || !path.starts_with('/')
+            || path.contains(char::REPLACEMENT_CHARACTER)
+            || path[1..].split('/').any(|p| matches!(p, "" | "." | ".."))
+        {
+            return None;
+        }
+        hash.update(path.as_bytes());
+        hash.update([0]);
+    }
+    Some(format!("{:x}", hash.finalize()))
 }
 
 fn family(generation: u64, snapshot: &Snapshot, chain: &activity::Lineage) -> Option<String> {
@@ -366,6 +407,29 @@ mod tests {
         step(&mut log, 12000, &empty, Some(&next));
         step(&mut log, 14000, &next, Some(&empty));
         assert_ne!(log.events[0].group, log.events[2].group);
+    }
+
+    #[test]
+    fn launch_patterns_follow_paths_only_and_reject_ambiguous_chains() {
+        let mut s = fixture();
+        let chain = vec![("agent".into(), 10), ("sh".into(), 11), ("git".into(), 12)];
+        let id = pattern(&s, &chain).unwrap();
+        s.current.get_mut(&12).unwrap().executable = "git".into();
+        assert!(pattern(&s, &chain).is_none());
+        s.resolved.insert(12, "/bin/git".into());
+        assert_eq!(pattern(&s, &chain).unwrap(), id);
+        s.resolved.clear();
+        s.current.get_mut(&12).unwrap().executable = "/bin/git".into();
+        s.current.get_mut(&11).unwrap().started = "b".into();
+        assert_eq!(pattern(&s, &chain).unwrap(), id);
+        s.current.get_mut(&11).unwrap().executable = "/custom/sh".into();
+        assert_ne!(pattern(&s, &chain).unwrap(), id);
+        s.current.get_mut(&11).unwrap().executable = "/bin/sh".into();
+        s.current.get_mut(&10).unwrap().executable = "/other/agent".into();
+        assert_ne!(pattern(&s, &chain).unwrap(), id);
+        s.current.get_mut(&12).unwrap().executable = "/a/../git".into();
+        assert!(pattern(&s, &chain).is_none());
+        assert!(pattern(&s, &vec![("…".into(), 0)]).is_none());
     }
 
     #[test]

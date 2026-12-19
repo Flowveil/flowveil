@@ -1,7 +1,19 @@
 // Licensed under the Apache License, Version 2.0.
 "use strict";
 
-function mountAlerts({ data, zh, $, text, chainText, previous, submit, live }) {
+function mountAlerts({
+  learn,
+  sessions,
+  openSession,
+  data,
+  zh,
+  $,
+  text,
+  chainText,
+  previous,
+  submit,
+  live,
+}) {
   const center = data.review?.alerts;
   if (!center) return;
   const l = (en, cn) => (zh ? cn : en);
@@ -36,7 +48,7 @@ function mountAlerts({ data, zh, $, text, chainText, previous, submit, live }) {
           .slice(-128)
       : [],
   );
-  let tab = ["high", "reviewed", "muted"].includes(state?.tab)
+  let tab = ["high", "reviewed", "muted", "expected"].includes(state?.tab)
     ? state.tab
     : "open";
   let limit = Number.isInteger(previous?.limit) ? previous.limit : 5;
@@ -248,6 +260,15 @@ function mountAlerts({ data, zh, $, text, chainText, previous, submit, live }) {
         "flowveil monitor notifications --output DIRECTORY on|off|test",
       ),
     );
+  explanation.append(
+    text(
+      "p",
+      l(
+        "Remember as expected applies across restarts to repeat alerts with the same executable paths. It never excludes evidence. Manage saved rules in Settings.",
+        "“记为符合预期”跨重启生效，只影响相同可执行路径链的重复启动告警，原始证据始终保留。可在设置中管理规则。",
+      ),
+    ),
+  );
   panel.append(explanation);
   const shortcut = $("overview-links").querySelector('[href="#alerts"]');
   const button = (label, act) => {
@@ -258,17 +279,37 @@ function mountAlerts({ data, zh, $, text, chainText, previous, submit, live }) {
     };
     return b;
   };
-  function card(i) {
+  function card(members) {
+    const i = members[0];
     const [title, why, action, page] = describe(i);
     const row = text("article", "", "alert-card" + (i.high ? " severe" : ""));
     const head = text("div", "", "alert-card-head");
     head.append(
-      text("span", i.high ? l("High", "高优先级") : l("Review", "待核查")),
+      text(
+        "span",
+        tab === "expected"
+          ? l("Expected", "符合预期")
+          : i.high
+            ? l("High", "高优先级")
+            : l("Review", "待核查"),
+      ),
       text("b", title),
       text("small", i.name || l("Workspace", "工作区")),
       text("time", date(i.last)),
     );
-    row.append(head, text("p", why));
+    row.append(
+      head,
+      text(
+        "p",
+        members.length === 1
+          ? why
+          : l(
+              members.length +
+                " repeat alerts reached their thresholds in this estimated session.",
+              "该推测会话中有 " + members.length + " 条重复启动告警达到阈值。",
+            ),
+      ),
+    );
     if (i.count > 1)
       row.append(
         text(
@@ -279,25 +320,63 @@ function mountAlerts({ data, zh, $, text, chainText, previous, submit, live }) {
             l(" · Latest evidence", " · 最近证据"),
         ),
       );
-    if (i.chain.length) row.append(text("code", chainText(i.chain)));
-    for (const sample of i.samples) row.append(text("code", sample));
-    const actions = text("div", "", "alert-actions"),
-      link = text("a", pages[page] + " ↗");
-    link.href = "#" + page;
-    actions.append(link);
-    if (tab !== "muted")
+    const offered = new Set();
+    for (const item of members) {
+      if (item.kind === "repeat" && item.task != null) {
+        const line = text("div", "", "launch-line");
+        const evidence = text("div", "");
+        evidence.append(
+          text("code", chainText(item.chain)),
+          text(
+            "small",
+            date(item.last) +
+              " · " +
+              item.value +
+              l(" launches at detection", " 次启动时触发"),
+          ),
+        );
+        line.append(evidence);
+        if (item.pattern && !offered.has(item.pattern)) {
+          const rule = learn.button(item.pattern);
+          if (rule) line.append(rule);
+          offered.add(item.pattern);
+        }
+        row.append(line);
+      } else {
+        if (item.chain.length) row.append(text("code", chainText(item.chain)));
+        for (const sample of item.samples) row.append(text("code", sample));
+      }
+    }
+    const actions = text("div", "", "alert-actions");
+    const task = sessions?.links.get(i.id);
+    if (task != null) {
+      const b = text(
+        "button",
+        l("View session ↗", "查看会话 ↗"),
+        "quiet view-session",
+      );
+      b.onclick = () => openSession(task);
+      actions.append(b);
+    } else {
+      const link = text("a", pages[page] + " ↗");
+      link.href = "#" + page;
+      actions.append(link);
+    }
+    if (tab !== "muted" && tab !== "expected")
       actions.append(
         button(
           reviewed.has(i.id)
             ? l("Reopen", "重新打开")
             : l("Mark reviewed", "标记已核查"),
           () => {
-            if (reviewed.has(i.id)) reviewed.delete(i.id);
-            else reviewed.add(i.id);
+            for (const item of members) {
+              if (tab === "reviewed") reviewed.delete(item.id);
+              else reviewed.add(item.id);
+            }
           },
         ),
       );
-    if (!i.high)
+    if (!i.high && tab !== "expected")
       actions.append(
         button(
           muted.has(token(i))
@@ -317,9 +396,16 @@ function mountAlerts({ data, zh, $, text, chainText, previous, submit, live }) {
     return row;
   }
   function draw() {
-    const groups = { open: [], high: [], reviewed: [], muted: [] };
+    const groups = {
+      open: [],
+      high: [],
+      reviewed: [],
+      muted: [],
+      expected: [],
+    };
     for (const i of items) {
-      if (!i.high && muted.has(token(i))) groups.muted.push(i);
+      if (learn.expected(i)) groups.expected.push(i);
+      else if (!i.high && muted.has(token(i))) groups.muted.push(i);
       else if (reviewed.has(i.id)) groups.reviewed.push(i);
       else {
         groups.open.push(i);
@@ -327,11 +413,22 @@ function mountAlerts({ data, zh, $, text, chainText, previous, submit, live }) {
       }
     }
     groups.open.sort((a, b) => Number(b.high) - Number(a.high));
+    for (const [id, bucket] of Object.entries(groups)) {
+      const grouped = new Map();
+      for (const i of bucket) {
+        const k =
+          i.kind === "repeat" && i.task != null ? "task-" + i.task : i.id;
+        if (!grouped.has(k)) grouped.set(k, []);
+        grouped.get(k).push(i);
+      }
+      groups[id] = [...grouped.values()];
+    }
     const labels = {
       open: l("Open", "待核查"),
       high: l("High priority", "高优先级"),
       reviewed: l("Reviewed", "已核查"),
       muted: l("Muted", "已静音"),
+      expected: l("Expected", "符合预期"),
     };
     tabs.replaceChildren();
     for (const [id, label] of Object.entries(labels)) {
@@ -369,8 +466,8 @@ function mountAlerts({ data, zh, $, text, chainText, previous, submit, live }) {
     foot.textContent =
       items.length +
       l(
-        " groups retained · Up to 100 per run · Similar observations grouped for 10 minutes.",
-        " 个保留分组 · 每次运行最多保留 100 组 · 相似观测按 10 分钟分组合并。",
+        " retained alerts · Up to 100 per run · Repeated launches are grouped by estimated session.",
+        " 条保留告警 · 每次运行最多保留 100 条 · 重复启动按推测会话合并。",
       );
     if (
       data.review.incomplete ||
@@ -393,5 +490,6 @@ function mountAlerts({ data, zh, $, text, chainText, previous, submit, live }) {
     draw();
   };
   draw();
+  learn.listen(draw);
   return () => ({ ...save(), limit });
 }

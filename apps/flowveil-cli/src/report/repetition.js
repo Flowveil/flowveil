@@ -59,7 +59,16 @@ function repeatedPrograms(events, legacy) {
   );
 }
 
-function mountRepetition({ data, zh, $, text, time, chainText, previous }) {
+function mountRepetition({
+  learn,
+  data,
+  zh,
+  $,
+  text,
+  time,
+  chainText,
+  previous,
+}) {
   const review = data.review;
   if (!review?.replay) return;
   const legacy = !data.remaining && review.replay.generation === undefined;
@@ -106,8 +115,13 @@ function mountRepetition({ data, zh, $, text, time, chainText, previous }) {
         ),
       ),
     );
+  const remembered = (g) =>
+    g.first.pattern &&
+    learn.saved.has(g.first.pattern) &&
+    !g.items.some((e) => learn.protectedTasks.has(e.task));
   const hidden = (g) =>
-    !g.sensitive && (marks.has(g.last.id) || muted.has(g.token));
+    !g.sensitive &&
+    (remembered(g) || marks.has(g.last.id) || muted.has(g.token));
   const toggle = $("repeat-switch");
   const list = $("repeat-list");
   function persist() {
@@ -160,6 +174,12 @@ function mountRepetition({ data, zh, $, text, time, chainText, previous }) {
         g.actions.append(
           text("strong", lang("Sensitive path observed", "出现敏感路径")),
         );
+      } else if (remembered(g)) {
+        g.actions.append(
+          text("span", lang("Expected · Saved rule", "符合预期 · 已保存规则")),
+        );
+        const undo = learn.button(g.first.pattern);
+        if (undo) g.actions.append(undo);
       } else if (hidden(g)) {
         g.actions.append(
           text(
@@ -174,7 +194,10 @@ function mountRepetition({ data, zh, $, text, time, chainText, previous }) {
           muted.delete(g.token);
         });
       } else {
-        button(lang("Mark expected", "标记为符合预期"), () =>
+        const remember = learn.button(g.first.pattern);
+        if (remember && !g.items.some((e) => learn.protectedTasks.has(e.task)))
+          g.actions.append(remember);
+        button(lang("Expected once", "本次符合预期"), () =>
           marks.add(g.last.id),
         );
         if (!legacy)
@@ -329,10 +352,11 @@ function mountRepetition({ data, zh, $, text, time, chainText, previous }) {
         "符合预期标记仅在当前标签页有效。",
       )
     : lang(
-        "Mark expected sets aside the current observations. Muting also covers future repeats under this parent chain until a sampling gap or restart. Both affect this tab only. Evidence and alerts stay available.",
-        "“标记为符合预期”只收起当前记录。“忽略此类重复”也会收起同一父进程链下该程序后续的重复行为，直到采样中断或父进程重启。两者仅在本标签页生效，原始证据与告警仍保留。",
+        "Expected once sets aside the current observations. Muting also covers future repeats under this parent chain until a sampling gap or restart. Both affect this tab only. Evidence and alerts stay available.",
+        "“本次符合预期”只收起当前记录。“忽略此类重复”也会收起同一父进程链下该程序后续的重复行为，直到采样中断或父进程重启。两者仅在本标签页生效，原始证据与告警仍保留。",
       );
   $("repeat-policy").hidden = !runs.length;
   update();
+  learn.listen(update);
   return () => ({ ...saved(), showHidden });
 }

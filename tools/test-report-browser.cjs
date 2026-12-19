@@ -143,6 +143,7 @@ function watchFixture(root, repository) {
       "navigation.js",
       "alerts.js",
       "resources.js",
+      "sessions.js",
       "tasks.js",
       "repetition.js",
       "audit.js",
@@ -270,6 +271,65 @@ function watchFixture(root, repository) {
       replay: { total: 1, events: events.slice(0, 1) },
     };
     write("yesterday.html");
+    const pattern = "c".repeat(64);
+    const cmd = { ...example(at - 9000, 41, "make"), pattern };
+    const file = {
+      ...cmd,
+      id: 42,
+      kind: "workspace",
+      resource: "/demo/a.txt",
+      at: at - 8000,
+    };
+    const peer = {
+      ...cmd,
+      id: 43,
+      kind: "peer",
+      resource: "192.0.2.7:443",
+      at,
+    };
+    const repeat = {
+      ...frame.review.alerts.items[3],
+      pattern,
+      chain: cmd.chain,
+      task: 41,
+      at,
+      last: at,
+      count: 1,
+      value: 6,
+    };
+    const second = { ...example(at, 44, "make"), pattern };
+    frame.review = {
+      ...frame.review,
+      started: at - 70000,
+      replay: { total: 4, events: [cmd, file, peer, second] },
+      alerts: {
+        ...frame.review.alerts,
+        items: [
+          repeat,
+          { ...repeat, id: 10 },
+          { ...repeat, id: 11, pattern: undefined, task: 44 },
+        ],
+      },
+    };
+    const change = {
+      at: at - 5000,
+      path: file.resource,
+      open: [cmd.chain],
+      after: { bytes: 9, modified: at },
+    };
+    frame.changes = {
+      status: "active",
+      at,
+      counts: [3, 0, 0],
+      files: 3,
+      events: [
+        change,
+        { ...change, open: [second.chain] },
+        { ...change, at: at - 20000 },
+      ],
+    };
+    write("sessions.html");
+    delete frame.changes;
     frame.review = previous;
     delete frame.targets;
   }
@@ -590,7 +650,7 @@ async function view(page, id) {
 async function checkViews(page, open) {
   await open("views.html");
   await language(page, "en");
-  assert.equal(await page.locator("#sections a").count(), 7);
+  assert.equal(await page.locator("#sections a").count(), 8);
   const tasks = page.locator("#task-list");
   assert.match(await page.locator("#summary").innerText(), /TCP connection/);
   assert.match(await tasks.innerText(), /Python/);
@@ -649,6 +709,7 @@ async function checkViews(page, open) {
   await language(page, "en");
   await page.setViewportSize({ width: 375, height: 844 });
   for (const id of [
+    "sessions",
     "activity",
     "files",
     "network",
@@ -705,6 +766,37 @@ async function checkViews(page, open) {
   assert.match(await tasks.innerText(), /HTTPS helper/);
 }
 
+async function checkSessions(page, open) {
+  await open("sessions.html");
+  await language(page, "en");
+  await view(page, "alerts");
+  assert.equal(await page.locator(".alert-card").count(), 2);
+  assert.equal(
+    await page.locator(".alert-card").first().locator(".launch-line").count(),
+    2,
+  );
+  await page.locator(".view-session").first().click();
+  const body = page.locator(".session-body");
+  assert.equal(await page.locator(".session-row").count(), 2);
+  assert.match(
+    await page.locator("#common-launches summary").innerText(),
+    /Recurring launch chains · 1/,
+  );
+  assert.match(await body.innerText(), /192.0.2.7:443/);
+  assert.match(await body.innerText(), /Changes · 1/);
+  assert.match(await body.innerText(), /Alerts · 2/);
+  await body.locator('button[value="changes"]').click();
+  assert.equal(await body.locator("li").count(), 1);
+  await language(page, "zh-CN");
+  assert.match(await body.locator("li").innerText(), /新增/);
+  await page.locator("#session-filter").selectOption("network");
+  assert.equal(await page.locator(".session-row").count(), 1);
+  await page.locator(".session-heading").first().click();
+  await body.getByText("回放关键观测").click();
+  assert(await page.locator("#replay-body").isVisible());
+  await language(page, "en");
+}
+
 async function checkRepetition(page, open) {
   await open("repetition.html");
   await language(page, "en");
@@ -728,7 +820,7 @@ async function checkRepetition(page, open) {
   assert(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
   await page.setViewportSize({ width: 1280, height: 960 });
   await language(page, "en");
-  await curl.getByText("Mark expected").click();
+  await curl.getByText("Expected once").click();
   assert.equal(await cards.count(), 1);
   await open("new-repetition.html");
   await view(page, "alerts");
@@ -1340,6 +1432,7 @@ async function main() {
     await checkWatchCharts(page);
     await checkDaily(page);
     await checkViews(page, open);
+    await checkSessions(page, open);
     await checkRepetition(page, open);
     await open("audit.html");
     await checkAudit(page);

@@ -232,6 +232,7 @@ function mountTasks({
   replay,
   previous = {},
   openActivity,
+  openSession,
 }) {
   const log = data.review?.replay;
   if (!log) return;
@@ -417,7 +418,9 @@ function mountTasks({
       openActivity();
       replay.inspect(g.proof.group);
     };
-    actions.append(jump);
+    const session = text("button", lang("View session", "查看会话"), "quiet");
+    session.onclick = () => openSession(g.first.task ?? g.first.group);
+    actions.append(session, jump);
     body.append(
       actions,
       evidence,

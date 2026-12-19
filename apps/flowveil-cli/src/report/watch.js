@@ -1875,7 +1875,15 @@ mountViewer(({ zh, tr, previous }) => {
     render();
   }
   if (data.review) reviewActivity(data.review);
+  const learn = mountLearning({
+    data,
+    zh,
+    $,
+    text,
+    submit: canChange ? submitControl : null,
+  });
   const repetition = mountRepetition({
+    learn,
     data,
     zh,
     $,
@@ -1916,7 +1924,28 @@ mountViewer(({ zh, tr, previous }) => {
       previous: previous.replay,
       live,
     });
+  const sessions = mountSessions({
+    data,
+    zh,
+    $,
+    text,
+    visible,
+    time,
+    chainText,
+    loopback,
+    learn,
+    previous: previous.sessions,
+    openActivity: (group) => {
+      pages?.go("activity");
+      replay.inspect(group);
+    },
+  });
+  const openSession = (key) => {
+    pages?.go("sessions");
+    sessions.open(key);
+  };
   const tasks = mountTasks({
+    openSession,
     openActivity: () => pages?.go("activity"),
     data,
     zh,
@@ -1977,6 +2006,9 @@ mountViewer(({ zh, tr, previous }) => {
     live,
   });
   const alerts = mountAlerts({
+    learn,
+    sessions,
+    openSession,
     data,
     zh,
     $,
@@ -1996,6 +2028,7 @@ mountViewer(({ zh, tr, previous }) => {
         !shown("trace-panel") &&
         !shown("replay-body") &&
         !(shown("tasks") && tasks?.busy()) &&
+        !(shown("sessions") && sessions?.busy()) &&
         !(shown("scope") && (selected || scope.value !== "0")) &&
         !Array.from(
           document.querySelectorAll(
@@ -2023,6 +2056,7 @@ mountViewer(({ zh, tr, previous }) => {
       audit: audit?.(),
       repetition: repetition?.(),
       tasks: tasks?.save(),
+      sessions: sessions?.save(),
       trace: $("chain-tabs").querySelector('[aria-expanded="true"]')?.value,
       expanded: Array.from(document.querySelectorAll("details")).flatMap(
         (el, i) => (el.open ? [i] : []),

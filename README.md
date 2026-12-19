@@ -104,9 +104,19 @@ a login item. After logging back in, start a new monitor with a fresh output
 directory.
 
 The local dashboard opens on **Overview** with highlights from the current
-monitor day. Switch between **Activity**, **Files**, **Network**,
+monitor day. Switch between **Sessions**, **Activity**, **Files**, **Network**,
 **Resources**, **Alerts** and **Settings** from the same offline report.
 Choose **All activity** in the task summary to see older retained groups.
+
+**Follow a task across processes.** Open **Sessions** for a timeline
+of observed programs, open files, workspace changes, connections and alerts.
+Sessions are estimated from process branches. Their time spans cover the
+retained observations. [How sessions are grouped](docs/cli.md#estimated-sessions)
+
+**Reduce repeat alerts.** Start with `--trust-store captures/trusted-files.json`
+and choose **Remember as expected** on an ordinary repeated launch. Flowveil
+keeps the evidence and groups future matches under **Expected**. Revoke a
+rule in **Settings**. [How rules work](docs/cli.md#expected-launch-rules)
 
 **Get notified while the dashboard is closed.** Add `--notify` to
 `monitor start` on macOS, or run `flowveil monitor notifications --output
@@ -138,7 +148,7 @@ Choose **All activity** to include groups whose purpose is unknown.
 **Spot repeated work.** Open **Alerts → Repeated activity** to see when the same
 parent process chain repeatedly launches a program. Expand a group to
 inspect timestamps, process IDs, open paths and TCP peers observed together.
-You can mark a batch as expected or mute repeats in this tab. Repetition
+You can set aside a batch or mute repeats in this tab. Repetition
 alone cannot identify a failed request, an infinite loop or token usage.
 [How repeat detection works](docs/cli.md#repeated-activity)
 
