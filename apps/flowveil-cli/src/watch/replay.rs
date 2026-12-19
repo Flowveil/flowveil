@@ -7,7 +7,7 @@ use flowveil_detection::assets::asset_hint;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-const LIMIT: usize = 512;
+pub(super) const LIMIT: usize = 512;
 const WINDOW_MS: i64 = 30_000;
 const TASK_MS: i64 = 600_000;
 const IDLE_MS: i64 = 60_000;
@@ -102,6 +102,32 @@ impl Log {
                     .then_some(event.resource.as_str());
                 prompts.link(event.at, event.id, *root, owner, path);
             }
+        }
+    }
+
+    // Resolve only the exact evidence used by a finding. Like the offline
+    // lookup, reject ambiguous keys, baseline samples and unrelated tasks.
+    pub fn alert_observation(
+        &self,
+        at: i64,
+        chain: &activity::Lineage,
+        resource: &str,
+        kind: &str,
+        task: Option<u64>,
+    ) -> Option<u64> {
+        let mut matches = self
+            .events
+            .iter()
+            .filter(|e| e.at == at && e.resource == resource && e.chain == *chain);
+        let e = matches.next()?;
+        if e.baseline || matches.next().is_some() {
+            return None;
+        }
+        match kind {
+            "sensitive" if e.hint.is_some() => Some(e.id),
+            "repeat" if e.kind == "program" && task == Some(e.task) => Some(e.id),
+            "outside" | "peer" if e.kind == kind => Some(e.id),
+            _ => None,
         }
     }
 

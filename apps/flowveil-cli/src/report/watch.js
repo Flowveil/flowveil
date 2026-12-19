@@ -1568,6 +1568,7 @@ mountViewer(({ zh, tr, previous }) => {
             : new Date(first.at).toLocaleString(locale),
         ),
       );
+      if (items.length === 1) prompts?.observation(info, first);
       info.append(
         title,
         text(
@@ -1597,6 +1598,7 @@ mountViewer(({ zh, tr, previous }) => {
             detail.append(
               text("small", time(item.at) + " · " + chainText(item.chain)),
             );
+          prompts?.observation(detail, item);
           detail.append(fileRow(item));
         }
         info.append(detail);
@@ -1868,6 +1870,17 @@ mountViewer(({ zh, tr, previous }) => {
     };
     render();
   }
+  const prompts = promptLookup(
+    data.review,
+    zh,
+    text,
+    time,
+    (id) => {
+      pages?.go("sessions");
+      sessions.openPrompt(id);
+    },
+    series,
+  );
   if (data.review) reviewActivity(data.review);
   const learn = mountLearning({
     data,
@@ -1900,10 +1913,6 @@ mountViewer(({ zh, tr, previous }) => {
       loopback,
       previous: previous.audit,
     });
-  const prompts = promptLookup(data.review, zh, text, time, (id) => {
-    pages?.go("sessions");
-    sessions.openPrompt(id);
-  });
   const replay =
     data.review &&
     mountReplay({

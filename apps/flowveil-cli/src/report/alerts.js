@@ -243,6 +243,7 @@ function mountAlerts({
       );
       button.onclick = () => prompts.openTool(turn, index);
       row.append(
+        prompts.hook(turn, tool),
         text(
           "small",
           date(tool.at) +
@@ -430,6 +431,7 @@ function mountAlerts({
     const i = members[0];
     const [title, why, action, page] = describe(i);
     const row = text("article", "", "alert-card" + (i.high ? " severe" : ""));
+    prompts?.alerts(row, members);
     const head = text("div", "", "alert-card-head");
     head.append(
       text(
@@ -492,7 +494,6 @@ function mountAlerts({
               l(" launches at detection", " 次启动时触发"),
           ),
         );
-        prompts?.alert(evidence, item, 0);
         line.append(evidence);
         if (item.pattern && !offered.has(item.pattern)) {
           const rule = learn.button(item.pattern);
@@ -502,10 +503,7 @@ function mountAlerts({
         row.append(line);
       } else {
         if (item.chain.length) row.append(text("code", chainText(item.chain)));
-        item.samples.forEach((sample, index) => {
-          row.append(text("code", sample));
-          prompts?.alert(row, item, index);
-        });
+        for (const sample of item.samples) row.append(text("code", sample));
       }
     }
     const actions = text("div", "", "alert-actions");

@@ -262,10 +262,11 @@ or replace `metadata` with `preview` or `off`.
 
 The last two labels are tentative. Concurrent candidates, sampling gaps,
 unrecognized executable names and short-lived operations can leave events
-unlinked. Hooks may be missing or supplied by other local programs. No hook
-event changes an alert or grants trust. The timeline keeps up to 40 turns,
-32 recent tools and 32 replay references per turn. Older observations can
-expire from replay. Task reports and daily summaries omit prompt text.
+unlinked. Hooks may be missing or supplied by other local programs. Hook events
+do not change alert thresholds, priority, notifications or trust. The
+timeline keeps up to 40 turns, 32 recent tools and 32 replay references per
+turn. Older observations can expire from replay. Task reports and daily
+summaries omit prompt text.
 
 #### Short-lived file requests
 
@@ -299,18 +300,26 @@ was missing. These counts cannot measure overall capture coverage.
 
 ### Task relevance
 
-In **Alerts**, expand **View prompt** below a file, connection or repeated
-launch. **Activity → Replay → View evidence** offers the same lookup for
-individual observations. **Open in timeline** highlights that observation
-in its turn. With metadata only or a withheld preview, **View turn details**
-shows the available context without the prompt text. Capture must have been
-enabled when the agent submitted the prompt. Earlier chats cannot be recovered.
+In **Alerts**, each card starts with the available prompt preview and
+the basis for the link. **View evidence** jumps to the exact step. If
+the step has left the timeline, **View turn** opens the retained turn.
+Individual observations show matched prompts above their evidence.
+**Activity → Replay → View evidence** also offers a prompt lookup.
 
-Lookup uses the observation time, process chain and resource to find a
-retained replay event and its existing prompt link. For grouped findings
-only the latest sample has a timestamp. A sensitive file and a later TCP
-peer are checked separately. Aggregate resource alerts have no individual
-prompt link. Even a process tree match is an estimate.
+When an alert is created, Flowveil matches each eligible observation by
+timestamp, process chain and resource. It keeps the alert and observation
+IDs with the turn, without copying the prompt. The link survives the
+32-step display limit and replay eviction while both the alert and the
+turn remain. New grouped evidence replaces the previous link. Only the
+latest sample has a timestamp. File and connection observations in a
+linked alert are matched separately. Process and time links are estimates.
+
+When a preview is missing, check the explanation at the top of the card.
+Prompt capture may be off, set to metadata only, or withholding private
+text. Earlier chats cannot be recovered. Sampling gaps, concurrent turns,
+a missing tool hook or an expired observation can prevent a unique match.
+CPU, memory and workspace change totals can span multiple requests.
+Flowveil never substitutes the most recent prompt for missing evidence.
 
 In **Sessions → Prompt timeline**, each collapsed turn highlights one
 retained step. Choose **View evidence** to jump to that exact step, or

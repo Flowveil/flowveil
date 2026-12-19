@@ -568,7 +568,7 @@ function selectPromptStep(panel, step) {
     row.querySelector(".prompt-filter").click();
   panel.querySelector(".prompt-selected")?.classList.remove("prompt-selected");
   step.classList.add("prompt-selected");
-  step.tabIndex = -1;
+  if (step.tagName !== "SUMMARY") step.tabIndex = -1;
   step.focus({ preventScroll: true });
   step.scrollIntoView({ block: "center" });
 }
@@ -680,6 +680,7 @@ function mountPrompts({ timeline, log, zh, $, text, chainText, openActivity }) {
     const row = text("details", ""),
       title = text("summary", ""),
       info = text("div", "");
+    title.dataset.observation = "turn-" + t.number;
     const agent = t.agent === "codex" ? "Codex" : "Claude Code";
     const name = t.redacted
       ? l(

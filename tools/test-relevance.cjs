@@ -232,3 +232,52 @@ assert.match(
 );
 assert.match(highlight([connection], true).message, /采样.*30 秒/);
 console.log("Prompt highlight checks passed");
+
+// A retained alert link can outlive both replay and the timeline's recent
+// steps. It must never jump to a different observation or a new group ID.
+const savedFile = { ...a, links: [], alert_links: [[71, 0, 12, "process"]] };
+const savedPeer = { ...b, links: [], alert_links: [[71, 1, 13, "time"]] };
+const savedAlert = { ...alert, id: 71 };
+const pinned = index([], [savedFile, savedPeer]);
+assert.equal(pinned.find(savedAlert, 0)?.turn, savedFile);
+assert.equal(pinned.find(savedAlert, 1)?.turn, savedPeer);
+assert.equal(pinned.find(savedAlert, 0)?.event, undefined);
+assert(!pinned.find({ ...savedAlert, id: 72 }, 0));
+assert(!pinned.find(savedAlert, 2));
+assert(
+  !index([], [savedFile, { ...savedFile, number: 3 }]).find(savedAlert, 0),
+);
+assert(!index([{ ...file, baseline: true }], [savedFile]).find(savedAlert, 0));
+assert(
+  !index([{ ...file, resource: "/wrong/file" }], [savedFile]).find(
+    savedAlert,
+    0,
+  ),
+);
+assert.equal(index([file], [savedFile]).find(savedAlert, 0)?.event?.id, 12);
+const pairedTurn = {
+  ...a,
+  links: [],
+  tools: [{ file: { observation: 12, path: ".env" } }],
+};
+assert.equal(index([file], [pairedTurn]).find(latest, 0)?.turn, pairedTurn);
+assert(
+  !index(
+    [file],
+    [
+      {
+        ...pairedTurn,
+        tools: [{ file: { observation: 12, path: "/different" } }],
+      },
+    ],
+  ).find(latest, 0),
+);
+
+assert.equal(typeof pair.forSample, "function");
+assert.equal(pair.forSample(file.at, chain, file.resource)?.turn, a);
+assert(!pair.forSample(file.at + 1, chain, file.resource));
+assert(!pair.forSample(file.at, [["other", 1]], file.resource));
+assert(
+  !index([file, { ...file, id: 15 }]).forSample(file.at, chain, file.resource),
+);
+console.log("Retained alert prompt checks passed");

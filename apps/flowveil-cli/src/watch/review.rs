@@ -161,6 +161,18 @@ impl Tracker {
         at: i64,
         previous: Option<&Snapshot>,
     ) {
+        self.collect(snapshot, targets, at, previous);
+        let view = &mut self.view;
+        view.alerts.link_prompts(&view.replay, &mut view.prompts);
+    }
+
+    fn collect(
+        &mut self,
+        snapshot: &Snapshot,
+        targets: &BTreeSet<String>,
+        at: i64,
+        previous: Option<&Snapshot>,
+    ) {
         // Release changes must not renumber other agents or reuse historical IDs.
         self.ordinals.retain(|k, _| targets.contains(k));
         for target in targets {

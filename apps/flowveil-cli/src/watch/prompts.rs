@@ -324,6 +324,9 @@ struct Turn {
     redacted: bool,
     tools: VecDeque<Tool>,
     links: VecDeque<(u64, &'static str)>,
+    // Finding ID, sample index, observation ID and original link basis.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    alert_links: Vec<(u64, usize, u64, &'static str)>,
     #[serde(skip)]
     session: String,
     #[serde(skip)]
@@ -338,6 +341,10 @@ struct Turn {
 pub(super) struct Timeline {
     #[serde(skip)]
     serial: u64,
+    // Share one bounded lookup across turns, including observations that
+    // have already left the 32-step display window in the same sample.
+    #[serde(skip)]
+    recent: BTreeMap<u64, (u64, &'static str)>,
     pub mode: Mode,
     turns: VecDeque<Turn>,
     unmatched: u64,
@@ -423,6 +430,7 @@ impl Timeline {
                 redacted: e.redacted,
                 tools: VecDeque::new(),
                 links: VecDeque::new(),
+                alert_links: Vec::new(),
                 session: e.session,
                 key: e.turn,
                 process,
@@ -495,6 +503,7 @@ impl Timeline {
     }
 
     pub fn interrupt(&mut self) {
+        self.recent.clear();
         for t in &mut self.turns {
             t.eligible = false;
             for tool in &mut t.tools {
@@ -542,6 +551,25 @@ impl Timeline {
         }
         turn.links.push_front((id, basis));
         turn.links.truncate(32);
+        self.recent.insert(id, (turn.number, basis));
+        if self.recent.len() > replay::LIMIT {
+            self.recent.pop_first();
+        }
+    }
+
+    pub fn retain_alerts(&mut self, ids: &BTreeSet<u64>) {
+        for turn in &mut self.turns {
+            turn.alert_links.retain(|link| ids.contains(&link.0));
+        }
+    }
+
+    pub fn pin_alert(&mut self, finding: u64, sample: usize, observation: u64) {
+        let Some(&(number, basis)) = self.recent.get(&observation) else {
+            return;
+        };
+        if let Some(turn) = self.turns.iter_mut().find(|t| t.number == number) {
+            turn.alert_links.push((finding, sample, observation, basis));
+        }
     }
 }
 
@@ -560,6 +588,171 @@ mod tests {
             parent: 1,
             started: "A".into(),
         }
+    }
+
+    fn source() -> Snapshot {
+        let mut snapshot = Snapshot::default();
+        snapshot.current.insert(7, owner());
+        snapshot
+    }
+    fn prompt(tracker: &mut review::Tracker, key: &str, at: i64) {
+        let tl = &mut tracker.view.prompts;
+        tl.set(Mode::Preview);
+        tl.ingest(event("UserPromptSubmit", Some(key)), &source(), at, None);
+        tl.ingest(event("PreToolUse", Some(key)), &source(), at, None);
+    }
+    fn report(tracker: &review::Tracker) -> serde_json::Value {
+        serde_json::to_value(&tracker.view).unwrap()
+    }
+
+    #[test]
+    fn alert_links_survive_timeline_and_replay_eviction_then_follow_merged_findings() {
+        let targets = BTreeSet::from([owner().executable]);
+        let mut tracker = review::Tracker::new(vec![], None, vec![]).unwrap();
+        tracker.observe(&source(), &targets, 1, None);
+        prompt(&mut tracker, "A", 2);
+        let mut files = source();
+        files.files.insert((7, "/work/.env".into()));
+        files
+            .files
+            .extend((0..60).map(|i| (7, format!("/work/z{i}"))));
+        tracker.observe(&files, &targets, 3, Some(&source()));
+        let data = report(&tracker);
+        assert_eq!(
+            data["prompts"]["turns"][0]["links"]
+                .as_array()
+                .unwrap()
+                .len(),
+            32
+        );
+        let expected = json!([[1, 0, 1, "process"]]);
+        assert_eq!(data["prompts"]["turns"][0]["alert_links"], expected);
+
+        let mut busy = source();
+        busy.files
+            .extend((0..520).map(|i| (7, format!("/work/x{i}"))));
+        tracker.observe(&busy, &targets, 4, Some(&files));
+        let data = report(&tracker);
+        assert_ne!(data["replay"]["events"][0]["id"], 1);
+        assert_eq!(data["prompts"]["turns"][0]["alert_links"], expected);
+
+        tracker
+            .view
+            .prompts
+            .ingest(event("Stop", Some("A")), &busy, 5, None);
+        prompt(&mut tracker, "B", 6);
+        let mut next = source();
+        next.files.insert((7, "/work/.env.local".into()));
+        tracker.observe(&next, &targets, 7, Some(&busy));
+        let data = report(&tracker);
+        assert_eq!(data["alerts"]["items"][0]["count"], 2);
+        assert_eq!(
+            data["prompts"]["turns"][0]["alert_links"],
+            json!([[2, 0, 582, "process"]])
+        );
+        assert!(data["prompts"]["turns"][1].get("alert_links").is_none());
+        tracker.view.prompts.set(Mode::Off);
+        assert_eq!(report(&tracker)["prompts"]["turns"], json!([]));
+        prompt(&mut tracker, "C", 8);
+        tracker.observe(&next, &targets, 9, Some(&next));
+        assert!(report(&tracker)["prompts"]["turns"][0]
+            .get("alert_links")
+            .is_none());
+    }
+
+    #[test]
+    fn alert_links_separate_file_and_peer_turns() {
+        let targets = BTreeSet::from([owner().executable]);
+        let mut tracker = review::Tracker::new(vec![], None, vec![]).unwrap();
+        tracker.observe(&source(), &targets, 1, None);
+        prompt(&mut tracker, "A", 2);
+        let mut files = source();
+        files.files.insert((7, "/work/.env".into()));
+        tracker.observe(&files, &targets, 3, Some(&source()));
+        tracker
+            .view
+            .prompts
+            .ingest(event("Stop", Some("A")), &files, 4, None);
+        prompt(&mut tracker, "B", 5);
+        let mut peer = source();
+        peer.peers.insert((7, "192.0.2.1:443".into()));
+        tracker.observe(&peer, &targets, 2016, Some(&files));
+        let data = report(&tracker);
+        let linked = data["alerts"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["kind"] == "linked")
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let turns = &data["prompts"]["turns"];
+        assert!(turns[1]["alert_links"]
+            .as_array()
+            .unwrap()
+            .contains(&json!([linked, 0, 1, "process"])));
+        assert!(turns[0]["alert_links"]
+            .as_array()
+            .unwrap()
+            .contains(&json!([linked, 1, 2, "process"])));
+    }
+
+    #[test]
+    fn alert_links_reject_baselines_and_ambiguous_hooks() {
+        let targets = BTreeSet::from([owner().executable]);
+        for baseline in [false, true] {
+            let mut tracker = review::Tracker::new(vec![], None, vec![]).unwrap();
+            let empty = source();
+            tracker.observe(&empty, &targets, 1, None);
+            prompt(&mut tracker, "A", 2);
+            if !baseline {
+                prompt(&mut tracker, "B", 2);
+            }
+            let mut files = source();
+            files.files.insert((7, "/work/.env".into()));
+            tracker.observe(&files, &targets, 3, (!baseline).then_some(&empty));
+            let data = report(&tracker);
+            assert_eq!(data["alerts"]["items"][0]["kind"], "sensitive");
+            assert!(data["prompts"]["turns"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|t| t.get("alert_links").is_none()));
+        }
+    }
+
+    #[test]
+    fn alert_links_pin_repeat_trigger_before_noisy_file_activity() {
+        let targets = BTreeSet::from([owner().executable]);
+        let mut tracker = review::Tracker::new(vec![], None, vec![]).unwrap();
+        let mut previous = source();
+        tracker.observe(&previous, &targets, 0, None);
+        prompt(&mut tracker, "A", 1);
+        for tick in 1..=3 {
+            let mut next = source();
+            for child in 1..=2 {
+                next.current.insert(
+                    tick * 10 + child,
+                    Process {
+                        executable: "/bin/tool".into(),
+                        parent: 7,
+                        started: "start".into(),
+                    },
+                );
+            }
+            if tick == 3 {
+                next.files
+                    .extend((0..50).map(|i| (7, format!("/work/{i}"))));
+            }
+            tracker.observe(&next, &targets, i64::from(tick) * 1000, Some(&previous));
+            previous = next;
+        }
+        let data = report(&tracker);
+        assert_eq!(data["alerts"]["items"][0]["kind"], "repeat");
+        assert_eq!(
+            data["prompts"]["turns"][0]["alert_links"],
+            json!([[1, 0, 6, "process"]])
+        );
     }
 
     #[test]
@@ -608,7 +801,11 @@ mod tests {
         tl.ingest(event("UserPromptSubmit", None), &latest, 1, None);
         tl.ingest(event("PreToolUse", None), &latest, 2, None);
         tl.link(3, 1, 7, &owner(), None);
+        tl.pin_alert(1, 0, 1);
         tl.interrupt();
+        // A gap invalidates future joins but keeps already pinned evidence.
+        tl.pin_alert(2, 0, 1);
+        assert_eq!(tl.turns[0].alert_links, [(1, 0, 1, "time")]);
         tl.link(4, 2, 7, &owner(), None);
         assert!(!tl.turns[0].tools[0].exact);
         assert_eq!(tl.turns[0].links, [(1, "time")]);

@@ -423,6 +423,18 @@ function watchFixture(root, repository) {
         samples: ["/other/controller.rs"],
       },
     ];
+    frame.review.items = [
+      {
+        id: 490,
+        kind: "outside",
+        resource: "/other/controller.rs",
+        at: file.at,
+        agent: "Agent A",
+        program: "make",
+        pid: 151,
+        chain: cmd.chain,
+      },
+    ];
     write("prompts.html");
     const tool = {
       name: "Read",
@@ -474,6 +486,66 @@ function watchFixture(root, repository) {
       },
     ];
     write("turn-highlights.html");
+    frame.review.prompts.turns = [
+      {
+        ...first,
+        links: [],
+        tools: [],
+        preview: "Inspect the stylesheet",
+        alert_links: [[81, 0, 12, "process"]],
+      },
+      {
+        ...secondTurn,
+        links: [],
+        preview: "WITHHELD_TEST",
+        redacted: true,
+        alert_links: [[81, 1, 13, "time"]],
+      },
+    ];
+    frame.review.alerts.items = [
+      {
+        ...repeat,
+        kind: "linked",
+        task: undefined,
+        id: 81,
+        high: true,
+        value: 2,
+        last: at,
+        samples: ["/demo/.env", "192.0.2.7:443"],
+      },
+      {
+        ...repeat,
+        kind: "outside",
+        task: undefined,
+        id: 82,
+        last: at - 30000,
+        samples: ["/other/old"],
+      },
+      {
+        ...repeat,
+        kind: "cpu",
+        task: undefined,
+        id: 83,
+        samples: [],
+        threshold: 100,
+      },
+      {
+        ...repeat,
+        kind: "peer",
+        task: undefined,
+        id: 84,
+        last: at - 100,
+        samples: ["192.0.2.5:443"],
+      },
+    ];
+    frame.series.push({ ...series.at(-1), at: at - 100, appeared: null });
+    write("retained-prompts.html");
+    frame.review.prompts.mode = "metadata";
+    frame.review.prompts.turns[0].preview = null;
+    write("metadata-prompts.html");
+    frame.review.prompts = { mode: "off", turns: [], unmatched: 0 };
+    write("disabled-prompts.html");
+    frame.series.pop();
     delete frame.changes;
     frame.review = previous;
     delete frame.targets;
@@ -974,12 +1046,44 @@ async function checkSessions(page, open) {
     await turns.last().locator(".prompt-selected").innerText(),
     /failed/,
   );
+  await open("retained-prompts.html");
+  await language(page, "en");
+  await view(page, "alerts");
+  const cards = page.locator(".alert-card");
+  const pinned = cards.first().locator(".alert-prompts");
+  assert.equal(
+    await cards.locator(":scope > .alert-prompts:first-child").count(),
+    4,
+  );
+  assert.match(await pinned.innerText(), /File.*prompt/i);
+  assert.match(await pinned.innerText(), /Inspect the stylesheet/);
+  assert.match(await pinned.innerText(), /Connection.*prompt/i);
+  assert.match(await pinned.innerText(), /withheld/i);
+  assert.doesNotMatch(await pinned.innerText(), /WITHHELD_TEST/);
+  assert.match(await cards.nth(1).innerText(), /before the earliest/i);
+  assert.match(await cards.nth(2).innerText(), /multiple samples/i);
+  assert.match(await cards.nth(3).innerText(), /baseline/i);
+  await pinned.locator("button").first().click();
+  assert.match(
+    await page.locator("#prompts details[open] summary").innerText(),
+    /Inspect the stylesheet/,
+  );
+  await open("metadata-prompts.html");
+  await view(page, "alerts");
+  assert.match(await pinned.innerText(), /metadata only/i);
+  await open("disabled-prompts.html");
+  await view(page, "alerts");
+  assert.match(await pinned.innerText(), /capture is off/i);
   await open("hook-files.html");
   await language(page, "en");
   await view(page, "alerts");
   const hookFiles = page.locator(".hook-files");
   assert.match(await hookFiles.innerText(), /Sensitive paths · Hook only · 1/);
   assert.equal(await hookFiles.locator("button").count(), 1);
+  assert.match(
+    await hookFiles.locator(".alert-prompt").innerText(),
+    /Check <test>/,
+  );
   await hookFiles.locator("button").click();
   assert.equal(
     await page.locator("#prompts [data-observation='46']").count(),
@@ -993,6 +1097,11 @@ async function checkSessions(page, open) {
   await language(page, "zh-CN");
   await view(page, "alerts");
   assert.match(await hookFiles.innerText(), /敏感路径 · 仅 Hook · 1/);
+  assert.match(
+    await cards.first().locator(".alert-prompts").innerText(),
+    /当时的提示词/,
+  );
+  assert.equal(await cards.first().locator(".alert-prompts test").count(), 0);
   await hookFiles.locator("button").click();
   assert.match(await selected.innerText(), /仅 Hook/);
   assert.match(
@@ -1022,10 +1131,16 @@ async function checkSessions(page, open) {
   await panel.locator("summary").first().click();
   assert.equal(await panel.locator("details[open]").count(), 0);
   await view(page, "alerts");
-  const origin = page.locator(".alert-card .prompt-origin");
+  const observation = page.locator("#findings .finding .alert-prompt");
+  assert.equal(await observation.count(), 1);
+  assert.match(await observation.innerText(), /Check <test>/);
+  await observation.locator("button").click();
+  assert.equal(await selected.getAttribute("data-observation"), "45");
+  await view(page, "alerts");
+  const origin = page.locator(".alert-card .alert-prompt");
   assert.equal(await origin.count(), 1);
-  assert.match(await origin.innerText(), /View prompt/);
-  await origin.locator("summary").click();
+  assert.match(await origin.innerText(), /Prompt/);
+  assert.equal(await origin.locator("details").count(), 0);
   assert.match(await origin.innerText(), /Check <test>/);
   assert.equal(await origin.locator("test").count(), 0);
   assert.match(

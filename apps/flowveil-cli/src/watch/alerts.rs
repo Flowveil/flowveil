@@ -68,6 +68,8 @@ impl Finding {
 pub(super) struct Center {
     pub notifications: notify::Notifier,
     total: u64,
+    #[serde(skip)]
+    linked_through: u64,
     items: VecDeque<Finding>,
     #[serde(skip)]
     seen: BTreeSet<[u8; 32]>,
@@ -104,6 +106,42 @@ pub fn unusual(kind: &str, resource: &str) -> bool {
 }
 
 impl Center {
+    // Freeze links once, at detection. Never reassign an old finding after
+    // new prompts arrive or a change of capture mode resets turn numbers.
+    pub fn link_prompts(&mut self, replay: &replay::Log, prompts: &mut prompts::Timeline) {
+        let previous = std::mem::replace(&mut self.linked_through, self.total);
+        if previous == self.total || prompts.mode == prompts::Mode::Off {
+            return;
+        }
+        prompts.retain_alerts(&self.items.iter().map(|f| f.id).collect());
+        for finding in self.items.iter().take_while(|f| f.id > previous) {
+            for (index, resource) in finding.samples.iter().enumerate() {
+                let (kind, at) = match (finding.kind, index) {
+                    ("linked", 0) => {
+                        let Some(elapsed) = finding.value else {
+                            continue;
+                        };
+                        (
+                            "sensitive",
+                            finding
+                                .last
+                                .saturating_sub((elapsed * 1000.).round() as i64),
+                        )
+                    }
+                    ("linked", 1) => ("peer", finding.last),
+                    (kind, 0) => (kind, finding.last),
+                    // Grouped older paths have no observation timestamp.
+                    _ => break,
+                };
+                if let Some(id) =
+                    replay.alert_observation(at, &finding.chain, resource, kind, finding.task)
+                {
+                    prompts.pin_alert(finding.id, index, id);
+                }
+            }
+        }
+    }
+
     // The dashboard presents repeated launches from one task as a single card.
     pub fn unread(&self) -> (usize, usize) {
         let mut tasks = BTreeSet::new();
