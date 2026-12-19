@@ -129,9 +129,11 @@ struct Integration {
       try JSONSerialization.jsonObject(with: JSONEncoder().encode(first)) as! [String: Any]
     sample["unread"] = 3
     sample["unread_high"] = 1
+    sample["unread_archived"] = 2
     let unread = try JSONDecoder().decode(
       MonitorStatus.self, from: JSONSerialization.data(withJSONObject: sample))
     precondition(unread.indicator(configured: 1).contains("● 3"))
+    precondition(first.unreadArchived == 0 && unread.unreadArchived == 2)
     let cleared = try monitor.perform(.markAllRead)
     precondition(cleared?.unread == 0)
     precondition(config.report("unread").fragment == "page=unread")

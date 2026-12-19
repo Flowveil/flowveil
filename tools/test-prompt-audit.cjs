@@ -119,4 +119,97 @@ review.prompts.mode = "metadata";
 assert.equal(audit(review, false).turns[1].deviations.length, 0);
 review.prompts.mode = "off";
 assert.equal(audit(review, false).turns.length, 0);
+assert.equal(audit(review, false).health, undefined);
+
+// A grouped alert contributes its latest finding once. Both observations of
+// a composite alert must link to submitted prompts, even after replay expires.
+const item = (id, kind = "sensitive") => ({
+  id,
+  kind,
+  last: 30,
+  value: 0.01,
+  chain: event.chain,
+  samples: [event.resource, "192.0.2.4:443"],
+});
+const alerts = [
+  { ...item(1), count: 27 },
+  item(2, "linked"),
+  item(3, "linked"),
+  item(4),
+  item(5),
+  { ...item(6), baseline: true },
+  item(7, "cpu"),
+  item(8, "memory"),
+  item(9, "burst"),
+];
+const coverage = {
+  alerts: { items: alerts },
+  inbox: { items: [item(99)] },
+  replay: { events: [] },
+  prompts: {
+    mode: "preview",
+    unmatched: 9,
+    turns: [
+      {
+        ...first,
+        at: 1,
+        agent: "codex",
+        audit: [record(25, 15, 10)],
+        alert_links: [
+          [1, 0, 101, "process"],
+          [2, 0, 102, "process"],
+          [3, 0, 104, "process"],
+        ],
+        alert_contexts: [[5, 0, false]],
+      },
+      {
+        ...second,
+        at: 5,
+        agent: "claude",
+        redacted: true,
+        alert_links: [[2, 1, 103, "time"]],
+      },
+      {
+        ...partial,
+        at: 11,
+        agent: "claude",
+        alert_links: [[4, 0, 105, "process"]],
+      },
+    ],
+  },
+};
+const measured = audit(coverage, false);
+assert.ok(measured.health, "the prompt audit should explain link coverage");
+const { health } = measured;
+assert.equal(health.eligible, 6);
+assert.equal(health.process, 1);
+assert.equal(health.timed, 1);
+assert.equal(health.linked, 2);
+assert.equal(health.aggregate, 3);
+assert.equal(health.previewed, 1);
+assert.equal(health.agents[0].submitted, 1);
+assert.equal(health.agents[0].tools, 1);
+assert.equal(health.agents[1].submitted, 1);
+assert.equal(health.agents[1].partial, 1);
+assert.deepEqual(
+  Array.from(measured.unassigned, (a) => a.id),
+  [3, 4, 5, 6, 7, 8, 9],
+);
+assert.match(health.gaps.get(3), /connection/i);
+assert.match(health.gaps.get(4), /submission/i);
+assert.match(health.gaps.get(5), /candidate/i);
+assert.match(health.gaps.get(6), /baseline/i);
+assert.match(health.gaps.get(7), /aggregate/i);
+coverage.prompts.mode = "metadata";
+const metadata = audit(coverage, true).health;
+assert.equal(metadata.previewed, 0);
+assert.equal(metadata.linked, 2);
+assert.match(metadata.gaps.get(3), /连接/);
+coverage.prompts.turns = [];
+const absent = audit(coverage, false).health;
+assert.equal(absent.linked, 0);
+assert.equal(absent.agents[1].partial, 0);
+assert.match(absent.gaps.get(1), /submission/i);
+coverage.alerts.items = [];
+assert.equal(audit(coverage, true).health.eligible, 0);
 console.log("Prompt audit checks passed");

@@ -485,3 +485,85 @@ fn prompt_hooks_are_opt_in_private_and_isolated() {
     hook("codex", start);
     test.unwrap();
 }
+
+#[test]
+fn managed_monitor_carries_only_unread_summaries_across_restarts() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let dir = root.join("test live");
+    let agent = root.join("fixture");
+    std::fs::copy(std::env::current_exe().unwrap(), &agent).unwrap();
+    let run = |cmd: &str| {
+        let mut process = Command::new(env!("CARGO_BIN_EXE_flowveil"));
+        process.args(["monitor", cmd, "--output"]).arg(&dir);
+        match cmd {
+            "start" => {
+                process
+                    .args(["--archive-previous", "--executable"])
+                    .arg(&agent);
+            }
+            "status" => {
+                process.arg("--json");
+            }
+            _ => {}
+        }
+        let result = process.output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        result.stdout
+    };
+    let sample = |mark: bool| {
+        run("start");
+        if mark {
+            run("mark-all-read");
+        }
+        let status = run("status");
+        run("stop");
+        serde_json::from_slice::<serde_json::Value>(&status).unwrap()
+    };
+    assert_eq!(sample(false)["unread"], 0);
+    // Simulate a private managed snapshot from before the inbox existed.
+    let index = dir.join("index.html");
+    let previous = serde_json::json!({"review": {
+        "prompts":{"turns":[{"preview":"old private request"}]},
+        "alerts":{"items":[
+          {"id":4,"kind":"sensitive","last":400,"name":"agent","high":true,"read":false,"expected":false,"samples":["old private path"]},
+          {"id":3,"kind":"peer","last":300,"name":"agent","high":false,"read":true,"expected":false},
+          {"id":2,"kind":"repeat","last":200,"name":"agent","high":false,"read":false,"expected":true},
+          {"id":1,"kind":"outside","last":100,"name":"agent","high":false,"read":false,"expected":false}
+        ]}
+    }});
+    let marker = r#"<script id="evidence-data" type="application/json">"#;
+    std::fs::write(
+        &index,
+        format!("{marker}{previous}</script>\n</body></html>\n"),
+    )
+    .unwrap();
+    let restored = sample(false);
+    assert_eq!(restored["unread"], 2);
+    assert_eq!(restored["unread_high"], 1);
+    assert_eq!(restored["high_recent"], 0);
+    let html = std::fs::read_to_string(&index).unwrap();
+    assert!(!html.contains("old private"));
+    let frame: serde_json::Value = serde_json::from_str(
+        html.split_once(marker)
+            .unwrap()
+            .1
+            .split_once("</script>")
+            .unwrap()
+            .0,
+    )
+    .unwrap();
+    let center = &frame["review"]["alerts"];
+    assert_eq!(center["total"], 0);
+    assert_eq!(center["inbox"][0]["finding"], 4);
+    assert_eq!(center["inbox"][0]["id"], "a1");
+    let source = center["inbox"][0]["archive"].as_str().unwrap();
+    assert!(root.join(source).join("index.html").is_file());
+    assert_eq!(sample(false)["unread"], 2);
+    assert_eq!(sample(true)["unread"], 0);
+    assert_eq!(sample(false)["unread"], 0);
+}

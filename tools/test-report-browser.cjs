@@ -293,6 +293,51 @@ function watchFixture(root, repository) {
       { name: "Agent B", active: false, issue: "Waiting for launch" },
     ];
     write("views.html");
+    {
+      const live = frame.review;
+      const archive = "live-20261219-120000-123456789";
+      const [peer, sensitive, outside] = live.alerts.items;
+      const findings = [
+        { ...sensitive, id: 1, name: "Previous agent" },
+        { ...outside, id: 2 },
+        { ...peer, id: 3 },
+      ];
+      const inbox = findings.map(({ id, kind, name, high }) => ({
+        id: "a" + id,
+        archive,
+        finding: id,
+        kind,
+        name,
+        last: at - 200000,
+        high,
+        read: id === 3,
+        legacy: id === 2,
+      }));
+      // Both snapshots reuse finding #1. The link must reveal the actual
+      // finding in the source report, even if it has its own older inbox.
+      fs.mkdirSync(path.join(root, archive));
+      fs.mkdirSync(path.join(root, "live"));
+      frame.review = {
+        ...live,
+        started: at - 300000,
+        alerts: {
+          ...live.alerts,
+          items: findings,
+          inbox: [{ ...inbox[0], archive: "live-20261218-120000-123456789" }],
+        },
+      };
+      frame.state = "Stopped";
+      write(archive + "/index.html");
+      frame.review = {
+        ...live,
+        started: at - 50000,
+        prompts: { mode: "metadata", turns: [], unmatched: 0 },
+        alerts: { ...live.alerts, items: [peer], inbox },
+      };
+      write("live/index.html");
+      frame.state = "Sampling";
+      frame.review = live;
+    }
     frame.review = {
       ...frame.review,
       replay: { total: 1, events: events.slice(0, 1) },
@@ -1200,6 +1245,94 @@ async function checkViews(page, open) {
   assert.match(await tasks.innerText(), /HTTPS helper/);
 }
 
+async function checkArchivedAlerts(page, open) {
+  await open("live/index.html");
+  await language(page, "en");
+  const badge = page.locator(".unread-count");
+  const archived = page.locator("article.alert-card.archived-alert");
+  const current = page.locator(".alert-card:not(.archived-alert)");
+  const archiveTab = page.locator('.alert-tabs [data-filter="archive"]');
+  assert.equal(await badge.innerText(), "3");
+  await view(page, "prompts");
+  // Prior runs contribute to the inbox but never to current hook coverage.
+  assert.equal(
+    await page.locator("#prompts .prompt-health-ratio").innerText(),
+    "0 / 1",
+  );
+  assert.match(
+    await page.locator(".unread-banner").innerText(),
+    /1 high priority/,
+  );
+  await page.locator(".unread-banner").click();
+  assert.equal(await archived.count(), 2);
+  assert.match(
+    await page.locator(".alert-foot").innerText(),
+    /This run · 1.*Earlier runs · 3/,
+  );
+  assert.equal(
+    await archived
+      .locator("button:not(.mark-read), .alert-prompts, .detection-evidence")
+      .count(),
+    0,
+  );
+  assert.equal(await current.count(), 1);
+  assert.match(await current.innerText(), /192\.0\.2\.1:443/);
+  const first = archived.filter({ hasText: "Previous agent" });
+  const href = await first.locator("a.archive-report").getAttribute("href");
+  const original = new URL(href, page.url());
+  assert.equal(original.protocol, "file:");
+  assert.match(
+    original.href,
+    /\/live-20261219-120000-123456789\/index\.html#page=alerts&finding=1$/,
+  );
+  await first.locator(".mark-read").click();
+  await page.reload();
+  assert.equal(await badge.innerText(), "2");
+  assert.equal(await first.count(), 0);
+  assert(await current.locator(".mark-read").isVisible());
+  await archiveTab.click();
+  assert.equal(await archived.count(), 3);
+  assert.equal(await current.count(), 0);
+  assert.equal(await archived.locator(".mark-read").count(), 1);
+  assert.equal(
+    await archived.locator('a.archive-report[href$="#page=unread"]').count(),
+    1,
+  );
+  assert.match(
+    await archived
+      .locator('a.archive-report[href$="#page=unread"]')
+      .innerText(),
+    /time/i,
+  );
+  await language(page, "zh-CN");
+  await page.setViewportSize({ width: 375, height: 844 });
+  assert.match(await archived.locator(".mark-read").innerText(), /标为已读/);
+  assert.match(
+    await page.locator(".alert-foot").innerText(),
+    /本轮保留 1 条.*历史监控 3 组/,
+  );
+  assert(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth + 1,
+    ),
+  );
+  await page.locator(".mark-all-read").click();
+  await page.reload();
+  assert(await badge.isHidden());
+  assert.equal(await archived.count(), 3);
+  assert.equal(await archived.locator(".mark-read").count(), 0);
+  await page.setViewportSize({ width: 1280, height: 960 });
+  await language(page, "en");
+  await page.goto(original.href);
+  const target = page.locator(".alert-card.prompt-target");
+  assert.equal(await target.count(), 1);
+  assert.equal(await target.getAttribute("data-findings"), "1");
+  assert.match(
+    await target.locator(".detection-evidence").innerText(),
+    /sensitive path rule/,
+  );
+}
+
 async function checkSessions(page, open) {
   await open("turn-highlights.html");
   await language(page, "en");
@@ -1255,7 +1388,11 @@ async function checkSessions(page, open) {
     await page.locator("#prompts details[open] summary").innerText(),
     /Inspect the stylesheet/,
   );
+  // One linked file + peer pair counts once. The CPU aggregate is excluded.
+  const ratio = page.locator("#prompts .prompt-health-ratio");
+  assert.equal(await ratio.innerText(), "1 / 3");
   await open("metadata-prompts.html");
+  assert.equal(await ratio.textContent(), "1 / 3");
   await view(page, "alerts");
   assert.match(await pinned.innerText(), /metadata only/i);
   await open("disabled-prompts.html");
@@ -1454,7 +1591,18 @@ async function checkPromptCandidates(page, open) {
   assert.equal(await selected.getAttribute("data-observation"), "turn-3");
   assert.match(await selected.innerText(), /Run tests/);
   const partial = timeline.locator('.audit-tabs [data-filter="unassigned"]');
-  await partial.click();
+  const health = timeline.locator(".prompt-health");
+  assert.equal(
+    await health.locator(".prompt-health-ratio").innerText(),
+    "0 / 3",
+  );
+  await health.locator(".prompt-health-action").click();
+  assert.equal(await partial.getAttribute("aria-pressed"), "true");
+  const reasons = timeline.locator(".audit-orphan .audit-gap");
+  assert.equal(await reasons.count(), 4);
+  const reasonsText = (await reasons.allInnerTexts()).join(" ");
+  assert.match(reasonsText, /candidate/i);
+  assert.match(reasonsText, /baseline/i);
   assert.match(await timeline.innerText(), /prompt submission/i);
   await language(page, "zh-CN");
   await partial.click();
@@ -1484,6 +1632,12 @@ async function checkPromptCandidates(page, open) {
   await view(page, "alerts");
   assert.equal(await candidates.count(), 0);
   assert.match(await linked.innerText(), /capture is off/i);
+  await view(page, "prompts");
+  assert(await health.isVisible());
+  assert.equal(
+    await health.locator(".prompt-health-ratio, .prompt-health-agent").count(),
+    0,
+  );
   await open("unmatched-prompts.html");
   await view(page, "alerts");
   for (const panel of [linked, timeline]) {
@@ -1514,6 +1668,23 @@ async function checkPromptAudit(page, open) {
     assert(await panel.isVisible());
     assert(await page.locator("#sessions").isHidden());
     assert(await turn(3).isHidden());
+    const health = panel.locator(".prompt-health");
+    assert.equal(
+      await health.locator(".prompt-health-ratio").innerText(),
+      "2 / 2",
+    );
+    assert.match(
+      await health
+        .locator('.prompt-health-agent[data-agent="codex"]')
+        .innerText(),
+      zh ? /提示词 2.*工具请求 3/s : /Prompts 2.*Tool requests 3/s,
+    );
+    assert.match(
+      await health
+        .locator('.prompt-health-agent[data-agent="claude"]')
+        .innerText(),
+      zh ? /缺少提示词 1/ : /Missing submissions 1/,
+    );
     for (const [row, count] of [
       [first, /1/],
       [second, /2/],
@@ -2277,6 +2448,7 @@ async function main() {
       page.goto(pathToFileURL(path.join(root, name)).href, {
         waitUntil: "load",
       });
+    await checkArchivedAlerts(page, open);
     await open("watch.html");
     await checkWatchCharts(page);
     await checkDaily(page);

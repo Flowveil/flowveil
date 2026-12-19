@@ -4,7 +4,7 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
-const LIMIT: usize = 100;
+pub(super) const LIMIT: usize = 100;
 const GROUP_MS: i64 = 600_000;
 
 #[derive(Serialize)]
@@ -71,6 +71,9 @@ impl Finding {
 #[derive(Default, Serialize)]
 pub(super) struct Center {
     pub notifications: notify::Notifier,
+    // Even an empty inbox identifies snapshots with persisted acknowledgements.
+    pub inbox: Vec<inbox::Card>,
+    pub archive_incomplete: bool,
     total: u64,
     #[serde(skip)]
     linked_through: u64,
@@ -213,6 +216,10 @@ impl Center {
             total += 1;
             high += usize::from(item.high);
         }
+        for card in self.inbox.iter().filter(|c| !c.read) {
+            total += 1;
+            high += usize::from(card.high);
+        }
         (total, high)
     }
 
@@ -220,14 +227,32 @@ impl Center {
     // A group that receives new evidence gets a new ID in add().
     pub fn mark_read(&mut self, ids: &str) -> bool {
         let mut selected = BTreeSet::new();
+        let mut archived = BTreeSet::new();
         for (index, raw) in ids.split(',').enumerate() {
-            let Ok(id) = raw.parse::<u64>() else {
-                return false;
-            };
-            if index >= LIMIT || id == 0 || id > self.total || id.to_string() != raw {
+            if index >= LIMIT + inbox::LIMIT {
                 return false;
             }
-            selected.insert(id);
+            if let Some(number) = raw.strip_prefix('a') {
+                let Ok(id) = number.parse::<usize>() else {
+                    return false;
+                };
+                if id == 0 || id > self.inbox.len() || self.inbox[id - 1].id != raw {
+                    return false;
+                }
+                archived.insert(id - 1);
+            } else {
+                let Ok(id) = raw.parse::<u64>() else {
+                    return false;
+                };
+                if id == 0 || id > self.total || id.to_string() != raw {
+                    return false;
+                }
+                selected.insert(id);
+            }
+        }
+        // Validate the complete batch before applying either set of marks.
+        for index in archived {
+            self.inbox[index].read = true;
         }
         for item in &mut self.items {
             if selected.contains(&item.id) {
@@ -238,6 +263,9 @@ impl Center {
     }
 
     pub fn mark_all_read(&mut self) {
+        for card in &mut self.inbox {
+            card.read = true;
+        }
         for item in &mut self.items {
             if !item.expected {
                 item.read = true;
@@ -378,6 +406,31 @@ mod tests {
             executable: path.into(),
         }
     }
+    #[test]
+    fn archive_marks_are_atomic_and_distinct_from_reused_live_ids() {
+        let mut c = Center::default();
+        c.add(Finding::new(10, "sensitive", 1, "test"));
+        // An archive ID is never interpreted as a numeric ID.
+        assert!(!c.mark_read("1,a1"));
+        assert_eq!(c.unread(), (1, 1));
+        c.inbox = serde_json::from_value(serde_json::json!([
+            {"id":"a1","archive":"live-20261218-100000-123456789","finding":1,"kind":"outside","name":"test","last":1,"high":false,"read":false},
+            {"id":"a2","archive":"live-20261219-100000-123456789","finding":1,"kind":"sensitive","name":"test","last":2,"high":true,"read":false}
+        ])).unwrap();
+        for invalid in [
+            "1,a3", "a0", "a01", "a2,1,", "a2,-1", "a2,0", "a1,a", "a1,2",
+        ] {
+            assert!(!c.mark_read(invalid));
+            assert_eq!(c.unread(), (3, 2));
+        }
+        assert!(c.mark_read("a1"));
+        assert!(c.mark_read("a1"));
+        assert_eq!(c.unread(), (2, 2));
+        assert!(!c.items[0].read);
+        assert!(c.mark_read("1,a2"));
+        assert_eq!(c.unread(), (0, 0));
+    }
+
     #[test]
     fn reading_an_alert_preserves_evidence_and_never_clears_newer_events() {
         let mut c = Center::default();

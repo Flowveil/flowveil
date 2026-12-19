@@ -278,7 +278,14 @@ impl Monitor {
                     worker.tracker.as_mut().unwrap().journal = daily::Journal::open(path)?;
                 }
                 // Keep the lease alive until after the control socket is removed.
-                let _lease = prepare_output(&output, archive_previous)?;
+                let (_lease, prior) = prepare_output(&output, archive_previous)?;
+                if let Some(prior) = prior {
+                    inbox::restore(
+                        &output,
+                        &prior,
+                        &mut worker.tracker.as_mut().unwrap().view.alerts,
+                    );
+                }
                 // A short relative socket path works even under long home paths.
                 std::env::set_current_dir(&output)?;
                 let listener = UnixListener::bind(SOCKET)?;
@@ -295,8 +302,12 @@ impl Monitor {
 
 // Only opt-in managed directories carry this lease. Refuse unrelated
 // directories (including older dashboards) and never trust a PID file.
-const LEASE: &str = ".flowveil-managed-v1";
-fn prepare_output(output: &Path, managed: bool) -> Result<Option<std::fs::File>> {
+pub(super) const LEASE: &str = ".flowveil-managed-v1";
+fn prepare_output(
+    output: &Path,
+    managed: bool,
+) -> Result<(Option<std::fs::File>, Option<PathBuf>)> {
+    let mut prior = None;
     use rustix::fs::{flock, renameat_with, FlockOperation, RenameFlags, CWD};
     use std::fs::{DirBuilder, File};
     if managed && output.try_exists()? {
@@ -329,17 +340,13 @@ fn prepare_output(output: &Path, managed: bool) -> Result<Option<std::fs::File>>
             .ok_or("invalid monitor output")?
             .to_os_string();
         name.push(chrono::Local::now().format("-%Y%m%d-%H%M%S-%f").to_string());
-        renameat_with(
-            CWD,
-            output,
-            CWD,
-            output.with_file_name(name),
-            RenameFlags::NOREPLACE,
-        )?;
+        let archive = output.with_file_name(name);
+        renameat_with(CWD, output, CWD, &archive, RenameFlags::NOREPLACE)?;
+        prior = Some(archive);
     }
     if !managed {
         DirBuilder::new().mode(0o700).create(output)?;
-        return Ok(None);
+        return Ok((None, None));
     }
     // Publish the directory only once its lease is locked. A simultaneous
     // launch can never observe a newly-created, unlocked run.
@@ -360,7 +367,7 @@ fn prepare_output(output: &Path, managed: bool) -> Result<Option<std::fs::File>>
     flock(&lease, FlockOperation::NonBlockingLockExclusive)?;
     renameat_with(CWD, fresh.path(), CWD, output, RenameFlags::NOREPLACE)?;
     let _ = fresh.keep();
-    Ok(Some(lease))
+    Ok((Some(lease), prior))
 }
 
 fn launch(output: &Path) -> Result<()> {
@@ -707,6 +714,8 @@ impl Worker {
             "active":self.selected.status.iter().filter(|s|s.active).count(),
             "notices":self.selected.status.iter().filter(|s|s.warning()).count(),
             "unread":unread, "unread_high":unread_high,
+            "unread_archived":alerts.map_or(0, |a|a.inbox.iter().filter(|c|!c.read).count()),
+            "archive_incomplete":alerts.is_some_and(|a|a.archive_incomplete),
             "high_recent":alerts.map_or(0, |a|a.recent_high(now)),
             "notifications":alerts.is_some_and(|a|a.notifications.enabled),
             "sample_ms":self.history.back().map(|s|s.at),

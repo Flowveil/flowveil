@@ -205,8 +205,9 @@ impl Trust {
             }
         }
         let length = length?;
-        // The 64-byte nonce, " read " and at most 100 comma-separated u64 IDs.
-        if !host || !origin || !(71..=2169).contains(&length) {
+        // Nonce and " read ", up to 100 numeric IDs plus 256 archive IDs (a1..a256).
+        const MAX_READ: usize = 69 + 21 * alerts::LIMIT + 5 * inbox::LIMIT;
+        if !host || !origin || !(71..=MAX_READ).contains(&length) {
             return None;
         }
         let mut body = vec![0; length];

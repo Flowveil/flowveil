@@ -28,7 +28,7 @@ function mountAlerts({
   const l = (en, cn) => (zh ? cn : en);
   const panel = $("alert-center");
   panel.hidden = false;
-  const { items, notifications: n } = center;
+  const { items, inbox = [], notifications: n } = center;
   $("observation-key").append(
     text("h2", l("Individual observations", "逐条观测记录")),
     text(
@@ -50,7 +50,7 @@ function mountAlerts({
       .map((i) => i.id),
   );
   const read = new Set(
-    items
+    [...items, ...inbox]
       .filter(
         (i) =>
           i.read || (Array.isArray(state?.read) && state.read.includes(i.id)),
@@ -70,6 +70,7 @@ function mountAlerts({
   )
     ? state.tab
     : "open";
+  if (state?.tab === "archive" && inbox.length) tab = "archive";
   if (!previous && location.hash === "#page=unread") {
     tab = "unread";
     try {
@@ -271,7 +272,20 @@ function mountAlerts({
     more = text("button", l("Show more", "查看更多"), "quiet"),
     storage = text("small", "");
   top.append(text("h2", l("Alert center", "告警中心")), status);
-  panel.append(top, tabs, list, more, foot, storage);
+  const archiveNote = text("p", "", "archive-note");
+  panel.append(top, tabs, archiveNote, list, more, foot, storage);
+  if (center.archive_incomplete)
+    panel.insertBefore(
+      text(
+        "p",
+        l(
+          "Some earlier alerts could not be restored. Check your archived reports. Up to 256 earlier groups are retained.",
+          "部分历史告警未能恢复，请查看归档报告。最多保留 256 组历史告警。",
+        ),
+        "alert-advice",
+      ),
+      list,
+    );
   // Hook-only paths have no descriptor evidence. They must not participate
   // in alert grouping, read state, notifications or persistent exclusions.
   const targets = [];
@@ -479,8 +493,8 @@ function mountAlerts({
       "p",
       submit
         ? l(
-            "Read status syncs with the menu for this monitor run. Marking an alert read keeps it open. New evidence makes it unread again.",
-            "已读状态与本次监控的菜单栏同步。标为已读后仍待核查，新增证据会再次提醒。",
+            "Read marks sync with the menu. Only unread groups carry over when a managed monitor restarts. New evidence makes an alert unread again.",
+            "已读状态与菜单栏同步。托管监控重启时只带回未读分组，新增证据会再次提醒。",
           )
         : l(
             "Read status stays in this tab. New evidence makes an alert unread again.",
@@ -497,8 +511,71 @@ function mountAlerts({
     };
     return b;
   };
+  function archiveCard(i) {
+    const pending = !read.has(i.id);
+    const row = text("article", "", "alert-card archived-alert");
+    row.classList.toggle("unread", pending);
+    row.classList.toggle("severe", i.high);
+    const head = text("div", "", "alert-card-head");
+    head.append(
+      text(
+        "span",
+        !pending
+          ? l("Read", "已读")
+          : i.high
+            ? l("High", "高优先级")
+            : l("Review", "待核查"),
+      ),
+      text("b", auditAlertLabel(i.kind, l)),
+      text("small", i.name || l("Workspace", "工作区")),
+      text("time", date(i.last)),
+    );
+    if (pending) {
+      const seen = text(
+        "button",
+        l("Mark read", "标为已读"),
+        "quiet mark-read",
+      );
+      seen.onclick = () => mark(seen, [i]);
+      head.append(seen);
+    }
+    const line = text("div", "", "archive-source");
+    line.append(
+      text(
+        "small",
+        l("Earlier run · Alert #", "历史监控 · 告警 #") + i.finding,
+      ),
+    );
+    if (
+      /^[^/\\]+-\d{8}-\d{6}-\d{9}$/.test(i.archive) &&
+      Number.isSafeInteger(i.finding) &&
+      i.finding > 0
+    ) {
+      const link = text(
+        "a",
+        i.legacy
+          ? l(
+              "Match the time in the original unread list ↗",
+              "按时间查看原始未读列表 ↗",
+            )
+          : l("Open original report ↗", "查看原始报告 ↗"),
+        "archive-report",
+      );
+      link.href =
+        "../" +
+        encodeURIComponent(i.archive) +
+        "/index.html#page=" +
+        (i.legacy ? "unread" : "alerts&finding=" + i.finding);
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      line.append(link);
+    }
+    row.append(head, line);
+    return row;
+  }
   function card(members) {
     const i = members[0];
+    if (i.archive) return archiveCard(i);
     const [title, why, action, page] = describe(i);
     const row = text("article", "", "alert-card" + (i.high ? " severe" : ""));
     row.dataset.findings = members.map((item) => item.id).join(" ");
@@ -714,15 +791,33 @@ function mountAlerts({
         break;
       }
     }
-    groups.unread = groups.open.filter(unread);
+    groups.archive = inbox.map((item) => [item]);
+    groups.unread = [...groups.open, ...groups.archive]
+      .filter(unread)
+      .sort(([a], [b]) => Number(b.high) - Number(a.high));
+    groups.high.push(
+      ...groups.archive.filter(([item]) => item.high && !read.has(item.id)),
+    );
+    const earlier = groups.archive.filter(unread).length;
+    archiveNote.hidden = tab !== "archive" && !(tab === "unread" && earlier);
+    archiveNote.textContent = l(
+      earlier +
+        " unread from earlier runs. Open the original report for evidence and any linked prompts. Mark them read here.",
+      "历史监控还有 " +
+        earlier +
+        " 条未读。原始报告保留当时的证据和已关联的提示词，请在本页标为已读。",
+    );
     showUnread(groups.unread);
     const labels = {
-      open: l("Open", "待核查"),
+      open: inbox.length
+        ? l("Open this run", "本轮待核查")
+        : l("Open", "待核查"),
       high: l("High priority", "高优先级"),
       reviewed: l("Reviewed", "已核查"),
       muted: l("Muted", "已静音"),
       expected: l("Expected", "符合预期"),
       unread: l("Unread", "未读"),
+      ...(inbox.length ? { archive: l("Earlier runs", "历史监控") } : {}),
     };
     tabs.replaceChildren();
     for (const [id, label] of Object.entries(labels)) {
@@ -730,6 +825,7 @@ function mountAlerts({
         tab = id;
         limit = 5;
       });
+      b.dataset.filter = id;
       b.setAttribute("aria-pressed", tab === id);
       tabs.append(b);
     }
@@ -742,18 +838,22 @@ function mountAlerts({
       all.onclick = () => mark(all, groups.unread.flat());
       tabs.append(all);
     }
-    shortcut.firstChild.textContent = l("Open alerts", "待核查告警");
+    shortcut.firstChild.textContent = inbox.length
+      ? labels.open
+      : l("Open alerts", "待核查告警");
+    const currentHigh = groups.open.filter(([item]) => item.high).length;
     shortcut.querySelector("b").textContent =
       groups.open.length +
-      (groups.high.length
-        ? l(" · High ", " · 高优先级 ") + groups.high.length
-        : "");
+      (currentHigh ? l(" · High ", " · 高优先级 ") + currentHigh : "");
     if (targets.length)
       shortcut.querySelector("b").textContent +=
         l(" · Hook only ", " · 仅 Hook ") + targets.length;
+    if (earlier)
+      shortcut.querySelector("b").textContent +=
+        l(" · Earlier unread ", " · 历史未读 ") + earlier;
     shortcut.classList.toggle("urgent", !!groups.high.length);
     shortcut.onclick = () => {
-      tab = "open";
+      tab = earlier ? "unread" : "open";
       limit = 5;
       draw();
     };
@@ -777,12 +877,24 @@ function mountAlerts({
           "empty-review",
         ),
       );
-    foot.textContent =
-      items.length +
-      l(
-        " retained alerts · Up to 100 per run · Repeated launches are grouped by estimated session.",
-        " 条保留告警 · 每次运行最多保留 100 条 · 重复启动按推测会话合并。",
-      );
+    foot.textContent = inbox.length
+      ? l(
+          "This run · " +
+            items.length +
+            " of 100 alerts retained. Earlier runs · " +
+            inbox.length +
+            " of 256 groups retained.",
+          "本轮保留 " +
+            items.length +
+            " 条告警（上限 100 条） · 历史监控 " +
+            inbox.length +
+            " 组（上限 256 组）",
+        )
+      : items.length +
+        l(
+          " retained alerts · Up to 100 per run · Repeated launches are grouped by estimated session.",
+          " 条保留告警 · 每次运行最多保留 100 条 · 重复启动按推测会话合并。",
+        );
     if (
       data.review.incomplete ||
       data.review.unavailable ||
@@ -803,18 +915,24 @@ function mountAlerts({
     limit += 5;
     draw();
   };
-  draw();
+  function open(id) {
+    draw(id);
+    const target = list.querySelector('[data-findings~="' + id + '"]');
+    if (!target) return;
+    target.tabIndex = -1;
+    target.classList.add("prompt-target");
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: "center" });
+  }
+  const params = new URLSearchParams(location.hash.slice(1));
+  const finding = Number(params.get("finding"));
+  if (
+    !previous &&
+    params.get("page") === "alerts" &&
+    items.some((i) => i.id === finding)
+  )
+    open(finding);
+  else draw();
   learn.listen(draw);
-  return {
-    save: () => ({ ...save(), limit }),
-    open(id) {
-      draw(id);
-      const target = list.querySelector('[data-findings~="' + id + '"]');
-      if (!target) return;
-      target.tabIndex = -1;
-      target.classList.add("prompt-target");
-      target.focus({ preventScroll: true });
-      target.scrollIntoView({ block: "center" });
-    },
-  };
+  return { save: () => ({ ...save(), limit }), open };
 }

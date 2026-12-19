@@ -662,12 +662,92 @@ function promptAudit(review, zh) {
           .length,
     };
   });
-  const unassigned = active.filter((item) =>
-    (item.kind === "linked" ? [0, 1] : [0]).some(
-      (sample) => !index.find(item, sample),
-    ),
-  );
-  return { turns, events, unassigned };
+  const health = promptLinkHealth(active, timeline, index, zh);
+  const unassigned = active.filter((item) => health.gaps.has(item.id));
+  return { turns, events, unassigned, health };
+}
+
+// Use the same evidence lookup as the alert cards. An alert can survive
+// replay eviction. Never use an older merged observation to fill a gap.
+function promptLinkHealth(items, timeline, index, zh) {
+  const l = (en, cn) => (zh ? cn : en);
+  const agents = ["codex", "claude"].map((agent) => {
+    const turns = timeline.turns.filter((turn) => turn.agent === agent);
+    const partial = turns.filter((turn) => turn.missing_submit).length;
+    return {
+      agent,
+      submitted: turns.length - partial,
+      partial,
+      tools: turns.reduce((n, turn) => n + turn.tools.length, 0),
+    };
+  });
+  const first = Math.min(...timeline.turns.map((turn) => turn.at));
+  function gap(item, sample) {
+    const candidates = index.candidates(item, sample);
+    if (item.baseline || candidates.some((c) => c.baseline))
+      return l("Present in the baseline sample", "基线采样时已存在");
+    if (candidates.length)
+      return l("Same-process candidates only", "只有同进程候选轮次");
+    if (!timeline.turns.length)
+      return l("No prompt submission retained", "未保留提示词提交记录");
+    if (alertSampleTime(item, sample) < first)
+      return l("Before the earliest retained turn", "早于当前保留的首轮对话");
+    return l("No unique tool match", "无法唯一匹配到工具调用");
+  }
+
+  const gaps = new Map();
+  let aggregate = 0,
+    process = 0,
+    timed = 0,
+    previewed = 0;
+  for (const item of items) {
+    if (["cpu", "memory", "burst"].includes(item.kind)) {
+      aggregate++;
+      gaps.set(item.id, l("Aggregate across samples", "多次采样汇总"));
+      continue;
+    }
+    // Both parts of an alert need a link. The weaker link determines
+    // confidence, even if the file and connection belong to different turns.
+    const pair = item.kind === "linked";
+    const matches = [],
+      missing = [];
+    for (const sample of pair ? [0, 1] : [0]) {
+      const match = index.find(item, sample);
+      if (match && !match.turn.missing_submit) {
+        matches.push(match);
+        continue;
+      }
+      const prefix = !pair
+        ? ""
+        : sample
+          ? l("Connection · ", "连接 · ")
+          : l("File · ", "文件 · ");
+      missing.push(
+        prefix +
+          (match
+            ? l("Missing prompt submission", "未收到提示词提交")
+            : gap(item, sample)),
+      );
+    }
+    if (missing.length) {
+      gaps.set(item.id, missing.join(" / "));
+      continue;
+    }
+    if (matches.every((m) => m.basis === "process")) process++;
+    else timed++;
+    if (matches.every((m) => promptPreview(timeline, m.turn)?.trim()))
+      previewed++;
+  }
+  return {
+    agents,
+    gaps,
+    eligible: items.length - aggregate,
+    aggregate,
+    linked: process + timed,
+    process,
+    timed,
+    previewed,
+  };
 }
 
 function auditAlertLabel(kind, l) {
@@ -683,6 +763,115 @@ function auditAlertLabel(kind, l) {
       memory: l("Memory use", "内存占用"),
     }[kind] || kind
   );
+}
+
+function renderPromptHealth(health, timeline, text, l, showGaps) {
+  const panel = text("div", "", "prompt-health-panel");
+  const stats = text("div", "", "prompt-health-stats");
+  const { eligible, linked, process, timed, aggregate, previewed } = health;
+  const summary = text("div", "", "prompt-health-summary");
+  if (eligible) {
+    summary.append(
+      text("b", linked + " / " + eligible, "prompt-health-ratio"),
+      text("strong", l("Alerts linked to prompts", "告警已关联到提示词")),
+    );
+  } else {
+    summary.append(
+      text("strong", l("No eligible alerts yet", "暂无可统计的告警")),
+    );
+  }
+  stats.append(summary);
+  if (eligible) {
+    const counts = text("div", "", "prompt-health-counts");
+    counts.append(
+      text("span", l("Process match ", "进程匹配 ") + process),
+      text("span", l("Timing estimate ", "时间推测 ") + timed),
+      text("span", l("Incomplete ", "关联不全 ") + (eligible - linked)),
+    );
+    stats.append(counts);
+  }
+  const notes = [
+    l(
+      "Latest evidence per retained alert in this run. Links are estimates.",
+      "仅统计本次监控保留的告警，每条取最近一次证据。关联为推测。",
+    ),
+  ];
+  if (aggregate)
+    notes.push(
+      l(
+        "Excluded aggregates · " + aggregate + ".",
+        "已排除汇总告警 " + aggregate + " 条。",
+      ),
+    );
+  if (previewed < linked)
+    notes.push(
+      l(
+        "All linked previews available for " +
+          previewed +
+          " / " +
+          linked +
+          " alerts.",
+        "可查看全部关联提示词预览的告警 " +
+          previewed +
+          " / " +
+          linked +
+          " 条。",
+      ),
+    );
+  stats.append(text("p", notes.join(" ")));
+  const hooks = text("div", "", "prompt-health-hooks");
+  for (const { agent, submitted, tools, partial } of health.agents) {
+    const row = text("div", "", "prompt-health-agent");
+    row.dataset.agent = agent;
+    row.append(text("b", agent === "codex" ? "Codex" : "Claude Code"));
+    if (!submitted && !partial) {
+      row.append(
+        text(
+          "span",
+          l(
+            "No retained turns · Check /hooks",
+            "暂无轮次记录 · 可在 /hooks 检查配置",
+          ),
+        ),
+      );
+    } else {
+      row.append(
+        text("span", l("Prompts ", "提示词 ") + submitted),
+        text("span", l("Tool requests ", "工具请求 ") + tools),
+      );
+      if (partial)
+        row.append(
+          text(
+            "span",
+            l("Missing submissions ", "缺少提示词 ") + partial,
+            "estimate",
+          ),
+        );
+    }
+    hooks.append(row);
+  }
+  const actions = text("div", "", "prompt-health-actions");
+  if (timeline.unmatched)
+    actions.append(
+      text(
+        "span",
+        l("Unassigned hook events", "未归属的钩子事件") +
+          " · " +
+          timeline.unmatched,
+      ),
+    );
+  if (health.gaps.size || health.agents.some((a) => a.partial)) {
+    const button = text(
+      "button",
+      l("Inspect gaps ↓", "排查未归属记录 ↓"),
+      "prompt-health-action",
+    );
+    button.onclick = showGaps;
+    actions.append(button);
+  }
+  if (actions.childElementCount) hooks.append(actions);
+  panel.append(stats, hooks);
+  return panel;
 }
 
 // Only IDs issued by the agent can tie a tool call to a particular turn.
@@ -712,12 +901,14 @@ function mountPrompts({
         : l("Off", "已关闭");
   const head = text("div", "", "head");
   head.append(
-    text("h2", l("Prompt timeline", "提示词时间线")),
+    text("h2", l("Prompt link health", "提示词关联健康度")),
     text("span", label, "chip"),
   );
-  box.append(head);
+  const overview = text("div", "", "prompt-health");
+  overview.append(head);
+  box.append(overview);
   if (timeline.mode === "off" || !timeline.turns.length) {
-    box.append(
+    overview.append(
       text(
         "p",
         timeline.mode === "off"
@@ -734,26 +925,16 @@ function mountPrompts({
         "session-hint",
       ),
     );
-  } else {
-    box.append(
-      text(
-        "p",
-        l(
-          "Expand a prompt to trace its tool calls, observations and alerts. Local checks flag possible deviations for review. They cannot establish intent.",
-          "展开提示词，按时间查看工具调用、系统观测和告警。可能偏离由本地规则提示，需人工核对。",
-        ),
-        "session-hint",
-      ),
-    );
   }
   if (timeline.mode === "off") return;
-  const { turns, events, unassigned } = promptAudit(review, zh);
+  const { turns, events, unassigned, health } = promptAudit(review, zh);
   const active = new Set((review.alerts?.items || []).map((item) => item.id));
   const tabs = text("div", "", "audit-tabs");
   tabs.setAttribute("role", "group");
   tabs.setAttribute("aria-label", l("Filter by prompt", "按提示词筛选"));
   const submitted = turns.filter((x) => !x.turn.missing_submit);
   const partial = turns.length - submitted.length;
+  const deviations = submitted.filter((x) => x.deviations.length).length;
   const filters = [
     ["all", l("All prompts", "全部提示词"), submitted.length],
     [
@@ -761,11 +942,7 @@ function mountPrompts({
       l("With alerts", "有告警"),
       submitted.filter((x) => x.findings.size).length,
     ],
-    [
-      "deviations",
-      l("Possible deviations", "可能偏离"),
-      submitted.filter((x) => x.deviations.length).length,
-    ],
+    ["deviations", l("Possible deviations", "可能偏离"), deviations],
     ["unassigned", l("Unassigned", "未归属"), partial + unassigned.length],
   ];
   const saved = previous || history.state?.promptFilter;
@@ -818,22 +995,53 @@ function mountPrompts({
     tab.onclick = () => choose(key);
     tabs.append(tab);
   }
+  overview.append(
+    renderPromptHealth(health, timeline, text, l, () => {
+      choose("unassigned");
+      tabs
+        .querySelector('[data-filter="unassigned"]')
+        .focus({ preventScroll: true });
+      tabs.scrollIntoView({ block: "start" });
+    }),
+  );
+  if (deviations)
+    box.append(
+      text(
+        "p",
+        l(
+          "Expand a prompt to check possible deviations flagged by local rules. These checks cannot establish intent.",
+          "展开提示词即可查看工具调用和告警。可能偏离由本地规则提示，需人工核对。",
+        ),
+        "session-hint",
+      ),
+    );
   pending.append(
     text(
       "p",
       l(
-        partial +
-          " turns without prompt submissions and " +
-          unassigned.length +
-          " alerts with unassigned evidence. Check the candidate turns in Alerts.",
+        "Turns without prompt submissions · " +
+          partial +
+          "   /   Alerts with unassigned evidence · " +
+          unassigned.length,
         partial +
           " 轮只收到工具记录，" +
           unassigned.length +
-          " 条告警有未归属的证据。可在告警中查看候选轮次。",
+          " 条告警有未归属的证据。",
       ),
       "session-hint",
     ),
   );
+  if (partial)
+    pending.append(
+      text(
+        "p",
+        l(
+          "Capture may have started mid-turn. Check UserPromptSubmit in /hooks, then send a new prompt.",
+          "监控可能在对话中途启动。请在 /hooks 中检查 UserPromptSubmit，再发送新提示词。",
+        ),
+        "session-hint",
+      ),
+    );
   for (const alert of unassigned) {
     const line = text("div", "", "audit-orphan");
     const button = text("button", l("View alert ↗", "查看告警 ↗"), "quiet");
@@ -849,6 +1057,7 @@ function mountPrompts({
           " · " +
           (alert.name || l("Workspace", "工作区")),
       ),
+      text("span", health.gaps.get(alert.id), "audit-gap"),
       button,
     );
     pending.append(line);
@@ -1223,16 +1432,6 @@ function mountPrompts({
     list.append(row);
   }
   choose(current);
-  if (timeline.unmatched)
-    box.append(
-      text(
-        "p",
-        l("Unassigned hook events", "未归属的钩子事件") +
-          " · " +
-          timeline.unmatched,
-        "session-hint",
-      ),
-    );
 
   const files = timeline.turns.flatMap((t) =>
     t.tools.filter((tool) => tool.file),

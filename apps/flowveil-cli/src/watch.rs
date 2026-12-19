@@ -7,6 +7,7 @@ mod application;
 mod changes;
 mod daily;
 mod health;
+mod inbox;
 pub mod monitor;
 mod network;
 mod notify;

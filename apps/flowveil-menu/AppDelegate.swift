@@ -412,9 +412,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     add("Flowveil  ·  " + state).image = logo
     if let count = current?.unread, count > 0 {
       let high = current?.unreadHigh ?? 0
+      let earlier = current?.unreadArchived ?? 0
       let summary =
         t("\(count) unread alerts", "\(count) 条未读告警")
         + (high > 0 ? t(" · \(high) high priority", " · \(high) 条高优先级") : "")
+        + (earlier > 0 ? t(" · \(earlier) from earlier runs", " · 历史 \(earlier) 条") : "")
       report(summary, "unread", "bell.badge.fill")
       add(t("Mark all read", "全部标为已读"), #selector(markAllRead), "checkmark.circle")
       menu.addItem(.separator())

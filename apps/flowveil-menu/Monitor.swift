@@ -113,6 +113,7 @@ struct MonitorStatus: Codable {
   let highRecent: Int
   let unread: Int?
   let unreadHigh: Int?
+  let unreadArchived: Int?
   let notifications: Bool
   let sampleMs: Int64?
 
@@ -121,6 +122,7 @@ struct MonitorStatus: Codable {
     case highRecent = "high_recent"
     case unread
     case unreadHigh = "unread_high"
+    case unreadArchived = "unread_archived"
     case sampleMs = "sample_ms"
   }
 

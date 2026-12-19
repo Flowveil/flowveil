@@ -144,6 +144,16 @@ Choose **Why linked** to check the match. With previews enabled, **Possible
 deviations** highlights actions worth checking against your instructions.
 These checks run locally without a model.
 
+**Check for missing prompts.** In **Prompt audit**, check how many alerts
+have a linked prompt and how many rely on timing alone. Select **Inspect
+gaps** to see why a link is missing. Each supported agent shows the prompt
+and tool events the monitor actually received.
+
+**Pick up after a restart.** The macOS menu keeps [unread alerts](docs/cli.md#unread-alerts)
+from earlier runs. Open the original report to review the evidence, then
+mark the alert read in the live dashboard. Earlier alerts never trigger
+a second desktop notification just because the monitor restarted.
+
 **Follow a task across processes.** Open **Sessions** for a timeline
 of observed programs, open files, workspace changes, connections and alerts.
 Sessions are estimated from process branches. Their time spans cover the

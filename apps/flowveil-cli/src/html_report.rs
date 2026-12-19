@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
+pub(super) const DATA_START: &str = r#"<script id="evidence-data" type="application/json">"#;
 pub const DEFAULT_MAX_REPORT_BYTES: usize = 32 * 1024 * 1024;
 const PAGE: &str = include_str!("report/page.html");
 const STYLE: &str = include_str!("report/style.css");
@@ -86,10 +87,7 @@ pub(super) fn header(
         writeln!(output, "<script>{charts}</script>")?;
     }
     writeln!(output, "<script>{script}</script>")?;
-    write!(
-        output,
-        "<script id=\"evidence-data\" type=\"application/json\">"
-    )?;
+    write!(output, "{DATA_START}")?;
     output.flush()?;
     Ok(output.bytes)
 }

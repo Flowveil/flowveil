@@ -157,7 +157,7 @@ and starts with the available targets. If none are available it stays offline.
 | --- | --- |
 | Open dashboard, Prompt audit, Sessions, Alert center, Daily report | Open the corresponding local report or view in the default browser |
 | Unread alerts | Jump to the unread filter, with high-priority alerts first |
-| Mark all read | Clear the unread indicator for current alerts while keeping the evidence open for review |
+| Mark all read | Acknowledge current and carried-over alerts without removing their evidence |
 | Start task… | Select a folder for one task. A dot appears next to the active count while the task is running. |
 | Connect Codex… | Check Flowveil hook installation, Codex approval and capture mode in one window |
 | Prompt timeline | Connect Codex, set up Claude Code, select a capture mode or open Prompt audit |
@@ -334,6 +334,23 @@ while the audit still shows the original time, resource, process chain
 and link explanation. Metadata mode omits prompt text, but sampled paths
 and network peers can still appear. Changing capture mode clears the
 current timeline. The monitor cannot reconstruct earlier prompts.
+
+#### Prompt link health
+
+The ratio counts retained alerts in this run whose latest evidence links
+to a submitted turn. Both the file and connection need a link for a paired
+alert. If either link relies on timing alone, the whole alert counts as a
+timing estimate. A process match still cannot prove intent. CPU, memory
+and rapid workspace changes span multiple samples and appear separately.
+Earlier runs are excluded. When capture is off or there are no eligible
+alerts, the dashboard omits the ratio.
+
+Choose **Inspect gaps** to see missing submissions, baseline observations,
+ambiguous matches and evidence older than the retained turns. A link can
+exist without a visible preview. The agent rows count submissions and tool
+requests still present in the timeline. An empty row can simply mean the
+agent has been idle. If you expected activity, check Flowveil in the agent’s
+`/hooks` settings and submit a new prompt.
 
 ### Task relevance
 
@@ -541,25 +558,42 @@ counts and review marks. Neither list changes the underlying baseline.
 A badge on **Alerts**, the browser tab title and a banner on other pages
 show unread groups. Select **View alerts** to open the unread filter. Opening
 the page leaves alerts unread. Choose **Mark read** on one card or **Mark all
-read** to acknowledge the unread list. The cards stay in **Open** until
+read** to acknowledge the unread list. Current cards remain open until
 reviewed. Reviewing or muting also acknowledges the affected alerts. New
-evidence creates a new unread entry even when the monitor combines it with a
-previous finding. Expected alerts do not count toward the badge.
+evidence creates a new unread entry even when the monitor combines it with
+a previous finding. Expected alerts do not count toward the badge.
 
-With `--trust-store`, read marks sync between the live dashboard and the
-menu on refresh. Archived reports and dashboards without that channel keep
-browser marks in the current tab. Muted categories and reviews remain local
-to each tab, so the menu can still count new arrivals in a muted category.
-Read status lasts for the current monitor run. It does not affect notification
-delivery, baseline comparisons or the count of recent high-priority groups.
+The menu uses `--archive-previous`. On restart, a managed monitor carries
+up to 256 unread groups from earlier runs, separately from the 100 current
+groups. **Earlier runs** lists these cards, including any you have read
+since starting the current run. The next restart drops acknowledged groups.
+The first upgrade from a version without this feature also checks the most
+recent already archived run. There is no general import of older history.
+
+Open **Original report** to inspect the original evidence and any prompt
+available when the alert fired. Older reports open the unread list so you
+can find the card by time. The new dashboard stores only a reference to
+the local archive and a short summary with the app name, category, time,
+priority and read status. The original report must remain in its private
+sibling directory. Removing an archive removes access to its evidence.
+Restored alerts do not trigger notifications or affect the new baseline.
+
+Mark earlier alerts read in the **live dashboard**. With `--trust-store`,
+read marks sync with the menu and survive managed restarts. An archived
+report is a snapshot. Marks there or on dashboards without the local
+control channel stay in the current browser tab. Use the menu or the CLI
+to acknowledge all groups persistently in that case. Muted categories and
+reviews remain local to each tab.
 
 ```sh
 flowveil monitor status --output captures/monitor --json
 flowveil monitor mark-all-read --output captures/monitor
 ```
 
-The JSON fields `unread` and `unread_high` count retained unread groups.
-`high_recent` covers all high-priority groups from the last ten minutes.
+The JSON fields `unread` and `unread_high` include earlier groups.
+`unread_archived` is the earlier-run subset. `archive_incomplete` indicates
+a missing or invalid source or a retention limit during restoration.
+`high_recent` covers the last ten minutes of the current run only.
 
 #### macOS notifications
 
