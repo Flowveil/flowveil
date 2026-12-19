@@ -102,6 +102,13 @@ pub fn unusual(kind: &str, resource: &str) -> bool {
 }
 
 impl Center {
+    pub fn recent_high(&self, now: i64) -> usize {
+        self.items
+            .iter()
+            .filter(|item| item.high && (0..GROUP_MS).contains(&now.saturating_sub(item.last)))
+            .count()
+    }
+
     pub fn match_rules(&mut self, rules: &BTreeMap<String, i64>) {
         for i in &mut self.items {
             i.expected = i.pattern.as_ref().is_some_and(|id| rules.contains_key(id));

@@ -126,6 +126,22 @@ fn background_monitor_tracks_restarts_and_obeys_controls() {
     let mut stopped = false;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         ok("start");
+        let status = || {
+            let output = Command::new(env!("CARGO_BIN_EXE_flowveil"))
+                .args(["monitor", "status", "--json", "--output"])
+                .arg(&dir)
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            assert!(!String::from_utf8_lossy(&output.stdout).contains("fixture"));
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+        };
+        let idle = status();
+        assert_eq!(idle["state"], "Waiting");
+        assert_eq!(idle["targets"], 1);
+        assert_eq!(idle["active"], 0);
+        assert_eq!(idle["notices"], 0);
+        assert_eq!(idle["high_recent"], 0);
         assert!(ok("status").contains("Waiting"));
         assert!(!control("start").status.success());
         for attempt in 0..2 {
@@ -142,7 +158,11 @@ fn background_monitor_tracks_restarts_and_obeys_controls() {
             let bytes = std::fs::read(&baseline).unwrap();
             assert!(!String::from_utf8_lossy(&bytes).contains("visible.txt"));
             if attempt == 0 {
+                let active = status();
+                assert_eq!(active["active"], 1);
+                assert_eq!(active["high_recent"], 1);
                 ok("pause");
+                assert_eq!(status()["state"], "Paused");
                 std::fs::write(workspace.join("paused.txt"), []).unwrap();
                 assert!(ok("status").contains("Paused"));
                 child.kill().unwrap();

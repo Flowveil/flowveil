@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Flowveil</title>
+  <defs>
+    <linearGradient id="glass" x1="14%" y1="0%" x2="78%" y2="100%">
+      <stop stop-color="#af93ff"/>
+      <stop offset=".47" stop-color="#7956f5"/>
+      <stop offset="1" stop-color="#4826c7"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#glass)"/>
+  <path fill="none" stroke="#fff" stroke-linecap="round" stroke-width="96"
+        d="M287 336H767M287 512H623M287 688H463"/>
+</svg>

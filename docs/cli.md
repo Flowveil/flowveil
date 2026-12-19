@@ -60,7 +60,7 @@ roots remain explicit warnings, not evidence that no applications exist there.
 process for the current user. Supply an absolute executable path and a new
 directory under an existing parent. Add `--foreground` to run attached to the
 terminal. The CLI does not register a login item or change system permissions.
-Only `--trust-store` enables a loopback port. Start a fresh monitor after logging back in.
+Only `--trust-store` enables a loopback port. Use the optional [menu app](#macos-menu-bar) to start monitoring when you log in.
 
 By default the monitor resolves each `--executable` path once at startup and compares
 it with the executable path reported by macOS for the current user's processes.
@@ -111,6 +111,75 @@ Use `--allowlist FILE` at startup to exclude routine file activity. These rules
 remain fixed for the lifetime of the monitor. To change them, stop the
 monitor and restart with a new output directory. Existing dashboards remain
 private files until you remove them.
+
+### macOS menu bar
+
+The menu runs as the current user on macOS 13 or later. Build from a checkout
+with stable Rust, Python 3 and Apple command line tools with Swift 6. Choose
+the executable and an unused output directory under an existing parent.
+Stop any earlier monitor using the same baseline, daily store or trust store
+before installing. A single writer must own these stores.
+
+```sh
+mkdir -p captures
+python3 tools/install-menu.py install --login \
+  --executable "${AGENT_EXECUTABLE:?Set AGENT_EXECUTABLE first}" \
+  --workspace "$PWD" --audit-workspace --output captures/menu \
+  --baseline captures/menu.sqlite --daily-store captures/menu-days.json \
+  --trust-store captures/menu-rules.json
+```
+
+The installer builds and locally signs `~/Applications/Flowveil.app`, saves
+the monitor settings in `~/Library/Application Support/Flowveil/monitor.json`
+and launches the app. It refuses to replace an existing app or configuration.
+`--login` requests registration with the current user's macOS login items.
+Without it the app still opens immediately. **Launch at login** changes
+registration. If macOS requests approval, choose **Check Login Items**
+to open System Settings. The app runs in the graphical login session.
+
+The menu uses the bundled CLI and the private control socket. It refreshes
+about every ten seconds, including while the browser is closed. The number
+next to the mark counts matching executable targets. An exclamation mark
+indicates a sampling error, a target configuration issue or high-priority
+activity in the last ten minutes. This alert count includes reviewed groups
+because browser review marks live in the tab. An idle target is normal.
+When an executable is missing at launch, the app reports the discrepancy
+and starts with the available targets. If none are available it stays offline.
+
+| Menu action | Effect |
+| --- | --- |
+| Open dashboard, Sessions, High priority, Daily report | Open the corresponding local report or view in the default browser |
+| Pause monitoring / Resume monitoring | Suspend or resume sampling in the same run |
+| Desktop notifications | Change delivery for this run. Set `--notify` at installation for the startup default. |
+| Stop monitoring / Start monitoring | Finish the current report or start a fresh run. Enabled login items still start at the next login. |
+| Show configuration | Reveal the folder containing the private settings file |
+| Quit menu only | Leave the collector running. Opening the app again reattaches without resuming a paused collector. |
+
+Repeat `--executable`, `--workspace` or `--sensitive-path` for multiple
+entries. The installer also accepts `--allowlist`, `--follow-releases`
+and `--notify`. Configuration paths are absolute. The file contains target
+paths and startup options, so keep it private. Stop monitoring before
+editing it and choose **Start monitoring** to reload. The menu language
+initially follows macOS and can be changed independently of the dashboard.
+
+The app uses `monitor start --archive-previous` to keep a stable dashboard
+path. Only directories created with that option can be reused. An exclusive
+file lock protects the active run. On restart a previous inactive directory
+moves to a timestamped sibling before the next dashboard is created.
+Unrelated directories and earlier unmanaged reports are refused. Archives
+may contain private observations and are retained until you remove them.
+Keep configuration, the allowlist and persistent stores outside the output
+directory. The standard CLI still requires a fresh output directory.
+
+For a compact status report without executable paths, use
+`flowveil monitor status --json --output captures/menu`. To verify both
+login registration and the configured monitor, run
+`"$HOME/Applications/Flowveil.app/Contents/MacOS/Flowveil" --status`.
+To remove the app, uncheck **Launch at login**, choose **Stop monitoring**,
+then **Quit menu only**. Move the app to the Trash. Configuration, stores
+and reports remain separate and can be retained for a future installation.
+For a build without installation or login registration, run
+`python3 tools/install-menu.py build target/Flowveil.app`.
 
 ### Dashboard views
 

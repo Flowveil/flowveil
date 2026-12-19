@@ -46,6 +46,16 @@ jobs:
         run: cargo +stable clippy --workspace --all-targets --locked ${{ matrix.cargo_args }} -- -D warnings
       - name: Test workspace and CLI integration
         run: cargo +stable test --workspace --all-targets --locked ${{ matrix.cargo_args }} -- --show-output
+      - name: Build the macOS menu and exercise its monitor client
+        if: runner.os == 'macOS'
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          python3 tools/install-menu.py build "$RUNNER_TEMP/Flowveil.app"
+          xcrun swiftc -swift-version 6 -target "$(uname -m)-apple-macos13.0" \
+            apps/flowveil-menu/Monitor.swift apps/flowveil-menu/Tests/Integration.swift \
+            -o "$RUNNER_TEMP/test-menu"
+          "$RUNNER_TEMP/test-menu" "$RUNNER_TEMP/Flowveil.app/Contents/MacOS/flowveil-cli"
       - name: Verify capability report and synthetic demo
         run: |
           cargo +stable run -p flowveil --locked ${{ matrix.cargo_args }} -- doctor --format json

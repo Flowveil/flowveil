@@ -5,7 +5,7 @@
 use super::*;
 use clap::{Args, Subcommand};
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -45,6 +45,9 @@ enum Action {
             help = "New private directory for the dashboard and control socket"
         )]
         output: PathBuf,
+        /// Reuse a managed output path, preserving its inactive run in a sibling directory.
+        #[arg(long)]
+        archive_previous: bool,
         #[arg(long, help = "File exclusions applied before building snapshots")]
         allowlist: Option<PathBuf>,
         #[arg(long, help = "Workspace directory. Repeat to include additional roots")]
@@ -81,6 +84,9 @@ enum Action {
     },
     /// Show the monitor state and selected executables.
     Status {
+        /// Return compact status JSON without captured paths or endpoints.
+        #[arg(long)]
+        json: bool,
         #[arg(long)]
         output: PathBuf,
     },
@@ -119,13 +125,14 @@ impl Monitor {
                     Delivery::Test => b't',
                 },
             ),
-            Action::Status { output } => request(&output, b'?'),
+            Action::Status { output, json } => request(&output, if json { b'j' } else { b'?' }),
             Action::Pause { output } => request(&output, b'p'),
             Action::Resume { output } => request(&output, b'r'),
             Action::Stop { output } => request(&output, b'q'),
             Action::Start {
                 executable,
                 follow_releases,
+                archive_previous,
                 output,
                 allowlist,
                 workspace,
@@ -174,7 +181,7 @@ impl Monitor {
                 }
                 let rules = FileAllowlist::load(allowlist.as_deref())?;
                 if !foreground {
-                    if output.try_exists()? {
+                    if !archive_previous && output.try_exists()? {
                         return Err("monitor output directory already exists".into());
                     }
                     return launch(&output);
@@ -210,7 +217,8 @@ impl Monitor {
                 if let Some(path) = daily_store {
                     worker.tracker.as_mut().unwrap().journal = daily::Journal::open(path)?;
                 }
-                std::fs::DirBuilder::new().mode(0o700).create(&output)?;
+                // Keep the lease alive until after the control socket is removed.
+                let _lease = prepare_output(&output, archive_previous)?;
                 // A short relative socket path works even under long home paths.
                 std::env::set_current_dir(&output)?;
                 let listener = UnixListener::bind(SOCKET)?;
@@ -223,6 +231,76 @@ impl Monitor {
             }
         }
     }
+}
+
+// Only opt-in managed directories carry this lease. Refuse unrelated
+// directories (including older dashboards) and never trust a PID file.
+const LEASE: &str = ".flowveil-managed-v1";
+fn prepare_output(output: &Path, managed: bool) -> Result<Option<std::fs::File>> {
+    use rustix::fs::{flock, renameat_with, FlockOperation, RenameFlags, CWD};
+    use std::fs::{DirBuilder, File};
+    if managed && output.try_exists()? {
+        let dir = output.symlink_metadata()?;
+        if !dir.is_dir() || dir.mode() & 0o077 != 0 {
+            return Err("expected a private managed monitor directory".into());
+        }
+        let lease = output.join(LEASE);
+        let old = File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&lease)?;
+        let info = old.metadata()?;
+        if !info.is_file()
+            || info.mode() & 0o077 != 0
+            || info.uid() != dir.uid()
+            || info.nlink() != 1
+        {
+            return Err("invalid monitor lease".into());
+        }
+        flock(&old, FlockOperation::NonBlockingLockExclusive)
+            .map_err(|_| "monitor is still running")?;
+        if lease.symlink_metadata()?.ino() != info.ino()
+            || output.symlink_metadata()?.ino() != dir.ino()
+        {
+            return Err("monitor output changed".into());
+        }
+        let mut name = output
+            .file_name()
+            .ok_or("invalid monitor output")?
+            .to_os_string();
+        name.push(chrono::Local::now().format("-%Y%m%d-%H%M%S-%f").to_string());
+        renameat_with(
+            CWD,
+            output,
+            CWD,
+            output.with_file_name(name),
+            RenameFlags::NOREPLACE,
+        )?;
+    }
+    if !managed {
+        DirBuilder::new().mode(0o700).create(output)?;
+        return Ok(None);
+    }
+    // Publish the directory only once its lease is locked. A simultaneous
+    // launch can never observe a newly-created, unlocked run.
+    let parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let fresh = tempfile::Builder::new()
+        .prefix(".flowveil-start-")
+        .tempdir_in(parent)?;
+    std::fs::set_permissions(fresh.path(), std::fs::Permissions::from_mode(0o700))?;
+    let lease = File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(fresh.path().join(LEASE))?;
+    flock(&lease, FlockOperation::NonBlockingLockExclusive)?;
+    renameat_with(CWD, fresh.path(), CWD, output, RenameFlags::NOREPLACE)?;
+    let _ = fresh.keep();
+    Ok(Some(lease))
 }
 
 fn launch(output: &Path) -> Result<()> {
@@ -260,7 +338,12 @@ fn request(dir: &Path, command: u8) -> Result<()> {
     if reply.is_empty() {
         return Err("monitor did not acknowledge the request".into());
     }
-    display::line(format_args!("{}", display::visible(reply)))?;
+    if command == b'j' {
+        let status: serde_json::Value = serde_json::from_str(&reply)?;
+        display::json(&status)?;
+    } else {
+        display::line(format_args!("{}", display::visible(reply)))?;
+    }
     Ok(())
 }
 
@@ -445,6 +528,22 @@ impl Worker {
         })
     }
 
+    fn menu_status(&self) -> serde_json::Value {
+        let alerts = self.tracker.as_ref().map(|t| &t.view.alerts);
+        let now = chrono::Utc::now().timestamp_millis();
+        serde_json::json!({
+            "state": self.state,
+            "pid":std::process::id(),
+            "processes":self.latest.current.len(),
+            "targets":self.targets.len(),
+            "active":self.selected.status.iter().filter(|s|s.active).count(),
+            "notices":self.selected.status.iter().filter(|s|s.warning()).count(),
+            "high_recent":alerts.map_or(0, |a|a.recent_high(now)),
+            "notifications":alerts.is_some_and(|a|a.notifications.enabled),
+            "sample_ms":self.history.back().map(|s|s.at),
+        })
+    }
+
     fn serve(&mut self, listener: &UnixListener, inode: u64) -> Result<()> {
         listener.set_nonblocking(true)?;
         let dashboard =
@@ -497,6 +596,10 @@ impl Worker {
                 continue;
             }
             match cmd[0] {
+                b'j' => {
+                    let _ = serde_json::to_writer(&mut stream, &self.menu_status());
+                    continue;
+                }
                 action @ (b'+' | b'-' | b't') => {
                     if let Some(t) = &mut self.tracker {
                         let reply = t.view.alerts.notifications.control(action);
@@ -542,6 +645,36 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_output_never_moves_active_or_unrelated_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let live = root.path().join("live");
+        let lease = prepare_output(&live, true).unwrap();
+        std::fs::write(live.join("index.html"), b"previous").unwrap();
+        assert!(prepare_output(&live, true).is_err());
+        assert!(prepare_output(&live, false).is_err());
+        assert!(live.join("index.html").is_file());
+        drop(lease);
+        let _new = prepare_output(&live, true).unwrap();
+        assert!(!live.join("index.html").exists());
+        let old = root
+            .path()
+            .read_dir()
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p != &live)
+            .unwrap();
+        assert_eq!(std::fs::read(old.join("index.html")).unwrap(), b"previous");
+        let other = root.path().join("unmanaged");
+        prepare_output(&other, false).unwrap();
+        assert!(prepare_output(&other, true).is_err());
+        assert!(other.exists());
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(&old, &link).unwrap();
+        assert!(prepare_output(&link, true).is_err());
+    }
 
     #[test]
     fn keeps_a_bounded_window_across_launches() {

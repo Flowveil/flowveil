@@ -34,6 +34,7 @@ Flowveil is an early preview. Choose a workflow based on the evidence you need.
 
 | Workflow | Platform | Output |
 | --- | --- | --- |
+| [Use the menu bar](docs/cli.md#macos-menu-bar) | macOS 13+ | Active target count, dashboard shortcuts, pause and resume, optional launch at login |
 | [Follow agents across restarts](#background-monitor-on-macos) | macOS | A background dashboard for selected executable paths, including new instances |
 | [Watch a running process](#watch-a-running-agent-on-macos) | macOS | Live charts of visible open files, processes, and connected TCP peers |
 | [Record a command](#record-a-command-on-linux) | Linux x86_64 | A time-limited recording with process events and supported file and socket operations |
@@ -98,10 +99,26 @@ flowveil monitor status --output captures/monitor
 open captures/monitor/index.html
 ```
 
-The monitor has no time limit. It waits when no target is running and follows
-new matching processes and their children automatically. It does not install
-a login item. After logging back in, start a new monitor with a fresh output
-directory.
+The monitor waits when no target is running and follows matching programs
+and their children across launches. The CLI alone leaves login items unchanged.
+
+<img src="docs/assets/flowveil-icon.svg" width="64" align="left" alt="Flowveil app icon">
+
+**Keep Flowveil in the menu bar.** On macOS 13 or later, you can install the
+native menu from a checkout and start monitoring at login. Use this workflow
+instead of starting a second monitor for the same targets. It requires Swift 6
+command line tools, Python 3 and the Rust build prerequisites.
+
+```sh
+mkdir -p captures
+python3 tools/install-menu.py install --login \
+  --executable "${AGENT_EXECUTABLE:?Set AGENT_EXECUTABLE first}" \
+  --workspace "$PWD" --output captures/menu
+```
+
+Look for the Flowveil mark and active target count in the menu bar. Open
+the dashboard, inspect sessions or pause monitoring there. Uncheck
+**Launch at login** to disable automatic startup. [Setup and removal](docs/cli.md#macos-menu-bar)
 
 The local dashboard opens on **Overview** with highlights from the current
 monitor day. Switch between **Sessions**, **Activity**, **Files**, **Network**,

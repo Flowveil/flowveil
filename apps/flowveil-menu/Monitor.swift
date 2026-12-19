@@ -1,0 +1,132 @@
+// Licensed under the Apache License, Version 2.0.
+
+import Foundation
+
+struct Configuration: Codable {
+  let output: String
+  let executables: [String]
+  let options: [String]
+
+  static var directory: URL {
+    FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
+      "Library/Application Support/Flowveil", isDirectory: true)
+  }
+
+  static func load() throws -> Self {
+    let file = directory.appendingPathComponent("monitor.json")
+    let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+    guard attributes[.type] as? FileAttributeType == .typeRegular,
+      let permissions = attributes[.posixPermissions] as? NSNumber,
+      permissions.intValue & 0o077 == 0,
+      let size = attributes[.size] as? NSNumber, size.intValue <= 262144
+    else { throw MonitorError.configuration }
+    let config = try JSONDecoder().decode(Self.self, from: Data(contentsOf: file))
+    guard config.output.hasPrefix("/"), !config.executables.isEmpty,
+      config.executables.allSatisfy({ $0.hasPrefix("/") })
+    else { throw MonitorError.configuration }
+    return config
+  }
+
+  func startArguments() throws -> [String] {
+    let targets = executables.filter { FileManager.default.isExecutableFile(atPath: $0) }
+    guard !targets.isEmpty else { throw MonitorError.noTargets }
+    return ["start", "--archive-previous", "--output", output]
+      + targets.flatMap { ["--executable", $0] } + options
+  }
+
+  func report(_ page: String) -> URL {
+    let file = page == "daily" ? "daily.html" : "index.html"
+    let url = URL(fileURLWithPath: output, isDirectory: true).appendingPathComponent(file)
+    guard page != "daily", page != "overview",
+      var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+    else { return url }
+    components.fragment = "page=" + page
+    return components.url ?? url
+  }
+}
+
+struct MonitorStatus: Codable {
+  let state: String
+  let pid: Int
+  let processes: Int
+  let active: Int
+  let targets: Int
+  let notices: Int
+  let highRecent: Int
+  let notifications: Bool
+  let sampleMs: Int64?
+
+  enum CodingKeys: String, CodingKey {
+    case state, pid, processes, active, targets, notices, notifications
+    case highRecent = "high_recent"
+    case sampleMs = "sample_ms"
+  }
+
+  var paused: Bool { state == "Paused" }
+
+  func indicator(configured: Int) -> String {
+    if paused { return "Ⅱ" }
+    if state == "Unavailable" { return "!" }
+    return String(active) + (highRecent > 0 || notices > 0 || configured > targets ? " !" : "")
+  }
+}
+
+enum MonitorError: Error {
+  case configuration, noTargets, unavailable
+}
+
+enum Command {
+  case connect, refresh, pause, resume, stop
+  case notifications(Bool)
+}
+
+// All Process and pipe operations run on a serial worker queue. The CLI uses
+// the private monitor socket, including when the absolute path exceeds sun_path.
+struct Monitor {
+  let binary: URL
+  let config: Configuration
+
+  @discardableResult
+  private func call(_ args: [String]) throws -> Data {
+    let process = Process()
+    process.executableURL = binary
+    process.arguments = ["monitor"] + args
+    process.currentDirectoryURL = URL(fileURLWithPath: "/", isDirectory: true)
+    process.standardInput = FileHandle.nullDevice
+    process.standardError = FileHandle.nullDevice
+    let output = Pipe()
+    process.standardOutput = output
+    try process.run()
+    let data = output.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    guard process.terminationStatus == 0 else { throw MonitorError.unavailable }
+    return data
+  }
+
+  func status() throws -> MonitorStatus {
+    try JSONDecoder().decode(
+      MonitorStatus.self, from: call(["status", "--json", "--output", config.output]))
+  }
+
+  func perform(_ command: Command) throws -> MonitorStatus? {
+    let output = ["--output", config.output]
+    switch command {
+    case .connect:
+      // Attaching never resumes an intentionally paused monitor.
+      if let existing = try? status() { return existing }
+      try call(config.startArguments())
+    case .refresh:
+      break
+    case .pause:
+      try call(["pause"] + output)
+    case .resume:
+      try call(["resume"] + output)
+    case .stop:
+      try call(["stop"] + output)
+      return nil
+    case .notifications(let on):
+      try call(["notifications", on ? "on" : "off"] + output)
+    }
+    return try status()
+  }
+}
