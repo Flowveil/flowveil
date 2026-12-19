@@ -26,6 +26,7 @@ pub(super) struct Finding {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pattern: Option<String>,
     expected: bool,
+    read: bool,
 }
 
 impl Finding {
@@ -46,6 +47,7 @@ impl Finding {
             task: None,
             pattern: None,
             expected: false,
+            read: false,
         }
     }
 
@@ -102,6 +104,50 @@ pub fn unusual(kind: &str, resource: &str) -> bool {
 }
 
 impl Center {
+    // The dashboard presents repeated launches from one task as a single card.
+    pub fn unread(&self) -> (usize, usize) {
+        let mut tasks = BTreeSet::new();
+        let mut total = 0;
+        let mut high = 0;
+        for item in self.items.iter().filter(|i| !i.read && !i.expected) {
+            if item.kind == "repeat" && item.task.is_some_and(|task| !tasks.insert(task)) {
+                continue;
+            }
+            total += 1;
+            high += usize::from(item.high);
+        }
+        (total, high)
+    }
+
+    // A stale browser tab can only acknowledge IDs from its own snapshot.
+    // A group that receives new evidence gets a new ID in add().
+    pub fn mark_read(&mut self, ids: &str) -> bool {
+        let mut selected = BTreeSet::new();
+        for (index, raw) in ids.split(',').enumerate() {
+            let Ok(id) = raw.parse::<u64>() else {
+                return false;
+            };
+            if index >= LIMIT || id == 0 || id > self.total || id.to_string() != raw {
+                return false;
+            }
+            selected.insert(id);
+        }
+        for item in &mut self.items {
+            if selected.contains(&item.id) {
+                item.read = true;
+            }
+        }
+        true
+    }
+
+    pub fn mark_all_read(&mut self) {
+        for item in &mut self.items {
+            if !item.expected {
+                item.read = true;
+            }
+        }
+    }
+
     pub fn recent_high(&self, now: i64) -> usize {
         self.items
             .iter()
@@ -230,6 +276,37 @@ mod tests {
             executable: path.into(),
         }
     }
+    #[test]
+    fn reading_an_alert_preserves_evidence_and_never_clears_newer_events() {
+        let mut c = Center::default();
+        c.discovery(1, 1, "app", "sensitive", "/a", &vec![]);
+        c.discovery(2, 1, "app", "peer", "example", &vec![]);
+        assert_eq!(c.unread(), (2, 1));
+        for invalid in ["", "0", "1,3", "1,", "1,-2", "1,abc"] {
+            assert!(!c.mark_read(invalid));
+        }
+        assert_eq!(c.unread(), (2, 1));
+        assert!(c.mark_read("1,2"));
+        assert_eq!(c.unread(), (0, 0));
+        assert_eq!(c.recent_high(3), 1);
+        c.discovery(3, 1, "app", "sensitive", "/b", &vec![]);
+        assert_eq!(c.items[0].samples, ["/b", "/a"]);
+        assert!(c.mark_read("1,2"));
+        assert_eq!(c.unread(), (1, 1));
+        for _ in 0..2 {
+            let mut repeat = Finding::new(4, "repeat", 1, "app");
+            repeat.task = Some(10);
+            c.add(repeat);
+        }
+        assert_eq!(c.unread(), (2, 1));
+        c.mark_all_read();
+        assert_eq!(c.unread(), (0, 0));
+        let mut expected = Finding::new(5, "repeat", 1, "app");
+        expected.expected = true;
+        c.add(expected);
+        assert_eq!(c.unread(), (0, 0));
+    }
+
     #[test]
     fn discoveries_use_the_right_baseline_and_exclude_routine_events() {
         let root = tempfile::tempdir().unwrap();

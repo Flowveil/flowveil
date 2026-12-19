@@ -24,7 +24,7 @@ function mountNavigation({
     files: lang("Files", "文件"),
     network: lang("Network", "网络"),
     resources: lang("Resources", "资源"),
-    alerts: lang("Alerts", "提醒"),
+    alerts: lang("Alerts", "告警"),
     settings: lang("Settings", "设置"),
   };
   const nav = $("sections");
@@ -43,6 +43,7 @@ function mountNavigation({
     evidence: "activity",
     brief: "overview",
     review: "alerts",
+    unread: "alerts",
     repeats: "alerts",
     "file-audit": "files",
     "network-audit": "network",

@@ -1,6 +1,6 @@
 // Licensed under the Apache License, Version 2.0.
 
-//! Optional write-only channel for exact exclusions and the notification switch.
+//! Optional write-only channel for exact exclusions, alert read marks and notifications.
 //! Requests contain a per-run nonce and a fixed action, never a raw path.
 use super::*;
 use sha2::{Digest, Sha256};
@@ -205,12 +205,15 @@ impl Trust {
             }
         }
         let length = length?;
-        if !host || !origin || !matches!(length, 81 | 82 | 130..=140) {
+        // The 64-byte nonce, " read " and at most 100 comma-separated u64 IDs.
+        if !host || !origin || !(71..=2169).contains(&length) {
             return None;
         }
         let mut body = vec![0; length];
         reader.read_exact(&mut body).ok()?;
-        String::from_utf8(body).ok()
+        let body = String::from_utf8(body).ok()?;
+        (matches!(length, 81 | 82 | 130..=140) || body.get(64..70) == Some(" read "))
+            .then_some(body)
     }
 
     pub fn poll(&mut self, tracker: &mut review::Tracker) -> bool {
@@ -219,6 +222,12 @@ impl Trust {
         };
         let _ = stream.set_write_timeout(Some(Duration::from_millis(150)));
         let changed = Self::request(&mut stream, self.controls.port).is_some_and(|s| {
+            if let Some(ids) = s
+                .strip_prefix(&self.controls.nonce)
+                .and_then(|tail| tail.strip_prefix(" read "))
+            {
+                return tracker.view.alerts.mark_read(ids);
+            }
             if let Some(mode) = s
                 .strip_prefix(&self.controls.nonce)
                 .and_then(|tail| tail.strip_prefix(" notifications "))

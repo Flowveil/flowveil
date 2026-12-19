@@ -147,6 +147,7 @@ fn background_monitor_tracks_restarts_and_obeys_controls() {
         assert_eq!(idle["active"], 0);
         assert_eq!(idle["notices"], 0);
         assert_eq!(idle["high_recent"], 0);
+        assert_eq!(idle["unread"], 0);
         assert!(ok("status").contains("Waiting"));
         assert!(!control("start").status.success());
         ok("task-start");
@@ -169,6 +170,10 @@ fn background_monitor_tracks_restarts_and_obeys_controls() {
                 let active = status();
                 assert_eq!(active["active"], 1);
                 assert_eq!(active["high_recent"], 1);
+                assert_eq!(active["unread_high"], 1);
+                ok("mark-all-read");
+                assert_eq!(status()["unread"], 0);
+                assert_eq!(status()["high_recent"], 1);
                 ok("pause");
                 assert_eq!(status()["state"], "Paused");
                 assert!(!control("task-start").status.success());

@@ -41,6 +41,14 @@ function mountAlerts({
       .filter((i) => Array.isArray(state?.done) && state.done.includes(i.id))
       .map((i) => i.id),
   );
+  const read = new Set(
+    items
+      .filter(
+        (i) =>
+          i.read || (Array.isArray(state?.read) && state.read.includes(i.id)),
+      )
+      .map((i) => i.id),
+  );
   const token = (i) => i.agent + "-" + i.kind;
   const muted = new Set(
     Array.isArray(state?.muted)
@@ -49,11 +57,24 @@ function mountAlerts({
           .slice(-128)
       : [],
   );
-  let tab = ["high", "reviewed", "muted", "expected"].includes(state?.tab)
+  let tab = ["high", "reviewed", "muted", "expected", "unread"].includes(
+    state?.tab,
+  )
     ? state.tab
     : "open";
+  if (!previous && location.hash === "#page=unread") {
+    tab = "unread";
+    try {
+      history.replaceState(history.state, "", "#page=alerts");
+    } catch {}
+  }
   let limit = Number.isInteger(previous?.limit) ? previous.limit : 5;
-  const save = () => ({ done: [...reviewed], muted: [...muted], tab });
+  const save = () => ({
+    done: [...reviewed],
+    muted: [...muted],
+    read: [...read],
+    tab,
+  });
   const date = (ts) =>
     new Date(ts).toLocaleString(zh ? "zh-CN" : "en-GB", {
       month: "short",
@@ -271,6 +292,75 @@ function mountAlerts({
     ),
   );
   panel.append(explanation);
+  const nav = $("sections").querySelector('[data-page="alerts"]');
+  const badge = text("span", "", "unread-count");
+  badge.setAttribute("aria-hidden", "true");
+  nav.append(badge);
+  const banner = text("a", "", "unread-banner");
+  banner.href = "#alerts";
+  $("sections").after(banner);
+  const baseTitle = document.title;
+  const unread = (group) => group.some((i) => !read.has(i.id));
+  const selectUnread = () => {
+    tab = "unread";
+    limit = 5;
+    draw();
+  };
+  banner.onclick = selectUnread;
+  function mark(button, members, after = () => {}) {
+    const ids = members.filter((i) => !read.has(i.id)).map((i) => i.id);
+    function finish() {
+      for (const id of ids) read.add(id);
+      after();
+      draw();
+    }
+    if (submit && ids.length) submit(button, "read " + ids.join(","), finish);
+    else finish();
+  }
+  function showUnread(groups) {
+    const count = groups.length;
+    const high = groups.filter((group) => group[0].high).length;
+    const label = l(
+      count + (count === 1 ? " unread alert" : " unread alerts"),
+      count + " 条未读告警",
+    );
+    const level = high ? l(high + " high priority", high + " 条高优先级") : "";
+    badge.hidden = banner.hidden = count === 0;
+    badge.textContent = count;
+    badge.classList.toggle("high", high > 0);
+    nav.setAttribute(
+      "aria-label",
+      l("Alerts", "告警") + (count ? " · " + label : ""),
+    );
+    nav.onclick = count
+      ? selectUnread
+      : () => {
+          tab = "open";
+          limit = 5;
+          draw();
+        };
+    document.title = (count ? "(" + count + ") " : "") + baseTitle;
+    banner.classList.toggle("high", high > 0);
+    banner.replaceChildren(
+      text("strong", label),
+      text("span", level),
+      text("b", l("View alerts →", "查看告警 →")),
+    );
+  }
+  explanation.append(
+    text(
+      "p",
+      submit
+        ? l(
+            "Read status syncs with the menu for this monitor run. Marking an alert read keeps it open. New evidence makes it unread again.",
+            "已读状态与本次监控的菜单栏同步。标为已读后仍待核查，新增证据会再次提醒。",
+          )
+        : l(
+            "Read status stays in this tab. New evidence makes an alert unread again.",
+            "已读状态仅保存在此标签页，新增证据会再次提醒。",
+          ),
+    ),
+  );
   const shortcut = $("overview-links").querySelector('[href="#alerts"]');
   const button = (label, act) => {
     const b = text("button", label, "quiet");
@@ -298,6 +388,16 @@ function mountAlerts({
       text("small", i.name || l("Workspace", "工作区")),
       text("time", date(i.last)),
     );
+    if (unread(members) && !["expected", "muted", "reviewed"].includes(tab)) {
+      row.classList.add("unread");
+      const seen = text(
+        "button",
+        l("Mark read", "标为已读"),
+        "quiet mark-read",
+      );
+      seen.onclick = () => mark(seen, members);
+      head.append(seen);
+    }
     row.append(
       head,
       text(
@@ -367,36 +467,46 @@ function mountAlerts({
       link.href = "#" + page;
       actions.append(link);
     }
-    if (tab !== "muted" && tab !== "expected")
-      actions.append(
-        button(
-          reviewed.has(i.id)
-            ? l("Reopen", "重新打开")
-            : l("Mark reviewed", "标记已核查"),
-          () => {
-            for (const item of members) {
-              if (tab === "reviewed") reviewed.delete(item.id);
-              else reviewed.add(item.id);
-            }
-          },
-        ),
+    if (tab !== "muted" && tab !== "expected") {
+      const done = tab === "reviewed";
+      const review = text(
+        "button",
+        done ? l("Reopen", "重新打开") : l("Mark reviewed", "标记已核查"),
+        "quiet review-action",
       );
-    if (!i.high && tab !== "expected")
-      actions.append(
-        button(
-          muted.has(token(i))
-            ? l("Unmute category", "取消静音")
-            : l("Mute for this app", "对此应用的此类告警静音"),
+      review.onclick = () =>
+        mark(review, members, () => {
+          for (const item of members) {
+            if (done) reviewed.delete(item.id);
+            else reviewed.add(item.id);
+          }
+        });
+      actions.append(review);
+    }
+    if (!i.high && tab !== "expected") {
+      const k = token(i),
+        silent = muted.has(k);
+      const mute = text(
+        "button",
+        silent
+          ? l("Unmute category", "取消静音")
+          : l("Mute for this app", "对此应用的此类告警静音"),
+        "quiet",
+      );
+      mute.onclick = () =>
+        mark(
+          mute,
+          silent ? [] : items.filter((x) => token(x) === k && !x.high),
           () => {
-            const k = token(i);
-            if (muted.has(k)) muted.delete(k);
+            if (silent) muted.delete(k);
             else {
               muted.add(k);
               if (muted.size > 128) muted.delete(muted.values().next().value);
             }
           },
-        ),
-      );
+        );
+      actions.append(mute);
+    }
     row.append(text("p", action, "alert-advice"), actions);
     return row;
   }
@@ -428,12 +538,15 @@ function mountAlerts({
       }
       groups[id] = [...grouped.values()];
     }
+    groups.unread = groups.open.filter(unread);
+    showUnread(groups.unread);
     const labels = {
       open: l("Open", "待核查"),
       high: l("High priority", "高优先级"),
       reviewed: l("Reviewed", "已核查"),
       muted: l("Muted", "已静音"),
       expected: l("Expected", "符合预期"),
+      unread: l("Unread", "未读"),
     };
     tabs.replaceChildren();
     for (const [id, label] of Object.entries(labels)) {
@@ -443,6 +556,15 @@ function mountAlerts({
       });
       b.setAttribute("aria-pressed", tab === id);
       tabs.append(b);
+    }
+    if (groups.unread.length) {
+      const all = text(
+        "button",
+        l("Mark all read", "全部标为已读"),
+        "quiet mark-all-read",
+      );
+      all.onclick = () => mark(all, groups.unread.flat());
+      tabs.append(all);
     }
     shortcut.firstChild.textContent = l("Open alerts", "待核查告警");
     shortcut.querySelector("b").textContent =
@@ -462,9 +584,17 @@ function mountAlerts({
       list.append(
         text(
           "div",
-          tab === "open"
-            ? l("No open alerts in this snapshot.", "当前快照没有待核查告警。")
-            : l("No alerts in this filter.", "此筛选下暂无告警。"),
+          tab === "unread"
+            ? l(
+                "All caught up. Open alerts still need review.",
+                "没有未读告警。已读告警仍可在「待核查」中查看。",
+              )
+            : tab === "open"
+              ? l(
+                  "No open alerts in this snapshot.",
+                  "当前快照没有待核查告警。",
+                )
+              : l("No alerts in this filter.", "此筛选下暂无告警。"),
           "empty-review",
         ),
       );

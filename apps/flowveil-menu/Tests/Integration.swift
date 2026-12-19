@@ -118,6 +118,17 @@ struct Integration {
     let first = try monitor.perform(.connect)!
     precondition(first.state == "Waiting" && first.targets == 1 && first.active == 0)
     precondition(first.prompts?.mode == "off")
+    precondition(first.unread == 0 && first.unreadHigh == 0)
+    var sample =
+      try JSONSerialization.jsonObject(with: JSONEncoder().encode(first)) as! [String: Any]
+    sample["unread"] = 3
+    sample["unread_high"] = 1
+    let unread = try JSONDecoder().decode(
+      MonitorStatus.self, from: JSONSerialization.data(withJSONObject: sample))
+    precondition(unread.indicator(configured: 1).contains("● 3"))
+    let cleared = try monitor.perform(.markAllRead)
+    precondition(cleared?.unread == 0)
+    precondition(config.report("unread").fragment == "page=unread")
     let enabled = try monitor.perform(.prompts("metadata"))!
     precondition(enabled.prompts?.mode == "metadata")
     for agent in HookAgent.allCases {

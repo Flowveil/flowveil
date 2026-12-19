@@ -111,22 +111,29 @@ struct MonitorStatus: Codable {
   let targets: Int
   let notices: Int
   let highRecent: Int
+  let unread: Int?
+  let unreadHigh: Int?
   let notifications: Bool
   let sampleMs: Int64?
 
   enum CodingKeys: String, CodingKey {
     case state, pid, processes, active, targets, notices, notifications, task, prompts
     case highRecent = "high_recent"
+    case unread
+    case unreadHigh = "unread_high"
     case sampleMs = "sample_ms"
   }
 
   var paused: Bool { state == "Paused" }
 
   func indicator(configured: Int) -> String {
-    if paused { return "Ⅱ" }
-    if state == "Unavailable" { return "!" }
+    let count = unread ?? 0
+    let badge = count > 0 ? "  ● \(count)" : ""
+    if paused { return "Ⅱ" + badge }
+    if state == "Unavailable" { return "!" + badge }
     return String(active) + (task?.running == true ? " •" : "")
-      + (highRecent > 0 || notices > 0 || configured > targets ? " !" : "")
+      + (notices > 0 || configured > targets || (unread == nil && highRecent > 0) ? " !" : "")
+      + badge
   }
 }
 
@@ -140,6 +147,7 @@ enum Command {
   case startTask(String)
   case endTask(Int64)
   case notifications(Bool)
+  case markAllRead
 }
 
 // All Process and pipe operations run on a serial worker queue. The CLI uses
@@ -192,6 +200,8 @@ struct Monitor {
     case .stop:
       try call(["stop"] + output)
       return nil
+    case .markAllRead:
+      try call(["mark-all-read"] + output)
     case .notifications(let on):
       try call(["notifications", on ? "on" : "off"] + output)
     }

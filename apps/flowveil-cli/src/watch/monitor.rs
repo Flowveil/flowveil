@@ -119,6 +119,11 @@ enum Action {
         #[arg(long)]
         output: PathBuf,
     },
+    /// Mark all current alerts read without reviewing or muting them.
+    MarkAllRead {
+        #[arg(long)]
+        output: PathBuf,
+    },
     /// Change desktop notifications for this run or send a test.
     Notifications {
         #[arg(long)]
@@ -171,6 +176,7 @@ impl Monitor {
                 b'E',
                 &started.map(|v| v.to_string()).unwrap_or_default(),
             ),
+            Action::MarkAllRead { output } => request(&output, b'A'),
             Action::Notifications { output, mode } => request(
                 &output,
                 match mode {
@@ -689,6 +695,7 @@ impl Worker {
 
     fn menu_status(&self) -> serde_json::Value {
         let alerts = self.tracker.as_ref().map(|t| &t.view.alerts);
+        let (unread, unread_high) = alerts.map_or((0, 0), |a| a.unread());
         let now = chrono::Utc::now().timestamp_millis();
         serde_json::json!({
             "state": self.state,
@@ -699,6 +706,7 @@ impl Worker {
             "targets":self.targets.len(),
             "active":self.selected.status.iter().filter(|s|s.active).count(),
             "notices":self.selected.status.iter().filter(|s|s.warning()).count(),
+            "unread":unread, "unread_high":unread_high,
             "high_recent":alerts.map_or(0, |a|a.recent_high(now)),
             "notifications":alerts.is_some_and(|a|a.notifications.enabled),
             "sample_ms":self.history.back().map(|s|s.at),
@@ -808,6 +816,11 @@ impl Worker {
                         }
                     }
                     continue;
+                }
+                b'A' => {
+                    if let Some(t) = &mut self.tracker {
+                        t.view.alerts.mark_all_read();
+                    }
                 }
                 b'j' => {
                     let _ = serde_json::to_writer(&mut stream, &self.menu_status());

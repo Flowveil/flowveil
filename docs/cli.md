@@ -146,16 +146,18 @@ the current monitor and any paused state intact.
 
 The menu uses the bundled CLI and the private control socket. It refreshes
 about every ten seconds, including while the browser is closed. The number
-next to the mark counts matching executable targets. An exclamation mark
-indicates a sampling error, a target configuration issue or high-priority
-activity in the last ten minutes. This alert count includes reviewed groups
-because browser review marks live in the tab. An idle target is normal.
+next to the mark counts matching executable targets. A dot followed by a
+second number shows unread alert groups. Red indicates high priority and
+orange indicates other alerts. An exclamation mark indicates a sampling
+error or a target configuration issue. An idle target is normal.
 When an executable is missing at launch, the app reports the discrepancy
 and starts with the available targets. If none are available it stays offline.
 
 | Menu action | Effect |
 | --- | --- |
-| Open dashboard, Sessions, High priority, Daily report | Open the corresponding local report or view in the default browser |
+| Open dashboard, Sessions, Alert center, Daily report | Open the corresponding local report or view in the default browser |
+| Unread alerts | Jump to the unread filter, with high-priority alerts first |
+| Mark all read | Clear the unread indicator for current alerts while keeping the evidence open for review |
 | Start task… | Select a folder for one task. A dot appears next to the active count while the task is running. |
 | Connect Codex… | Check Flowveil hook installation, Codex approval and capture mode in one window |
 | Prompt timeline | Connect Codex, set up Claude Code, select a capture mode or open the Sessions view |
@@ -412,6 +414,31 @@ timeline retains individual alert records. A new observation reopens a reviewed 
 Review marks and muted app categories use tab storage. High-priority groups
 cannot be muted individually. The observation list below has separate
 counts and review marks. Neither list changes the underlying baseline.
+
+#### Unread alerts
+
+A badge on **Alerts**, the browser tab title and a banner on other pages
+show unread groups. Select **View alerts** to open the unread filter. Opening
+the page leaves alerts unread. Choose **Mark read** on one card or **Mark all
+read** to acknowledge the unread list. The cards stay in **Open** until
+reviewed. Reviewing or muting also acknowledges the affected alerts. New
+evidence creates a new unread entry even when the monitor combines it with a
+previous finding. Expected alerts do not count toward the badge.
+
+With `--trust-store`, read marks sync between the live dashboard and the
+menu on refresh. Archived reports and dashboards without that channel keep
+browser marks in the current tab. Muted categories and reviews remain local
+to each tab, so the menu can still count new arrivals in a muted category.
+Read status lasts for the current monitor run. It does not affect notification
+delivery, baseline comparisons or the count of recent high-priority groups.
+
+```sh
+flowveil monitor status --output captures/monitor --json
+flowveil monitor mark-all-read --output captures/monitor
+```
+
+The JSON fields `unread` and `unread_high` count retained unread groups.
+`high_recent` covers all high-priority groups from the last ten minutes.
 
 #### macOS notifications
 

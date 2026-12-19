@@ -119,7 +119,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       current?.indicator(configured: client?.config.executables.count ?? 0)
       ?? (stopped ? "–" : busy ? "…" : "!")
     item.button?.title = " " + indicator
-    item.button?.toolTip = "Flowveil · " + state
+    let count = current?.unread ?? 0
+    let unread = count > 0 ? t(" · \(count) unread alerts", " · \(count) 条未读告警") : ""
+    item.button?.toolTip = "Flowveil · " + state + unread
+    item.button?.setAccessibilityLabel("Flowveil · " + state + unread)
+    if let button = item.button {
+      let label = NSMutableAttributedString(string: button.title)
+      if let mark = button.title.firstIndex(of: "●") {
+        let color = (current?.unreadHigh ?? 0) > 0 ? NSColor.systemRed : NSColor.systemOrange
+        label.addAttribute(
+          .foregroundColor, value: color, range: NSRange(mark...mark, in: button.title))
+      }
+      button.attributedTitle = label
+    }
     if !tracking { rebuildMenu() }
   }
 
@@ -314,6 +326,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     option(t("Include prompt previews", "包含提示词预览"), #selector(changePrompts(_:)), "preview")
   }
 
+  @objc private func markAllRead() { run(.markAllRead) }
   @objc private func pause() { run(current?.paused == true ? .resume : .pause) }
   @objc private func stop() { run(.stop) }
   @objc private func notify() { run(.notifications(current?.notifications != true)) }
@@ -388,6 +401,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let logo = NSApp.applicationIconImage?.copy() as? NSImage
     logo?.size = NSSize(width: 22, height: 22)
     add("Flowveil  ·  " + state).image = logo
+    if let count = current?.unread, count > 0 {
+      let high = current?.unreadHigh ?? 0
+      let summary =
+        t("\(count) unread alerts", "\(count) 条未读告警")
+        + (high > 0 ? t(" · \(high) high priority", " · \(high) 条高优先级") : "")
+      report(summary, "unread", "bell.badge.fill")
+      add(t("Mark all read", "全部标为已读"), #selector(markAllRead), "checkmark.circle")
+      menu.addItem(.separator())
+    }
     if let s = current {
       let total = client?.config.executables.count ?? s.targets
       let label = "\(s.active)/\(total)"
@@ -430,8 +452,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       promptMenu(status)
     }
     report(t("Sessions", "会话"), "sessions", "clock.arrow.circlepath")
-    let recent = current.map { "  ·  \($0.highRecent)" } ?? ""
-    report(t("High priority · Last 10 min", "近 10 分钟高优先级告警") + recent, "alerts", "bell")
+    report(t("Alert center", "告警中心"), "alerts", "bell")
     report(t("Daily report", "活动日报"), "daily", "calendar")
     menu.addItem(.separator())
     if let s = current {
