@@ -196,6 +196,93 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     guard let started = sender.representedObject as? Int64, let client else { return }
     NSWorkspace.shared.open(client.config.taskReport(started))
   }
+  @objc private func setupHook(_ sender: NSMenuItem) {
+    guard let key = sender.representedObject as? String, let agent = HookAgent(rawValue: key),
+      let client
+    else { return }
+    NSApp.activate(ignoringOtherApps: true)
+    let url = agent.destination(home: FileManager.default.homeDirectoryForCurrentUser)
+    let alert = NSAlert()
+    alert.messageText = agent.title + t(" · Set up prompt timeline", " · 设置提示词时间线")
+    let exists = FileManager.default.fileExists(atPath: url.path)
+    alert.informativeText =
+      url.path + "\n\n"
+      + t(
+        "This user-wide hook passes new events to the local Flowveil helper. Capture stays under your control. Restart the agent and review its hooks with /hooks.",
+        "此用户级钩子会将后续事件交给本机 Flowveil 助手，采集模式由你选择。重启 Agent 后请通过 /hooks 检查并授权。")
+      + (exists
+        ? "\n\n"
+          + t(
+            "Existing settings are left intact. Copy the JSON to merge missing hooks manually.",
+            "已有配置将保持不变。可复制 JSON 手动合并缺少的钩子。") : "")
+    alert.addButton(withTitle: t("Cancel", "取消"))
+    alert.addButton(
+      withTitle: exists ? t("Copy hook JSON", "复制钩子 JSON") : t("Install hook", "安装钩子"))
+    guard alert.runModal() == .alertSecondButtonReturn else { return }
+    do {
+      let json = try agent.settings(binary: client.binary, output: client.config.output)
+      if exists {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(String(decoding: json, as: UTF8.self), forType: .string)
+      } else {
+        try agent.install(json, at: url)
+      }
+    } catch { NSAlert(error: error).runModal() }
+  }
+
+  @objc private func changePrompts(_ sender: NSMenuItem) {
+    guard let mode = sender.representedObject as? String, mode != current?.prompts?.mode else {
+      return
+    }
+    NSApp.activate(ignoringOtherApps: true)
+    let alert = NSAlert()
+    alert.messageText = sender.title
+    let info =
+      mode == "preview"
+      ? t(
+        "Up to 160 characters per prompt will be saved in the local dashboard. Automatic masking can miss secrets. Previous reports may retain text.",
+        "本地仪表盘将保存每条提示词的前 160 个字符。自动脱敏可能遗漏隐私，历史报告可能保留原文。")
+      : mode == "metadata"
+        ? t("Record tool names and timing without prompt text.", "只记录工具名和时间，不保存提示词原文。")
+        : t(
+          "Stop saving events. Installed hooks remain in the agent settings.",
+          "停止保存事件。已安装的钩子仍保留在 Agent 配置中。")
+    alert.informativeText =
+      info + "\n\n"
+      + t(
+        "Changing modes clears the live timeline. Capture resets to off on monitor restart.",
+        "切换模式会清空当前时间线。重启监控后默认关闭采集。")
+    alert.addButton(withTitle: t("Cancel", "取消"))
+    alert.addButton(withTitle: t("Confirm", "确认"))
+    if alert.runModal() == .alertSecondButtonReturn { run(.prompts(mode)) }
+  }
+
+  private func promptMenu(_ status: PromptStatus) {
+    let label = t("Prompt timeline", "提示词时间线")
+    let parent = add(
+      label + "  ·  " + (status.mode == "off" ? t("Off", "关闭") : String(status.count)), nil,
+      "text.bubble")
+    let sub = NSMenu(title: label)
+    sub.autoenablesItems = false
+    parent.submenu = sub
+    parent.isEnabled = true
+    func option(_ name: String, _ action: Selector, _ key: String) {
+      let row = sub.addItem(withTitle: name, action: action, keyEquivalent: "")
+      row.target = self
+      row.representedObject = key
+      if status.mode == key { row.state = .on }
+    }
+    option(t("View timeline", "查看时间线"), #selector(openReport(_:)), "sessions")
+    sub.addItem(.separator())
+    for agent in HookAgent.allCases {
+      option(t("Set up ", "设置 ") + agent.title + "…", #selector(setupHook(_:)), agent.rawValue)
+    }
+    sub.addItem(.separator())
+    option(t("Off", "关闭"), #selector(changePrompts(_:)), "off")
+    option(t("Metadata only", "仅元数据"), #selector(changePrompts(_:)), "metadata")
+    option(t("Include prompt previews", "包含提示词预览"), #selector(changePrompts(_:)), "preview")
+  }
+
   @objc private func pause() { run(current?.paused == true ? .resume : .pause) }
   @objc private func stop() { run(.stop) }
   @objc private func notify() { run(.notifications(current?.notifications != true)) }
@@ -299,6 +386,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       menu.addItem(.separator())
     }
     report(t("Open dashboard", "打开仪表盘"), "overview", "rectangle.grid.2x2")
+    if let status = current?.prompts { promptMenu(status) }
     report(t("Sessions", "会话"), "sessions", "clock.arrow.circlepath")
     let recent = current.map { "  ·  \($0.highRecent)" } ?? ""
     report(t("High priority · Last 10 min", "近 10 分钟高优先级告警") + recent, "alerts", "bell")

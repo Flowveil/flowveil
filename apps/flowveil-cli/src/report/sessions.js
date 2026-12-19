@@ -149,6 +149,16 @@ function mountSessions({
 }) {
   const log = data.review?.replay;
   if (!log) return;
+  if (data.review.prompts)
+    mountPrompts({
+      timeline: data.review.prompts,
+      log,
+      zh,
+      $,
+      text,
+      chainText,
+      openActivity,
+    });
   const l = (en, cn) => (zh ? cn : en);
   const byTask = new Map();
   const eventIndex = new Map();
@@ -543,4 +553,179 @@ function mountSessions({
       limit,
     }),
   };
+}
+
+// Only IDs issued by the agent can tie a tool call to a particular turn.
+// A nearby OS observation gets a separate, explicitly tentative label.
+function mountPrompts({ timeline, log, zh, $, text, chainText, openActivity }) {
+  const box = $("prompts");
+  box.hidden = false;
+  const l = (en, cn) => (zh ? cn : en);
+  const stamp = (ms) =>
+    new Date(ms).toLocaleString(zh ? "zh-CN" : "en-GB", { hour12: false });
+  const label =
+    timeline.mode === "preview"
+      ? l("Masked previews", "脱敏预览")
+      : timeline.mode === "metadata"
+        ? l("Metadata only", "仅元数据")
+        : l("Off", "已关闭");
+  const head = text("div", "", "head");
+  head.append(
+    text("h2", l("Prompt timeline", "提示词时间线")),
+    text("span", label, "chip"),
+  );
+  box.append(head);
+  if (!timeline.turns.length) {
+    box.append(
+      text(
+        "p",
+        timeline.mode === "off"
+          ? l(
+              "In the Flowveil menu, choose Prompt timeline, set up Codex or Claude Code, then choose a capture mode. No past chats are imported.",
+              "在 Flowveil 菜单中选择「提示词时间线」，设置 Codex 或 Claude Code 后选择采集模式。不会导入历史对话。",
+            )
+          : l(
+              "Waiting for a new prompt. Check /hooks in the agent if no events arrive.",
+              "等待下一条提示词。若没有事件，请在 Agent 中用 /hooks 检查配置。",
+            ),
+        "session-hint",
+      ),
+    );
+  } else {
+    box.append(
+      text(
+        "p",
+        l(
+          "Tool calls come from agent hooks. Nearby file and network activity is estimated and cannot establish intent.",
+          "工具调用来自 Agent 钩子。文件和网络活动为推测关联，无法据此判断意图。",
+        ),
+        "session-hint",
+      ),
+    );
+  }
+  if (timeline.unmatched)
+    box.append(
+      text(
+        "p",
+        l("Unassigned hook events", "未归属的钩子事件") +
+          " · " +
+          timeline.unmatched,
+        "session-hint",
+      ),
+    );
+  if (!timeline.turns.length) return;
+  const events = new Map(log.events.map((e) => [e.id, e]));
+  const list = text("div", "", "list");
+  box.append(list);
+  for (const t of timeline.turns) {
+    const row = text("details", ""),
+      title = text("summary", ""),
+      info = text("div", "");
+    const agent = t.agent === "codex" ? "Codex" : "Claude Code";
+    const name = t.redacted
+      ? l(
+          "Preview withheld · possible private data",
+          "可能含有隐私信息，已隐藏预览",
+        )
+      : t.preview || l("Prompt text not saved", "未保存提示词内容");
+    const tools = t.tools.map((tool) => ({ at: tool.at, tool }));
+    const signals = t.links
+      .map(([id, basis]) => ({ event: events.get(id), basis }))
+      .filter((x) => x.event)
+      .map((x) => ({ ...x, at: x.event.at }));
+    info.append(
+      text(
+        "small",
+        agent +
+          "  ·  " +
+          l("Session ", "会话 ") +
+          t.session_number +
+          "  /  #" +
+          t.number +
+          "  ·  " +
+          stamp(t.at),
+      ),
+      text("b", name),
+    );
+    title.append(
+      info,
+      text(
+        "span",
+        l("Tools ", "工具 ") +
+          tools.length +
+          " · " +
+          l("Observations ", "观测 ") +
+          signals.length,
+      ),
+    );
+    row.append(title);
+    const steps = text("div", "", "prompt-steps");
+    for (const { at, event, basis, tool } of [...tools, ...signals].sort(
+      (a, b) => a.at - b.at,
+    )) {
+      const item = text("div", "", "prompt-step");
+      const kind = tool
+        ? tool.exact
+          ? l("Turn ID", "轮次 ID 匹配")
+          : l("Session estimate", "按会话推测")
+        : basis === "process"
+          ? l("Process tree · estimate", "进程链 · 推测")
+          : l("Time only · estimate", "仅时间接近 · 推测");
+      const badge = text("small", kind, tool?.exact ? "exact" : "estimate");
+      item.append(text("time", stamp(at)), badge);
+      const body = text("div", "");
+      if (tool) {
+        const status =
+          tool.result === "returned"
+            ? l(" · returned", " · 已返回")
+            : tool.result === "failed"
+              ? l(" · failed", " · 失败")
+              : l(" · requested", " · 已请求");
+        body.append(text("b", tool.name), text("small", status));
+      } else {
+        const kind =
+          event.kind === "peer"
+            ? l("TCP peer", "TCP 对端")
+            : ["target", "program"].includes(event.kind)
+              ? l("Process", "进程")
+              : l("Open file", "文件处于打开状态");
+        const button = text("button", l("Replay", "回放"), "quiet");
+        button.onclick = () => openActivity(event.group);
+        body.append(
+          text("small", kind + " · " + chainText(event.chain)),
+          text("code", event.resource),
+        );
+        item.append(body, button);
+      }
+      if (tool) item.append(body);
+      steps.append(item);
+    }
+    if (!tools.length)
+      steps.append(
+        text(
+          "p",
+          l("No matching tool calls received.", "尚未收到匹配的工具调用。"),
+        ),
+      );
+    if (signals.length < t.links.length)
+      steps.append(
+        text(
+          "p",
+          l(
+            "Some older observations have left the replay window.",
+            "部分旧记录已超出回放保留范围。",
+          ),
+        ),
+      );
+    steps.append(
+      text(
+        "small",
+        t.ended
+          ? l("End event · ", "结束事件 · ") + stamp(t.ended)
+          : l("No end event received", "未收到结束事件"),
+      ),
+    );
+    row.append(steps);
+    list.append(row);
+  }
 }

@@ -16,6 +16,7 @@ on activity the operating system observed.
 
 | Question | Where to look |
 | --- | --- |
+| Which prompt requested this tool? | Enable the optional [Prompt timeline](docs/cli.md#prompt-timeline) for Codex or Claude Code. Expand a turn in Sessions to see calls and nearby activity. |
 | Did a task reach outside its project? | Choose **Start task…** in the macOS menu, select a folder and review newly observed open files by agent. |
 | Which activity deserves a closer look? | Open Alerts for a reason, the observations behind it and a suggested check. |
 | What changed in my project? | Compare file sizes and timestamps, see additions and removals, and check which monitored processes had the same path open. |
@@ -25,9 +26,10 @@ on activity the operating system observed.
 | Did the same process connect or send data afterward? | Open a finding to inspect the file and network events together. |
 | What could the monitor have missed? | Check the capture scope, stop reason, and known gaps before drawing conclusions. |
 
-**You decide what belongs in the task.** Flowveil can show that access happened.
-It cannot infer the agent's intent, identify the prompt that caused it, or
-establish what bytes crossed the network. It does not block actions.
+**You decide what belongs in the task.** Agent hooks can associate a tool
+request with a prompt. Process and timing matches only suggest a relationship
+to an open file or connection. Flowveil cannot infer intent or establish
+what bytes crossed the network. It does not block actions.
 
 ## Get started
 
@@ -348,7 +350,10 @@ The programs you monitor retain their own network access.
   can match exact paths or paths scoped to a specific executable. Review the
   [bundled rules](samples/agent-allowlist.json) before enabling them. Exclusions
   affect future output. A sensitive-path rule cannot recover an excluded event.
-- **Keep recordings private.** The live collectors omit chat history, command
+- **Choose prompt visibility.** Prompt collection starts off. Metadata mode
+  records tool names and timing. Preview mode can save up to 160 characters
+  of each new prompt in local HTML. Masking can miss sensitive text.
+- **Keep recordings private.** The OS collectors omit chat history, command
   arguments, file contents, and network payloads. Reports can still reveal
   file paths, process identities, and network addresses. Keep raw captures
   and reports out of public issues.

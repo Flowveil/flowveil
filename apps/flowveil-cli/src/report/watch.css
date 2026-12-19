@@ -2479,3 +2479,31 @@ button.resource-row:is(:hover, [aria-pressed="true"]) {
   padding: 12px 0;
 }
 #task-scope .scope-row span { font-size: 13px; color: var(--tone); }
+
+#prompts { overflow-wrap: anywhere; }
+#prompts summary { flex-wrap: wrap; gap: 10px; }
+#prompts summary > div { flex: 1 1 280px; min-width: 0; }
+#prompts summary b, #prompts code { display:block; white-space:pre-wrap; }
+#prompts small, #prompts time, #prompts summary span {
+  font-size: 12px;
+  color: #b4b2c4;
+  font-variant-numeric:tabular-nums;
+}
+#prompts summary small { color:var(--violet); }
+.prompt-steps { padding: 0 24px 18px; }
+.prompt-step {
+  display:grid;
+  grid-template-columns: 146px 160px minmax(0,1fr) auto;
+  align-items:baseline;
+  gap:10px;
+  border-top:1px solid var(--line);
+  padding:14px 0;
+}
+#prompts .exact {color:#85dfc1;}
+#prompts .estimate {color:#f3c587;}
+#prompts code {font:13px/1.6 var(--mono);color:#e5e1fb;}
+@media(max-width:840px){
+  .prompt-step {grid-template-columns: minmax(0,1fr) auto;}
+  .prompt-step > div {grid-column:1/-1;}
+  .prompt-step button {justify-self:start;}
+}

@@ -72,6 +72,31 @@ pub(super) struct Context<'a> {
 }
 
 impl Log {
+    pub fn cursor(&self) -> u64 {
+        self.total
+    }
+
+    pub fn link_prompts(
+        &self,
+        since: u64,
+        snapshot: &Snapshot,
+        targets: &BTreeSet<String>,
+        prompts: &mut prompts::Timeline,
+    ) {
+        for event in self.events.iter().filter(|e| e.id > since && !e.baseline) {
+            let Some((_, root)) = event.chain.first() else {
+                continue;
+            };
+            if let Some(owner) = snapshot
+                .current
+                .get(root)
+                .filter(|p| targets.contains(&p.executable))
+            {
+                prompts.link(event.at, event.id, *root, owner);
+            }
+        }
+    }
+
     // Mirror the replay panel's family, time and sample boundaries. Emit only
     // on the first crossing, never for a fan-out within one or two samples.
     pub fn alerts(

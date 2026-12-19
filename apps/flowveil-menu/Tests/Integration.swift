@@ -31,15 +31,56 @@ struct Integration {
       "Flowveil test " + UUID().uuidString)
     try manager.createDirectory(at: base, withIntermediateDirectories: false)
     defer { try? manager.removeItem(at: base) }
-    let live = base.appendingPathComponent("live #1")
+    let live = base.appendingPathComponent("user's live #1")
     let config = Configuration(
       output: live.path,
       executables: ["/usr/bin/true", base.appendingPathComponent("missing").path], options: [])
     let binary = URL(fileURLWithPath: CommandLine.arguments[1])
     let monitor = Monitor(binary: binary, config: config)
+    let isolated = base.appendingPathComponent("Test user's settings")
+    for agent in HookAgent.allCases {
+      let json = try agent.settings(binary: binary, output: isolated.path)
+      let settings = try JSONSerialization.jsonObject(with: json) as! [String: Any]
+      let hooks = settings["hooks"] as! [String: Any]
+      precondition(hooks["UserPromptSubmit"] != nil && hooks["PreToolUse"] != nil)
+      precondition((hooks["PostToolUseFailure"] != nil) == (agent == .claude))
+      let target = agent.destination(home: isolated)
+      try agent.install(json, at: target)
+      let second: Void? = try? agent.install(Data(), at: target)
+      precondition(second == nil)
+      let installed = try Data(contentsOf: target)
+      precondition(installed == json)
+    }
     defer { _ = try? monitor.perform(.stop) }
     let first = try monitor.perform(.connect)!
     precondition(first.state == "Waiting" && first.targets == 1 && first.active == 0)
+    precondition(first.prompts?.mode == "off")
+    let enabled = try monitor.perform(.prompts("metadata"))!
+    precondition(enabled.prompts?.mode == "metadata")
+    for agent in HookAgent.allCases {
+      let json = try agent.settings(binary: binary, output: live.path)
+      let settings = try JSONSerialization.jsonObject(with: json) as! [String: Any]
+      let hooks = settings["hooks"] as! [String: Any]
+      let group = hooks["UserPromptSubmit"] as! [[String: Any]]
+      let entries = group[0]["hooks"] as! [[String: Any]]
+      let child = Process()
+      child.executableURL = URL(fileURLWithPath: "/bin/sh")
+      child.arguments = ["-c", entries[0]["command"] as! String]
+      let input = Pipe()
+      child.standardInput = input
+      try child.run()
+      input.fileHandleForWriting.write(
+        Data(
+          #"{"hook_event_name":"UserPromptSubmit","session_id":"s","turn_id":"t","prompt_id":"p","prompt":"test"}"#
+            .utf8))
+      try input.fileHandleForWriting.close()
+      child.waitUntilExit()
+      precondition(child.terminationStatus == 0)
+    }
+    let recorded = try monitor.status()
+    precondition(recorded.prompts?.count == 2)
+    let disabled = try monitor.perform(.prompts("off"))!
+    precondition(disabled.prompts?.count == 0 && disabled.prompts?.mode == "off")
     precondition(first.indicator(configured: 2) == "0 !")
     precondition(config.report("sessions").fragment == "page=sessions")
     precondition(config.report("daily").lastPathComponent == "daily.html")
@@ -67,7 +108,7 @@ struct Integration {
     let second = try monitor.perform(.connect)!
     precondition(first.pid != second.pid)
     let archives = try manager.contentsOfDirectory(at: base, includingPropertiesForKeys: nil).filter
-    { $0 != live && $0.lastPathComponent.hasPrefix("live #1-") }
+    { $0 != live && $0.lastPathComponent.hasPrefix(live.lastPathComponent + "-") }
     precondition(archives.count == 1)
     let report = try String(
       contentsOf: archives[0].appendingPathComponent("index.html"), encoding: .utf8)

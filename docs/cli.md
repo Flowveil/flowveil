@@ -155,6 +155,7 @@ and starts with the available targets. If none are available it stays offline.
 | --- | --- |
 | Open dashboard, Sessions, High priority, Daily report | Open the corresponding local report or view in the default browser |
 | Start task… | Select a folder for one task. A dot appears next to the active count while the task is running. |
+| Prompt timeline | Set up individual agent hooks, select a capture mode or open the Sessions view |
 | Task scope | Inspect the live evidence and review count in Overview |
 | End task and view report | Save and open the offline task report without stopping the monitor |
 | Last task report | Reopen the last completed task in the current run |
@@ -189,6 +190,65 @@ then **Quit menu only**. Move the app to the Trash. Configuration, stores
 and reports remain separate and can be retained for a future installation.
 For a build without installation or login registration, run
 `python3 tools/install-menu.py build target/Flowveil.app`.
+
+### Prompt timeline
+
+The optional adapters for [Codex](https://developers.openai.com/codex/hooks/)
+and [Claude Code](https://code.claude.com/docs/en/hooks) listen for new hook
+events. They do not read conversation files. All installed user-level hooks
+can send events from **any project** to this monitor, including sessions
+outside the task folder. File exclusions apply to sampled files. They do
+not filter words or paths in user prompts.
+
+1. In the macOS menu, choose **Prompt timeline** and set up an agent.
+   Check the path in the dialog. Flowveil can create a missing
+   `~/.codex/hooks.json` or `~/.claude/settings.json`. For existing files,
+   choose **Copy hook JSON** and merge the missing handlers into the
+   corresponding event arrays. Use the active settings path if you use
+   a custom agent home. Avoid registering the same hook twice.
+2. Restart the agent. Use `/hooks` to check the installed commands and
+   review any trust requests. Only approve definitions you recognize.
+3. Choose **Metadata only** to retain tool names, times and local session
+   numbers. **Include prompt previews** also stores a short excerpt in the
+   dashboard. Flowveil withholds likely private text using keyword and
+   pattern checks. This can miss secrets or hide ordinary text.
+4. Submit a new prompt. Open **Sessions → Prompt timeline** and expand its
+   row. Use **Replay** to inspect the original process chain and observation.
+
+Changing mode, including choosing **Off**, clears the current timeline.
+An open browser tab can retain its previous snapshot until refreshed.
+Pausing the monitor skips hook events. A new monitor starts with capture
+off. Stopped dashboards and earlier archives may retain previews. Remove
+the Flowveil command entries from the agent settings before uninstalling
+the app. Disabling capture leaves installed hooks in place.
+
+For CLI use, configure command hooks for `UserPromptSubmit`, `PreToolUse`,
+`PostToolUse` and `Stop`. Claude Code also supports `PostToolUseFailure`.
+Use absolute paths and select `--agent codex` or `--agent claude`.
+
+```sh
+exec /absolute/path/flowveil monitor hook --agent codex --output /absolute/path/live
+```
+
+The helper consumes up to 1 MiB of hook JSON on stdin. It sends selected
+fields over the monitor's local socket and emits no decision. Tool inputs,
+tool outputs and assistant replies are omitted. For an existing monitor,
+select the mode with `flowveil monitor prompts metadata --output captures/menu`
+or replace `metadata` with `preview` or `off`.
+
+| Label | Evidence |
+| --- | --- |
+| Turn ID | The agent, session and Codex turn ID or Claude prompt ID match. A tool request alone does not prove execution. |
+| Session estimate | The tool hook lacked a turn ID. One open turn in the same session was observed within 15 minutes. |
+| Process tree estimate | The hook parent matches the sampled agent process instance. The observation appeared in its tree within ten seconds of a tool request. |
+| Time only estimate | The hook parent was unavailable. A single recent candidate matched the executable name and timing. |
+
+The last two labels are tentative. Concurrent candidates, sampling gaps,
+unrecognized executable names and short-lived operations can leave events
+unlinked. Hooks may be missing or supplied by other local programs. No hook
+event changes an alert or grants trust. The timeline keeps up to 40 turns,
+32 recent tools and 32 replay references per turn. Older observations can
+expire from replay. Task reports and daily summaries omit prompt text.
 
 ### Task scope
 

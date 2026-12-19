@@ -73,7 +73,7 @@ function mountNavigation({
     "alerts",
   );
   assign("#brief > .line:not(:first-child),#trace-panel", "activity alerts");
-  assign("#sessions", "sessions");
+  assign("#prompts,#sessions", "sessions");
   assign("#replay,.charts", "activity");
   assign("#audit", "files network");
   assign("#file-audit,.splits > :first-child,#file-scope", "files");

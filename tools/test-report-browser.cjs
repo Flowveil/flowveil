@@ -355,6 +355,39 @@ function watchFixture(root, repository) {
       ],
     };
     write("sessions.html");
+    frame.review.prompts = {
+      mode: "preview",
+      unmatched: 1,
+      turns: [
+        {
+          agent: "codex",
+          number: 1,
+          session_number: 1,
+          at: at - 14500,
+          ended: at + 1000,
+          preview: "Check <test> " + "x".repeat(100),
+          tools: [
+            { name: "Bash", at: at - 10000, exact: true, result: "returned" },
+          ],
+          links: [
+            [42, "process"],
+            [43, "time"],
+            [9, "time"],
+          ],
+        },
+        {
+          agent: "claude",
+          number: 2,
+          session_number: 2,
+          at,
+          ended: null,
+          redacted: true,
+          tools: [],
+          links: [],
+        },
+      ],
+    };
+    write("prompts.html");
     delete frame.changes;
     frame.review = previous;
     delete frame.targets;
@@ -811,6 +844,27 @@ async function checkViews(page, open) {
 }
 
 async function checkSessions(page, open) {
+  await open("prompts.html");
+  await language(page, "en");
+  await view(page, "sessions");
+  const panel = page.locator("#prompts");
+  assert.match(await panel.innerText(), /Check <test>/);
+  assert.equal(await panel.locator("test").count(), 0);
+  await panel.locator("summary").first().click();
+  assert.match(await panel.innerText(), /Turn ID/);
+  assert.match(await panel.innerText(), /\/demo\/a.txt/);
+  await language(page, "zh-CN");
+  assert.match(await panel.innerText(), /仅时间接近/);
+  assert.match(await panel.innerText(), /进程链/);
+  await page.setViewportSize({ width: 375, height: 844 });
+  assert(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth + 1,
+    ),
+  );
+  await page.setViewportSize({ width: 1280, height: 960 });
+  await panel.locator("button").first().click();
+  assert(await page.locator("#replay-body").isVisible());
   await open("sessions.html");
   await language(page, "en");
   await view(page, "alerts");

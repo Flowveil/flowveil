@@ -10,7 +10,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 
-const SOCKET: &str = ".control";
+pub(super) const SOCKET: &str = ".control";
 const MAX_SAMPLES: usize = 600;
 const POLL: Duration = Duration::from_millis(150);
 
@@ -97,6 +97,20 @@ enum Action {
         #[arg(long)]
         started: Option<i64>,
     },
+    /// Choose prompt capture for this run. Changing modes clears the timeline.
+    Prompts {
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(value_enum)]
+        mode: prompts::Mode,
+    },
+    /// Accept a local agent hook on stdin. Never writes a hook decision.
+    Hook {
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long, value_enum)]
+        agent: prompts::Agent,
+    },
     /// Show the monitor state and selected executables.
     Status {
         /// Return compact status JSON without captured paths or endpoints.
@@ -132,6 +146,18 @@ enum Action {
 impl Monitor {
     pub fn run(self, limits: InputLimits) -> Result<()> {
         match self.action {
+            Action::Hook { output, agent } => {
+                let _ = prompts::send(&output, agent);
+                Ok(())
+            }
+            Action::Prompts { output, mode } => request(
+                &output,
+                match mode {
+                    prompts::Mode::Off => b'O',
+                    prompts::Mode::Metadata => b'M',
+                    prompts::Mode::Preview => b'V',
+                },
+            ),
             Action::TaskStart { output, workspace } => {
                 let root = workspace.canonicalize()?;
                 task_request(
@@ -643,6 +669,7 @@ impl Worker {
         serde_json::json!({
             "state": self.state,
             "task":self.task().map(scope::Task::status),
+            "prompts": self.tracker.as_ref().map(|t|t.view.prompts.status()),
             "pid":std::process::id(),
             "processes":self.latest.current.len(),
             "targets":self.targets.len(),
@@ -662,6 +689,7 @@ impl Worker {
         self.publish(&dashboard)?;
         display::line(format_args!("Ready"))?;
         let mut last_write = Instant::now();
+        let mut prompts_dirty = false;
         let mut next = Instant::now() + Duration::from_secs(2);
         loop {
             if let Some(t) = &mut self.tracker {
@@ -677,10 +705,12 @@ impl Worker {
                 }
                 // Preserve a heartbeat without constantly rewriting an idle page.
                 if self.state == "Sampling"
+                    || prompts_dirty
                     || previous != self.state
                     || last_write.elapsed() >= Duration::from_secs(60)
                 {
                     self.publish(&dashboard)?;
+                    prompts_dirty = false;
                     last_write = Instant::now();
                 }
                 next = Instant::now() + Duration::from_secs(2);
@@ -706,6 +736,30 @@ impl Worker {
                 continue;
             }
             match cmd[0] {
+                b'H' => {
+                    if self.state != "Paused" {
+                        if let Some(t) = &mut self.tracker {
+                            if t.view.prompts.mode != prompts::Mode::Off
+                                && t.view.prompts.receive(&mut stream, &self.latest).is_ok()
+                            {
+                                prompts_dirty = true;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                mode @ (b'O' | b'M' | b'V') => {
+                    if let Some(t) = &mut self.tracker {
+                        t.view.prompts.set(match mode {
+                            b'M' => prompts::Mode::Metadata,
+                            b'V' => prompts::Mode::Preview,
+                            _ => prompts::Mode::Off,
+                        });
+                    }
+                    self.publish(&dashboard)?;
+                    let _ = write!(stream, "Prompt timeline updated");
+                    continue;
+                }
                 action @ (b'B' | b'E') => {
                     let mut length = [0; 2];
                     if stream.read_exact(&mut length).is_err() {

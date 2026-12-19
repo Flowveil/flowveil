@@ -10,6 +10,7 @@ mod health;
 pub mod monitor;
 mod network;
 mod notify;
+mod prompts;
 mod replay;
 mod resources;
 mod review;

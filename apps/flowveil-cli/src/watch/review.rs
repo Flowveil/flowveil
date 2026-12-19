@@ -8,6 +8,7 @@ use std::path::Path;
 const MAX_REVIEWS: usize = 100;
 #[derive(Serialize)]
 pub(super) struct Review {
+    pub prompts: prompts::Timeline,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task: Option<scope::Task>,
     pub alerts: alerts::Center,
@@ -118,6 +119,7 @@ impl Tracker {
             next_ordinal: 1,
             journal: daily::Journal::default(),
             view: Review {
+                prompts: prompts::Timeline::default(),
                 task: None,
                 alerts: alerts::Center::default(),
                 activity: activity::Activity::default(),
@@ -199,6 +201,7 @@ impl Tracker {
             }
         }
         if snapshot.partial {
+            view.prompts.interrupt();
             view.replay.interrupt();
             return;
         }
@@ -226,6 +229,7 @@ impl Tracker {
                 id = p.parent;
             };
             let Some(root) = root else {
+                view.prompts.interrupt();
                 if let Some(task) = &mut view.task {
                     task.interrupt();
                 }
@@ -261,6 +265,7 @@ impl Tracker {
         if let Some(task) = &mut view.task {
             task.observe(snapshot, previous, at, &owners, &self.sensitive);
         }
+        let before_replay = view.replay.cursor();
         view.replay.observe(
             at,
             snapshot,
@@ -273,6 +278,12 @@ impl Tracker {
                 workspaces: &view.workspaces,
             },
         );
+        if previous.is_none() {
+            view.prompts.interrupt();
+        } else if view.prompts.mode != prompts::Mode::Off {
+            view.replay
+                .link_prompts(before_replay, snapshot, targets, &mut view.prompts);
+        }
         view.activity
             .linked_alerts(at, &owners, snapshot, &self.ordinals, &mut view.alerts);
         view.replay

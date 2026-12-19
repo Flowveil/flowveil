@@ -2,6 +2,40 @@
 
 import Foundation
 
+enum HookAgent: String, CaseIterable {
+  case codex, claude
+  var title: String { self == .codex ? "Codex" : "Claude Code" }
+  func destination(home: URL) -> URL {
+    home.appendingPathComponent(self == .codex ? ".codex/hooks.json" : ".claude/settings.json")
+  }
+  func settings(binary: URL, output: String) throws -> Data {
+    func quote(_ value: String) -> String {
+      "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+    let command =
+      "exec " + quote(binary.path) + " monitor hook --agent " + rawValue + " --output "
+      + quote(output)
+    let hook: [String: Any] = ["type": "command", "command": command, "timeout": 3]
+    var events = ["UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"]
+    if self == .claude { events.append("PostToolUseFailure") }
+    let rules = Dictionary(uniqueKeysWithValues: events.map { ($0, [["hooks": [hook]]]) })
+    return try JSONSerialization.data(
+      withJSONObject: ["hooks": rules],
+      options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+  }
+  func install(_ data: Data, at url: URL) throws {
+    try FileManager.default.createDirectory(
+      at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
+      attributes: [.posixPermissions: 0o700])
+    try data.write(to: url, options: .withoutOverwriting)
+  }
+}
+
+struct PromptStatus: Codable {
+  let mode: String
+  let count: Int
+}
+
 struct Configuration: Codable {
   let output: String
   let executables: [String]
@@ -57,6 +91,7 @@ struct TaskStatus: Codable {
 }
 
 struct MonitorStatus: Codable {
+  let prompts: PromptStatus?
   let task: TaskStatus?
   let state: String
   let pid: Int
@@ -69,7 +104,7 @@ struct MonitorStatus: Codable {
   let sampleMs: Int64?
 
   enum CodingKeys: String, CodingKey {
-    case state, pid, processes, active, targets, notices, notifications, task
+    case state, pid, processes, active, targets, notices, notifications, task, prompts
     case highRecent = "high_recent"
     case sampleMs = "sample_ms"
   }
@@ -89,6 +124,7 @@ enum MonitorError: Error {
 }
 
 enum Command {
+  case prompts(String)
   case connect, refresh, pause, resume, stop
   case startTask(String)
   case endTask(Int64)
@@ -126,6 +162,8 @@ struct Monitor {
   func perform(_ command: Command) throws -> MonitorStatus? {
     let output = ["--output", config.output]
     switch command {
+    case .prompts(let mode):
+      try call(["prompts", mode] + output)
     case .connect:
       // Attaching never resumes an intentionally paused monitor.
       if let existing = try? status() { return existing }

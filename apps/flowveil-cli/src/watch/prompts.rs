@@ -1,0 +1,475 @@
+// Licensed under the Apache License, Version 2.0.
+
+//! Opt-in local hook adapter. Never forward raw hook JSON or read transcripts.
+use super::*;
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::io::Write;
+use std::os::unix::net::UnixStream;
+
+#[derive(Clone, Copy, Default, PartialEq, Serialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    #[default]
+    Off,
+    Metadata,
+    Preview,
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Agent {
+    Codex,
+    Claude,
+}
+
+impl Agent {
+    fn matches(self, process: &Process) -> bool {
+        match self {
+            Self::Codex => process.name().eq_ignore_ascii_case("codex"),
+            Self::Claude => process.name().eq_ignore_ascii_case("claude"),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, PartialEq)]
+enum Kind {
+    UserPromptSubmit,
+    PreToolUse,
+    PostToolUse,
+    PostToolUseFailure,
+    Stop,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Signal {
+    agent: Agent,
+    parent: u32,
+    session: String,
+    turn: Option<String>,
+    kind: Kind,
+    tool: Option<String>,
+    call: Option<String>,
+    preview: Option<String>,
+    redacted: bool,
+}
+
+fn fingerprint(value: &str) -> String {
+    format!("{:x}", Sha256::digest(value.as_bytes()))[..32].into()
+}
+
+// Withhold the whole excerpt rather than partially masking a suspected secret.
+// This is best effort. Metadata mode is the option for private conversations.
+fn excerpt(text: &str) -> Option<String> {
+    let lower = text.to_lowercase();
+    if [
+        "password",
+        "passwd",
+        "api_key",
+        "apikey",
+        "api key",
+        "api-key",
+        "token",
+        "bearer",
+        "secret",
+        "authorization",
+        "private key",
+        "sk-",
+        "ghp_",
+        "github_pat_",
+        "akia",
+        "cookie",
+        "密码",
+        "密钥",
+        "口令",
+        "令牌",
+        "凭证",
+        "://",
+        "@",
+    ]
+    .iter()
+    .any(|s| lower.contains(s))
+        || text
+            .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_' | '+' | '/'))
+            .any(|word| word.len() >= 24)
+    {
+        return None;
+    }
+    let mut result = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(161)
+        .collect::<String>();
+    if result.chars().count() > 160 {
+        result.pop();
+        result.push('…');
+    }
+    Some(result)
+}
+
+fn parse(raw: &serde_json::Value, agent: Agent, preview: bool) -> Option<Signal> {
+    let field = |k: &str| raw.get(k)?.as_str().filter(|s| !s.is_empty());
+    let kind: Kind = serde_json::from_value(raw.get("hook_event_name")?.clone()).ok()?;
+    let session = fingerprint(field("session_id")?);
+    let turn = field(match agent {
+        Agent::Codex => "turn_id",
+        Agent::Claude => "prompt_id",
+    })
+    .map(fingerprint);
+    let tool = field("tool_name").map(|s| s.chars().take(80).collect());
+    let call = field("tool_use_id").map(fingerprint);
+    let save = preview && kind == Kind::UserPromptSubmit;
+    let preview = if save {
+        excerpt(field("prompt")?)
+    } else {
+        None
+    };
+    Some(Signal {
+        agent,
+        parent: rustix::process::getppid().map_or(0, |p| p.as_raw_nonzero().get() as u32),
+        kind,
+        session,
+        turn,
+        tool,
+        call,
+        redacted: save && preview.is_none(),
+        preview,
+    })
+}
+
+// stdin is consumed even with collection off. Hook failures do not change the
+// agent's decision or print input into a terminal. The worker selects the mode.
+pub fn send(output: &std::path::Path, agent: Agent) -> Result<()> {
+    const MAX: u64 = 1 << 20;
+    let mut input = Vec::new();
+    std::io::stdin().take(MAX + 1).read_to_end(&mut input)?;
+    if input.len() as u64 > MAX {
+        return Ok(());
+    }
+    std::env::set_current_dir(output)?;
+    let mut socket = UnixStream::connect(super::monitor::SOCKET)?;
+    let timeout = Some(Duration::from_millis(900));
+    socket.set_read_timeout(timeout)?;
+    socket.set_write_timeout(timeout)?;
+    socket.write_all(b"H")?;
+    let mut mode = [0];
+    socket.read_exact(&mut mode)?;
+    if !matches!(mode[0], b'm' | b'v') {
+        return Ok(());
+    }
+    let raw = serde_json::from_slice(&input)?;
+    if let Some(event) = parse(&raw, agent, mode[0] == b'v') {
+        let data = serde_json::to_vec(&event)?;
+        socket.write_all(&u16::try_from(data.len())?.to_be_bytes())?;
+        socket.write_all(&data)?;
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct Tool {
+    name: String,
+    at: i64,
+    exact: bool,
+    result: Option<&'static str>,
+    #[serde(skip)]
+    call: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Turn {
+    number: u64,
+    session_number: u64,
+    agent: Agent,
+    at: i64,
+    ended: Option<i64>,
+    preview: Option<String>,
+    redacted: bool,
+    tools: VecDeque<Tool>,
+    links: VecDeque<(u64, &'static str)>,
+    #[serde(skip)]
+    session: String,
+    #[serde(skip)]
+    key: Option<String>,
+    #[serde(skip)]
+    process: Option<(u32, Process)>,
+    #[serde(skip)]
+    eligible: bool,
+}
+
+#[derive(Default, Serialize)]
+pub(super) struct Timeline {
+    #[serde(skip)]
+    serial: u64,
+    pub mode: Mode,
+    turns: VecDeque<Turn>,
+    unmatched: u64,
+}
+
+impl Timeline {
+    pub fn status(&self) -> serde_json::Value {
+        serde_json::json!({"mode":self.mode,"count":self.turns.len()})
+    }
+    pub fn set(&mut self, mode: Mode) {
+        if self.mode != mode || mode == Mode::Off {
+            *self = Self {
+                mode,
+                ..Self::default()
+            };
+        }
+    }
+    pub fn receive(&mut self, socket: &mut UnixStream, latest: &Snapshot) -> Result<()> {
+        let mode = match self.mode {
+            Mode::Off => return Ok(()),
+            Mode::Metadata => b'm',
+            Mode::Preview => b'v',
+        };
+        // A macOS accept can inherit O_NONBLOCK. The hook waits for this
+        // handshake before sending any data, so use the bounded read timeout.
+        socket.set_nonblocking(false)?;
+        socket.write_all(&[mode])?;
+        let mut size = [0; 2];
+        socket.read_exact(&mut size)?;
+        let length = u16::from_be_bytes(size) as usize;
+        if length > 4096 {
+            return Ok(());
+        }
+        let mut bytes = vec![0; length];
+        socket.read_exact(&mut bytes)?;
+        self.ingest(
+            serde_json::from_slice(&bytes)?,
+            latest,
+            chrono::Utc::now().timestamp_millis(),
+        );
+        Ok(())
+    }
+
+    fn ingest(&mut self, e: Signal, latest: &Snapshot, at: i64) {
+        if self.mode == Mode::Off {
+            return;
+        }
+        let session = |t: &&Turn| t.agent == e.agent && t.session == e.session;
+        let process = latest
+            .current
+            .get(&e.parent)
+            .filter(|p| e.agent.matches(p))
+            .map(|p| (e.parent, p.clone()));
+        if e.kind == Kind::UserPromptSubmit {
+            if e.turn.is_some() && self.turns.iter().filter(session).any(|t| t.key == e.turn) {
+                return;
+            }
+            let preview = if self.mode == Mode::Preview {
+                e.preview.as_deref().and_then(excerpt)
+            } else {
+                None
+            };
+            self.serial += 1;
+            let session_number = self
+                .turns
+                .iter()
+                .find(session)
+                .map_or(self.serial, |t| t.session_number);
+            self.turns.push_front(Turn {
+                number: self.serial,
+                session_number,
+                agent: e.agent,
+                at,
+                ended: None,
+                preview,
+                redacted: e.redacted,
+                tools: VecDeque::new(),
+                links: VecDeque::new(),
+                session: e.session,
+                key: e.turn,
+                process,
+                eligible: false,
+            });
+            self.turns.truncate(40);
+            return;
+        }
+        // Missing IDs can only use a unique open turn, never the latest of
+        // several overlapping prompts. A mismatched ID never falls back.
+        let mut matches = self.turns.iter().enumerate().filter(|(_, t)| {
+            session(t)
+                && t.ended.is_none()
+                && e.turn
+                    .as_ref()
+                    .is_none_or(|key| t.key.as_ref() == Some(key))
+                && (e.turn.is_some() || (0..=900_000).contains(&at.saturating_sub(t.at)))
+        });
+        let Some((index, _)) = matches.next().filter(|_| matches.next().is_none()) else {
+            self.unmatched += 1;
+            return;
+        };
+        let turn = &mut self.turns[index];
+        if e.kind == Kind::Stop {
+            turn.ended = Some(at);
+            turn.eligible = false;
+            return;
+        }
+        if let Some(existing) = turn
+            .tools
+            .iter_mut()
+            .find(|t| e.call.is_some() && t.call == e.call)
+        {
+            match e.kind {
+                Kind::PostToolUse => existing.result = Some("returned"),
+                Kind::PostToolUseFailure => existing.result = Some("failed"),
+                _ => (),
+            }
+            return;
+        }
+        if e.kind != Kind::PreToolUse {
+            self.unmatched += 1;
+            return;
+        }
+        let Some(name) = e.tool.filter(|s| s.len() <= 128 && !s.is_empty()) else {
+            return;
+        };
+        turn.tools.push_back(Tool {
+            name,
+            at,
+            exact: e.turn.is_some(),
+            result: None,
+            call: e.call,
+        });
+        turn.eligible = true;
+        if process.is_some() {
+            turn.process = process
+        }
+        if turn.tools.len() > 32 {
+            turn.tools.pop_front();
+        }
+    }
+
+    pub fn interrupt(&mut self) {
+        for t in &mut self.turns {
+            t.eligible = false;
+        }
+    }
+
+    // Replay IDs refer only to the already-filtered evidence in this run.
+    // Even an exact tool ID is not proof that the tool opened a particular file.
+    pub fn link(&mut self, at: i64, id: u64, root: u32, owner: &Process) {
+        let mut candidates = self.turns.iter_mut().filter(|t| {
+            t.eligible
+                && t.agent.matches(owner)
+                && t.tools
+                    .back()
+                    .is_some_and(|tool| (0..=10_000).contains(&at.saturating_sub(tool.at)))
+                && t.process
+                    .as_ref()
+                    .is_none_or(|(pid, p)| *pid == root && p == owner)
+        });
+        let Some(turn) = candidates.next() else {
+            return;
+        };
+        if candidates.next().is_some() {
+            return;
+        }
+        let basis = if turn.process.is_some() {
+            "process"
+        } else {
+            "time"
+        };
+        turn.links.push_front((id, basis));
+        turn.links.truncate(32);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    fn event(kind: &str, turn: Option<&str>) -> Signal {
+        let mut e=parse(&json!({"hook_event_name":kind,"session_id":"s","prompt_id":turn,"prompt":"Check project","tool_name":"Read","tool_use_id":"call"}),Agent::Claude,true).unwrap();
+        e.parent = 7;
+        e
+    }
+    fn owner() -> Process {
+        Process {
+            executable: "/bin/claude".into(),
+            parent: 1,
+            started: "A".into(),
+        }
+    }
+
+    #[test]
+    fn concurrent_turns_do_not_absorb_ambiguous_files_or_session_only_hooks() {
+        let mut tl = Timeline::default();
+        tl.set(Mode::Metadata);
+        let mut latest = Snapshot::default();
+        latest.current.insert(7, owner());
+        for key in ["A", "B"] {
+            tl.ingest(event("UserPromptSubmit", Some(key)), &latest, 1);
+            tl.ingest(event("PreToolUse", Some(key)), &latest, 2);
+        }
+        tl.ingest(event("PostToolUse", None), &latest, 3);
+        tl.ingest(event("Stop", Some("C")), &latest, 3);
+        assert_eq!(tl.unmatched, 2);
+        tl.link(5, 11, 7, &owner());
+        assert!(tl
+            .turns
+            .iter()
+            .all(|t| t.links.is_empty() && t.preview.is_none()));
+        tl.ingest(event("Stop", Some("A")), &latest, 6);
+        tl.ingest(event("PostToolUseFailure", Some("B")), &latest, 6);
+        assert_eq!(tl.turns[0].tools[0].result, Some("failed"));
+        tl.link(7, 12, 8, &owner());
+        tl.link(
+            8,
+            13,
+            7,
+            &Process {
+                started: "B".into(),
+                ..owner()
+            },
+        );
+        tl.link(9, 14, 7, &owner());
+        tl.link(11_000, 15, 7, &owner());
+        assert_eq!(tl.turns[0].links, [(14, "process")]);
+        assert_eq!(tl.turns[0].session_number, tl.turns[1].session_number);
+    }
+
+    #[test]
+    fn missing_turn_id_is_labelled_and_gaps_break_candidates() {
+        let mut tl = Timeline::default();
+        tl.set(Mode::Metadata);
+        let latest = Snapshot::default();
+        tl.ingest(event("UserPromptSubmit", None), &latest, 1);
+        tl.ingest(event("PreToolUse", None), &latest, 2);
+        tl.link(3, 1, 7, &owner());
+        tl.interrupt();
+        tl.link(4, 2, 7, &owner());
+        assert!(!tl.turns[0].tools[0].exact);
+        assert_eq!(tl.turns[0].links, [(1, "time")]);
+    }
+
+    #[test]
+    fn bounded_preview_and_retention() {
+        for input in [
+            "password: abc",
+            "密钥 abc",
+            "https://host",
+            "prefix Bearer sample",
+            "demo@sample.invalid",
+        ] {
+            assert!(excerpt(input).is_none());
+        }
+        assert_eq!(excerpt(&"试".repeat(300)).unwrap().chars().count(), 161);
+        let mut tl = Timeline::default();
+        tl.set(Mode::Preview);
+        for i in 0..55 {
+            tl.ingest(
+                event("UserPromptSubmit", Some(&i.to_string())),
+                &Snapshot::default(),
+                i,
+            );
+        }
+        assert_eq!(tl.turns.len(), 40);
+        tl.set(Mode::Metadata);
+        assert!(tl.turns.is_empty());
+    }
+}

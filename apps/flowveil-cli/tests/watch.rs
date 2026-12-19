@@ -368,3 +368,101 @@ fn follows_a_release_rollover_while_both_versions_are_running() {
         std::panic::resume_unwind(err);
     }
 }
+
+#[test]
+fn prompt_hooks_are_opt_in_private_and_isolated() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("monitor #1");
+    let run = |action: &str| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_flowveil"));
+        cmd.args(["monitor", action, "--output"]).arg(&dir);
+        cmd
+    };
+    let hook = |agent: &str, event: serde_json::Value| {
+        let mut child = run("hook")
+            .args(["--agent", agent])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(event.to_string().as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success() && out.stdout.is_empty() && out.stderr.is_empty(),
+            "hook must never interfere with the agent"
+        );
+    };
+    let read = || {
+        let html = std::fs::read_to_string(dir.join("index.html")).unwrap();
+        assert!(!html.contains("SECRET_MARKER") && !html.contains("private-session"));
+        let raw = html
+            .split_once(r#"<script id="evidence-data" type="application/json">"#)
+            .unwrap()
+            .1
+            .split_once("</script>")
+            .unwrap()
+            .0;
+        serde_json::from_str::<serde_json::Value>(raw).unwrap()["review"]["prompts"].clone()
+    };
+    let set = |mode: &str| assert!(run("prompts").arg(mode).output().unwrap().status.success());
+    let start = serde_json::json!({"hook_event_name":"UserPromptSubmit","session_id":"private-session","turn_id":"A","prompt":"Review <test> today","transcript_path":"SECRET_MARKER"});
+    assert!(run("start")
+        .args(["--executable", "/usr/bin/true"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    let test = std::panic::catch_unwind(|| {
+        hook("codex", start.clone());
+        assert_eq!(read()["mode"], "off");
+        set("metadata");
+        hook("codex", start.clone());
+        set("metadata");
+        assert_eq!(read()["turns"].as_array().unwrap().len(), 1);
+        assert_eq!(read()["turns"][0]["preview"], serde_json::Value::Null);
+        assert!(!read().to_string().contains("Review"));
+        set("preview");
+        hook("codex", start.clone());
+        let tool = serde_json::json!({"hook_event_name":"PreToolUse","session_id":"private-session","turn_id":"A","tool_use_id":"test","tool_name":"Bash","tool_input":{"command":"SECRET_MARKER"}});
+        hook("codex", tool.clone());
+        hook("codex", tool);
+        hook(
+            "claude",
+            serde_json::json!({"hook_event_name":"UserPromptSubmit","session_id":"private-session","prompt_id":"A","prompt":"password=SECRET_MARKER"}),
+        );
+        hook(
+            "codex",
+            serde_json::json!({"hook_event_name":"Stop","session_id":"private-session","turn_id":"A","last_assistant_message":"SECRET_MARKER"}),
+        );
+        run("pause").output().unwrap();
+        hook(
+            "codex",
+            serde_json::json!({"hook_event_name":"UserPromptSubmit","session_id":"private-session","turn_id":"B","prompt":"SECRET_MARKER"}),
+        );
+        run("resume").output().unwrap();
+        let prompts = read();
+        let turns = prompts["turns"].as_array().unwrap();
+        assert_eq!(turns.len(), 2);
+        let codex = turns.iter().find(|t| t["agent"] == "codex").unwrap();
+        assert_eq!(codex["preview"], "Review <test> today");
+        assert!(codex["ended"].is_number());
+        assert_eq!(codex["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(codex["tools"][0]["name"], "Bash");
+        assert!(turns.iter().any(|t| t["redacted"] == true));
+        let compact = run("status").arg("--json").output().unwrap();
+        assert!(!String::from_utf8_lossy(&compact.stdout).contains("Review"));
+        set("off");
+        assert_eq!(read()["turns"], serde_json::json!([]));
+    });
+    run("stop").output().unwrap();
+    hook("codex", start);
+    test.unwrap();
+}
