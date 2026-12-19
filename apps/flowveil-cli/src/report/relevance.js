@@ -359,7 +359,8 @@ function indexPromptEvidence(review) {
   const turns = new Map(),
     observations = new Map(),
     byId = new Map(),
-    pinned = new Map();
+    pinned = new Map(),
+    contexts = new Map();
   const key = (at, chain, resource) => JSON.stringify([at, chain, resource]);
   const unique = (map, key, value) => map.set(key, map.has(key) ? null : value);
   for (const e of review.replay.events) {
@@ -381,6 +382,13 @@ function indexPromptEvidence(review) {
     }
     for (const [finding, sample, id, basis] of turn.alert_links || [])
       unique(pinned, finding + "-" + sample, { turn, basis, id });
+    // These turns were open at sample time. Keep them out of the evidence
+    // maps, even when only one candidate remains in the timeline.
+    for (const [finding, sample, baseline] of turn.alert_contexts || []) {
+      const k = finding + "-" + sample;
+      if (!contexts.has(k)) contexts.set(k, []);
+      contexts.get(k).push({ turn, baseline });
+    }
   }
   const forEvent = (event) => {
     if (!event || event.baseline) return;
@@ -416,7 +424,42 @@ function indexPromptEvidence(review) {
   function forSample(at, chain, resource) {
     return forEvent(observations.get(key(at, chain, resource)));
   }
-  return { forEvent, forSample, find };
+  function candidates(item, index) {
+    return contexts.get(item.id + "-" + index) || [];
+  }
+  return { forEvent, forSample, find, candidates };
+}
+
+// Use the same privacy checks for displayed text and relevance comparisons.
+function promptPreview(timeline, turn) {
+  if (timeline.mode === "preview" && !turn.redacted && !turn.missing_submit)
+    return turn.preview;
+}
+
+function promptText(timeline, turn, l) {
+  if (turn.missing_submit)
+    return l(
+      "Recording started with a tool call. The original prompt submission was not received.",
+      "本轮从工具调用开始记录，未收到最初的提示词。",
+    );
+  if (turn.redacted)
+    return l("Preview withheld for privacy", "可能含有隐私信息，已隐藏预览");
+  if (timeline.mode === "metadata")
+    return l(
+      "Metadata only. Prompt text was not saved.",
+      "仅采集元数据，未保存提示词原文。",
+    );
+  return (
+    promptPreview(timeline, turn) ||
+    l("Prompt text not saved", "未保存提示词内容")
+  );
+}
+
+function missingPromptSubmission(l) {
+  return l(
+    "Flowveil received hook events but no prompt submission. This can happen when monitoring starts mid-turn. Send a new prompt to start a timeline entry.",
+    "已收到钩子事件，但未收到提示词提交。这可能是因为监控在对话中途启动。发送新提示词后即可记录新轮次。",
+  );
 }
 
 function promptLookup(review, zh, text, time, openTurn, series) {
@@ -424,15 +467,6 @@ function promptLookup(review, zh, text, time, openTurn, series) {
   const index = indexPromptEvidence(review);
   const l = (en, cn) => (zh ? cn : en);
   const timeline = review.prompts;
-  const promptText = (turn) =>
-    turn.redacted
-      ? l("Preview withheld for privacy", "可能含有隐私信息，已隐藏预览")
-      : timeline.mode === "metadata"
-        ? l(
-            "Metadata only. Prompt text was not saved.",
-            "仅采集元数据，未保存提示词原文。",
-          )
-        : turn.preview || l("Prompt text was not saved", "未保存提示词内容");
   const source = (turn, basis, id) =>
     id != null && turn.tools.some((tool) => tool.file?.observation === id)
       ? l("Hook + OS sample", "Hook 与系统采样一致")
@@ -461,6 +495,8 @@ function promptLookup(review, zh, text, time, openTurn, series) {
         "Prompt capture is off. Enable previews in the Flowveil menu for future prompts.",
         "提示词采集已关闭。可在 Flowveil 菜单的「提示词时间线」开启预览，只对新提示词生效。",
       );
+    if (!timeline.turns.length && timeline.unmatched)
+      return missingPromptSubmission(l);
     if (!timeline.turns.length)
       return l(
         "No prompts received in this timeline. Check the agent’s Flowveil hooks.",
@@ -469,8 +505,8 @@ function promptLookup(review, zh, text, time, openTurn, series) {
     const at = alertSampleTime(item, sample);
     if (at < firstTurn)
       return l(
-        "This happened before the earliest retained prompt. Earlier chats cannot be recovered.",
-        "这条记录早于当前保留的第一条提示词，无法补录之前的对话。",
+        "This happened before the earliest retained turn. Earlier chats cannot be recovered.",
+        "这条记录早于当前保留的第一轮对话，无法补录之前的对话。",
       );
     if (baselines.has(at))
       return l(
@@ -486,36 +522,99 @@ function promptLookup(review, zh, text, time, openTurn, series) {
         "原始观测已超出回放范围，没有保留可用的提示词关联。",
       );
     return l(
-      "No unique prompt link. The monitor needs one matching turn within 10 seconds of a tool request.",
-      "未找到唯一匹配的提示词。只有工具请求后 10 秒内的活动才会尝试关联。",
+      "No unique prompt link in the retained observations.",
+      "保留的观测记录中没有可唯一关联的提示词。",
     );
   }
 
   function alertLine(turn, title, label) {
     const box = text("div", "", "alert-prompt");
     box.append(
-      text("small", [title, turnLabel(turn), label].join(" · ")),
-      text("b", promptText(turn)),
+      text(
+        "small",
+        [title, turnLabel(turn), label].filter(Boolean).join(" · "),
+      ),
+      text("b", promptText(timeline, turn, l)),
     );
     return box;
   }
+  function candidateLines(group, candidates, heading) {
+    let parent = group;
+    for (const [i, { turn, baseline }] of candidates.entries()) {
+      if (i === 2) {
+        parent = text("details", "", "more-candidates");
+        parent.append(
+          text(
+            "summary",
+            l("More candidates", "更多候选轮次") +
+              " · " +
+              (candidates.length - i),
+          ),
+        );
+        group.append(parent);
+      }
+      const title = turn.missing_submit
+        ? l("Same-process candidate turn", "同进程候选轮次")
+        : l("Same-process candidate prompt", "同进程候选提示词");
+      const label = l("Trigger unconfirmed", "触发关系未确认");
+      const box = alertLine(
+        turn,
+        [heading, title, label].filter(Boolean).join(" · "),
+        baseline
+          ? l("Already present in the baseline sample", "基线采样时已存在")
+          : "",
+      );
+      box.classList.add("prompt-candidate");
+      const button = text("button", l("View turn ↗", "查看轮次 ↗"), "quiet");
+      button.setAttribute(
+        "aria-label",
+        l("View turn #", "查看轮次 #") + turn.number,
+      );
+      button.onclick = () => openTurn("turn-" + turn.number);
+      box.append(button);
+      parent.append(box);
+    }
+  }
+  function sampleTitle(linked, sample, groupNumber, context) {
+    if (linked && sample)
+      return context
+        ? l("Connection", "连接")
+        : l("Connection prompt", "连接对应的提示词");
+    if (linked)
+      return context ? l("File", "文件") : l("File prompt", "文件对应的提示词");
+    if (groupNumber)
+      return (
+        (context
+          ? l("Launch group ", "启动组 ")
+          : l("Prompt for launch group ", "启动组提示词 ")) + groupNumber
+      );
+    return context ? "" : l("Prompt", "当时的提示词");
+  }
   function alerts(parent, members) {
     const group = text("div", "", "alert-prompts");
+    const enabled = timeline.mode !== "off";
     for (const [i, item] of members.entries()) {
       const linked = item.kind === "linked";
       for (const sample of linked ? [0, 1] : [0]) {
-        const title = linked
-          ? sample
-            ? l("Connection prompt", "连接对应的提示词")
-            : l("File prompt", "文件对应的提示词")
-          : members.length > 1
-            ? l("Prompt for launch group ", "启动组提示词 ") + (i + 1)
-            : l("Prompt", "当时的提示词");
-        const heading =
-          item.count > 1
-            ? title + l(" · Latest evidence", " · 最近证据")
-            : title;
-        const match = timeline.mode !== "off" && index.find(item, sample);
+        const match = enabled ? index.find(item, sample) : undefined;
+        const candidates =
+          enabled && !match ? index.candidates(item, sample) : [];
+        const title = sampleTitle(
+          linked,
+          sample,
+          members.length > 1 && i + 1,
+          candidates.length || match?.turn.missing_submit,
+        );
+        const heading = [
+          title,
+          item.count > 1 && l("Latest evidence", "最近证据"),
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        if (candidates.length) {
+          candidateLines(group, candidates, heading);
+          continue;
+        }
         if (!match) {
           const note = text("div", "", "prompt-missing");
           note.append(
@@ -547,7 +646,7 @@ function promptLookup(review, zh, text, time, openTurn, series) {
         box.append(button);
         if (event) {
           const assessment = assessRelevance(
-            turn.preview,
+            promptPreview(timeline, turn),
             { event, basis },
             zh,
           );
@@ -591,11 +690,10 @@ function promptLookup(review, zh, text, time, openTurn, series) {
     }
     const { turn, basis, event } = match;
     const box = text("details", "", "prompt-origin");
-    const preview = promptText(turn);
-    const title =
-      turn.preview && !turn.redacted
-        ? l("View prompt", "查看当时的提示词")
-        : l("View turn details", "查看轮次信息");
+    const preview = promptText(timeline, turn, l);
+    const title = promptPreview(timeline, turn)
+      ? l("View prompt", "查看当时的提示词")
+      : l("View turn details", "查看轮次信息");
     const label = source(turn, basis, event.id);
     const button = text(
       "button",
@@ -603,7 +701,11 @@ function promptLookup(review, zh, text, time, openTurn, series) {
       "quiet",
     );
     button.onclick = () => openTurn(event.id);
-    const assessment = assessRelevance(turn.preview, { event, basis }, zh);
+    const assessment = assessRelevance(
+      promptPreview(timeline, turn),
+      { event, basis },
+      zh,
+    );
     box.append(
       text("summary", title + " · " + label),
       text("small", turnLabel(turn)),
@@ -620,10 +722,16 @@ function promptLookup(review, zh, text, time, openTurn, series) {
     alerts,
     observation(parent, entry) {
       if (timeline.mode === "off") return;
-      const show = (at, resource, title) => {
+      const show = (at, resource, sample) => {
         const match = index.forSample(at, entry.chain, resource);
         if (!match) return;
         const { turn, basis, event } = match;
+        const title = sampleTitle(
+          entry.peer,
+          sample,
+          null,
+          turn.missing_submit,
+        );
         const box = alertLine(turn, title, source(turn, basis, event.id));
         const button = text(
           "button",
@@ -637,21 +745,16 @@ function promptLookup(review, zh, text, time, openTurn, series) {
       show(
         entry.at,
         entry.kind === "program" ? entry.program : entry.resource,
-        entry.peer
-          ? l("File prompt", "文件对应的提示词")
-          : l("Prompt", "当时的提示词"),
+        0,
       );
-      if (entry.peer)
-        show(
-          entry.peer[0],
-          entry.peer[1],
-          l("Connection prompt", "连接对应的提示词"),
-        );
+      if (entry.peer) show(entry.peer[0], entry.peer[1], 1);
     },
     hook(turn, tool) {
       return alertLine(
         turn,
-        l("Prompt", "当时的提示词"),
+        turn.missing_submit
+          ? l("Tool call", "工具调用")
+          : l("Prompt", "当时的提示词"),
         tool.exact
           ? l("Turn ID", "轮次 ID 匹配")
           : l("Session estimate", "按会话推测"),

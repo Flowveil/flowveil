@@ -294,7 +294,8 @@ impl Tracker {
         );
         if previous.is_none() {
             view.prompts.interrupt();
-        } else if view.prompts.mode != prompts::Mode::Off {
+        }
+        if view.prompts.mode != prompts::Mode::Off {
             view.replay
                 .link_prompts(before_replay, snapshot, targets, &mut view.prompts);
         }

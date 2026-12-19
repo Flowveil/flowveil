@@ -380,7 +380,8 @@ fn follows_a_release_rollover_while_both_versions_are_running() {
 fn prompt_hooks_are_opt_in_private_and_isolated() {
     use std::io::Write;
     use std::process::Stdio;
-    let temp = tempfile::tempdir().unwrap();
+    // A short directory also allows a direct Unix socket connection below.
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
     let dir = temp.path().join("monitor #1");
     let run = |action: &str| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_flowveil"));
@@ -428,6 +429,17 @@ fn prompt_hooks_are_opt_in_private_and_isolated() {
         .status
         .success());
     let test = std::panic::catch_unwind(|| {
+        // A hook may give up before the monitor accepts its connection.
+        // macOS can then reject SO_RCVTIMEO on this disconnected stream.
+        for _ in 0..3 {
+            drop(std::os::unix::net::UnixStream::connect(dir.join(".control")).unwrap());
+        }
+        assert!(run("status")
+            .arg("--json")
+            .output()
+            .unwrap()
+            .status
+            .success());
         hook("codex", start.clone());
         assert_eq!(read()["mode"], "off");
         set("metadata");

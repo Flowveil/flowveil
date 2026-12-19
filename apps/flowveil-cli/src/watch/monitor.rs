@@ -759,10 +759,28 @@ impl Worker {
                     std::thread::sleep(POLL);
                     continue;
                 }
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        std::io::ErrorKind::Interrupted
+                            | std::io::ErrorKind::ConnectionAborted
+                            | std::io::ErrorKind::ConnectionReset
+                    ) =>
+                {
+                    continue
+                }
                 Err(err) => return Err(err.into()),
             };
-            stream.set_read_timeout(Some(Duration::from_millis(500)))?;
-            stream.set_write_timeout(Some(Duration::from_millis(500)))?;
+            // A hook can time out while a sample is being collected. On
+            // macOS a queued, disconnected client can still be accepted but
+            // setting its timeout returns EINVAL. Drop only that client.
+            let timeout = Some(Duration::from_millis(500));
+            if stream.set_nonblocking(false).is_err()
+                || stream.set_read_timeout(timeout).is_err()
+                || stream.set_write_timeout(timeout).is_err()
+            {
+                continue;
+            }
             let mut cmd = [0];
             if stream.read_exact(&mut cmd).is_err() {
                 continue;

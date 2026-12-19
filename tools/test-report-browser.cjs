@@ -543,6 +543,52 @@ function watchFixture(root, repository) {
     frame.review.prompts.mode = "metadata";
     frame.review.prompts.turns[0].preview = null;
     write("metadata-prompts.html");
+    // The file and connection have different candidates. The file's turns
+    // were still open at sampling time but have since ended.
+    const candidate = (number, preview, ...alert_contexts) => ({
+      ...first,
+      number,
+      preview,
+      tools: [],
+      links: [],
+      alert_contexts,
+    });
+    frame.review.alerts.items[1] = {
+      ...frame.review.alerts.items[1],
+      kind: "sensitive",
+      last: file.at,
+      samples: ["/demo/.env"],
+    };
+    frame.review.prompts = {
+      mode: "preview",
+      unmatched: 0,
+      turns: [
+        // Include a conflicting candidate on 82 to test link precedence.
+        candidate(1, "Inspect <test> .env", [81, 0, false], [82, 0, false]),
+        candidate(2, "Check styles", [81, 0, false], [84, 0, true]),
+        candidate(3, "Run tests", [81, 0, false]),
+        {
+          ...candidate(4, "WITHHELD_TEST", [81, 1, false]),
+          redacted: true,
+        },
+        {
+          ...first,
+          number: 5,
+          missing_submit: true,
+          preview: null,
+          tools: [first.tools[1]],
+          links: [[46, "process"]],
+        },
+      ],
+    };
+    write("candidate-prompts.html");
+    // Even inconsistent snapshots must not reveal a stale preview.
+    frame.review.prompts.mode = "metadata";
+    write("candidate-metadata.html");
+    frame.review.prompts.mode = "off";
+    write("candidate-disabled.html");
+    frame.review.prompts = { mode: "preview", turns: [], unmatched: 2 };
+    write("unmatched-prompts.html");
     frame.review.prompts = { mode: "off", turns: [], unmatched: 0 };
     write("disabled-prompts.html");
     frame.series.pop();
@@ -1214,6 +1260,76 @@ async function checkSessions(page, open) {
   await body.getByText("回放关键观测").click();
   assert(await page.locator("#replay-body").isVisible());
   await language(page, "en");
+}
+
+async function checkPromptCandidates(page, open) {
+  await open("candidate-prompts.html");
+  await language(page, "en");
+  await view(page, "alerts");
+  const cards = page.locator(".alert-card > .alert-prompts:first-child");
+  const linked = cards.first();
+  const candidates = linked.locator(".alert-prompt");
+  const timeline = page.locator("#prompts");
+  assert.equal(await candidates.count(), 4);
+  assert.equal(await linked.locator(".alert-prompt:visible").count(), 3);
+  assert.match(await linked.innerText(), /Same-process candidate/i);
+  assert.match(await linked.innerText(), /trigger unconfirmed/i);
+  assert.match(
+    await candidates.first().textContent(),
+    /File.*Inspect <test> \.env/,
+  );
+  assert.match(await linked.innerText(), /Check styles/);
+  assert.match(await candidates.last().textContent(), /Connection.*withheld/i);
+  assert.equal(await linked.locator("test").count(), 0);
+  assert.doesNotMatch(
+    await linked.textContent(),
+    /WITHHELD_TEST|Task match|Check sensitive path|Unknown|High priority/,
+  );
+  assert.doesNotMatch(await timeline.textContent(), /WITHHELD_TEST/);
+  const toolOnly = cards.nth(1);
+  assert.match(await toolOnly.innerText(), /Hook \+ OS sample/);
+  assert.match(await toolOnly.innerText(), /prompt submission/i);
+  assert.doesNotMatch(await toolOnly.innerText(), /candidate|Inspect <test>/i);
+  assert.match(await cards.nth(3).innerText(), /already present/i);
+  await linked.locator("details > summary").press("Enter");
+  const extra = candidates.filter({ hasText: "Run tests" });
+  assert(await extra.isVisible());
+  await extra.getByRole("button", { name: /View turn #3/ }).click();
+  const selected = timeline.locator("details[open] summary.prompt-selected");
+  assert.equal(await selected.getAttribute("data-observation"), "turn-3");
+  assert.match(await selected.innerText(), /Run tests/);
+  assert.match(await timeline.innerText(), /prompt submission/i);
+  await language(page, "zh-CN");
+  assert.match(await timeline.innerText(), /未收到.*提示词/);
+  await view(page, "alerts");
+  assert.match(await linked.innerText(), /同进程候选/);
+  assert.match(await linked.innerText(), /触发关系未确认/);
+  assert.match(await cards.nth(3).innerText(), /已存在/);
+  assert.match(await toolOnly.innerText(), /未收到.*提示词/);
+  await candidates
+    .filter({ hasText: "Check styles" })
+    .locator("button")
+    .click();
+  assert.equal(await selected.getAttribute("data-observation"), "turn-2");
+  await open("candidate-metadata.html");
+  await language(page, "en");
+  await view(page, "alerts");
+  assert.match(await linked.innerText(), /metadata only/i);
+  for (const panel of [linked, timeline])
+    assert.doesNotMatch(
+      await panel.textContent(),
+      /Inspect <test>|Check styles|Run tests|WITHHELD_TEST/,
+    );
+  await open("candidate-disabled.html");
+  await view(page, "alerts");
+  assert.equal(await candidates.count(), 0);
+  assert.match(await linked.innerText(), /capture is off/i);
+  await open("unmatched-prompts.html");
+  await view(page, "alerts");
+  for (const panel of [linked, timeline]) {
+    assert.match(await panel.textContent(), /hook events/i);
+    assert.match(await panel.textContent(), /prompt submission/i);
+  }
 }
 
 async function checkRepetition(page, open) {
@@ -1894,6 +2010,7 @@ async function main() {
     await checkDaily(page);
     await checkViews(page, open);
     await checkSessions(page, open);
+    await checkPromptCandidates(page, open);
     await checkRepetition(page, open);
     await open("audit.html");
     await checkAudit(page);

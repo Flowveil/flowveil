@@ -16,7 +16,7 @@ on activity the operating system observed.
 
 | Question | Where to look |
 | --- | --- |
-| What did I ask when this happened? | Each card in **Alerts** starts with the [prompt preview](docs/cli.md#task-relevance) and how it was linked, or explains why it is unavailable. |
+| What did I ask when this happened? | Each card in **Alerts** shows the [prompt preview](docs/cli.md#task-relevance) and how it was linked. If the trigger is unclear, review candidate prompts from the same process or see why no preview is available. |
 | Which prompt requested this tool? | Choose **Connect Codex** or set up Claude Code in [Prompt timeline](docs/cli.md#prompt-timeline). In Sessions, choose **View evidence** under a prompt to see the step behind its highlight. |
 | Did a task reach outside its project? | Choose **Start task…** in the macOS menu, select a folder and review newly observed open files by agent. |
 | What if a file was opened between samples? | [Prompt timeline](docs/cli.md#prompt-timeline) shows supported tools’ target paths and whether a matching file appeared in an OS sample. |

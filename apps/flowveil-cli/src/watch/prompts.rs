@@ -299,6 +299,9 @@ pub fn send(output: &std::path::Path, agent: Agent) -> Result<()> {
     Ok(())
 }
 
+const RECENT_MS: i64 = 10_000;
+const CONTEXT_MS: i64 = 900_000;
+
 #[derive(Serialize)]
 struct Tool {
     name: String,
@@ -327,6 +330,11 @@ struct Turn {
     // Finding ID, sample index, observation ID and original link basis.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     alert_links: Vec<(u64, usize, u64, &'static str)>,
+    // Concurrent turns are context only. Never enter them in the replay links.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    alert_contexts: Vec<(u64, usize, bool)>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    missing_submit: bool,
     #[serde(skip)]
     session: String,
     #[serde(skip)]
@@ -337,6 +345,47 @@ struct Turn {
     eligible: bool,
 }
 
+enum Association {
+    Link(u64, &'static str),
+    Context { numbers: Vec<u64>, baseline: bool },
+}
+
+impl Turn {
+    fn same_process(&self, root: u32, owner: &Process) -> bool {
+        self.process
+            .as_ref()
+            .is_some_and(|(pid, p)| *pid == root && p == owner)
+    }
+
+    fn candidate(&self, at: i64, root: u32, owner: &Process) -> bool {
+        if !self.eligible || !self.agent.matches(owner) {
+            return false;
+        }
+        let same = self.same_process(root, owner);
+        if !same && (self.process.is_some() || self.missing_submit) {
+            return false;
+        }
+        self.tools
+            .back()
+            .is_some_and(|tool| (0..=RECENT_MS).contains(&at.saturating_sub(tool.at)))
+            || (same && self.tools.iter().any(|tool| tool.outstanding(at)))
+    }
+}
+
+impl Tool {
+    fn outstanding(&self, at: i64) -> bool {
+        self.pending
+            && self.call.is_some()
+            && (0..=CONTEXT_MS).contains(&at.saturating_sub(self.at))
+    }
+
+    fn matches_path(&self, at: i64, path: &str) -> bool {
+        self.pending
+            && self.file.as_ref().is_some_and(|file| file.path == path)
+            && ((0..=RECENT_MS).contains(&at.saturating_sub(self.at)) || self.outstanding(at))
+    }
+}
+
 #[derive(Default, Serialize)]
 pub(super) struct Timeline {
     #[serde(skip)]
@@ -344,7 +393,7 @@ pub(super) struct Timeline {
     // Share one bounded lookup across turns, including observations that
     // have already left the 32-step display window in the same sample.
     #[serde(skip)]
-    recent: BTreeMap<u64, (u64, &'static str)>,
+    recent: BTreeMap<u64, Association>,
     pub mode: Mode,
     turns: VecDeque<Turn>,
     unmatched: u64,
@@ -352,7 +401,12 @@ pub(super) struct Timeline {
 
 impl Timeline {
     pub fn status(&self) -> serde_json::Value {
-        serde_json::json!({"mode":self.mode,"count":self.turns.len()})
+        let count = self
+            .turns
+            .iter()
+            .filter(|turn| !turn.missing_submit)
+            .count();
+        serde_json::json!({"mode":self.mode,"count":count})
     }
     pub fn set(&mut self, mode: Mode) {
         if self.mode != mode || mode == Mode::Off {
@@ -373,9 +427,6 @@ impl Timeline {
             Mode::Metadata => b'm',
             Mode::Preview => b'v',
         };
-        // A macOS accept can inherit O_NONBLOCK. The hook waits for this
-        // handshake before sending any data, so use the bounded read timeout.
-        socket.set_nonblocking(false)?;
         socket.write_all(&[mode])?;
         let mut size = [0; 2];
         socket.read_exact(&mut size)?;
@@ -405,11 +456,21 @@ impl Timeline {
             .get(&e.parent)
             .filter(|p| e.agent.matches(p))
             .map(|p| (e.parent, p.clone()));
-        if e.kind == Kind::UserPromptSubmit {
-            if e.turn.is_some() && self.turns.iter().filter(session).any(|t| t.key == e.turn) {
+        let submitted = e.kind == Kind::UserPromptSubmit;
+        // Capture may start halfway through a turn. A tool carrying both IDs
+        // can anchor its own partial turn, but cannot supply prompt text.
+        let known = e.turn.is_some() && self.turns.iter().filter(session).any(|t| t.key == e.turn);
+        let partial = e.kind == Kind::PreToolUse
+            && !known
+            && e.turn.is_some()
+            && e.tool
+                .as_ref()
+                .is_some_and(|name| !name.is_empty() && name.len() <= 128);
+        if submitted || partial {
+            if known {
                 return;
             }
-            let preview = if self.mode == Mode::Preview {
+            let preview = if submitted && self.mode == Mode::Preview {
                 e.preview.as_deref().and_then(excerpt)
             } else {
                 None
@@ -427,17 +488,21 @@ impl Timeline {
                 at,
                 ended: None,
                 preview,
-                redacted: e.redacted,
+                redacted: submitted && e.redacted,
+                missing_submit: partial,
                 tools: VecDeque::new(),
                 links: VecDeque::new(),
                 alert_links: Vec::new(),
-                session: e.session,
-                key: e.turn,
-                process,
+                alert_contexts: Vec::new(),
+                session: e.session.clone(),
+                key: e.turn.clone(),
+                process: process.clone(),
                 eligible: false,
             });
             self.turns.truncate(40);
-            return;
+            if submitted {
+                return;
+            }
         }
         // Missing IDs can only use a unique open turn, never the latest of
         // several overlapping prompts. A mismatched ID never falls back.
@@ -447,13 +512,17 @@ impl Timeline {
                 && e.turn
                     .as_ref()
                     .is_none_or(|key| t.key.as_ref() == Some(key))
-                && (e.turn.is_some() || (0..=900_000).contains(&at.saturating_sub(t.at)))
+                && (e.turn.is_some() || (0..=CONTEXT_MS).contains(&at.saturating_sub(t.at)))
         });
         let Some((index, _)) = matches.next().filter(|_| matches.next().is_none()) else {
             self.unmatched += 1;
             return;
         };
         let turn = &mut self.turns[index];
+        if turn.missing_submit && e.turn.is_none() {
+            self.unmatched += 1;
+            return;
+        }
         if e.kind == Kind::Stop {
             turn.ended = Some(at);
             turn.eligible = false;
@@ -485,7 +554,7 @@ impl Timeline {
             }
         }
         turn.tools.push_back(Tool {
-            pending: file.is_some(),
+            pending: process.is_some() && (e.call.is_some() || file.is_some()),
             file,
             name,
             at,
@@ -515,43 +584,70 @@ impl Timeline {
     // Replay IDs refer only to the already-filtered evidence in this run.
     // Even an exact tool ID is not proof that the tool opened a particular file.
     pub fn link(&mut self, at: i64, id: u64, root: u32, owner: &Process, path: Option<&str>) {
-        let mut candidates = self.turns.iter_mut().filter(|t| {
-            t.eligible
-                && t.agent.matches(owner)
-                && t.tools
-                    .back()
-                    .is_some_and(|tool| (0..=10_000).contains(&at.saturating_sub(tool.at)))
-                && t.process
-                    .as_ref()
-                    .is_none_or(|(pid, p)| *pid == root && p == owner)
+        let mut candidates = self
+            .turns
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.candidate(at, root, owner));
+        let first = candidates.next().map(|(i, _)| i);
+        let unique = first.filter(|_| candidates.next().is_none());
+        // A literal target can distinguish two concurrent sessions in a shared
+        // process. A path shared by multiple calls cannot corroborate either.
+        let target = path.and_then(|path| {
+            let mut matches =
+                self.turns
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| t.eligible && t.same_process(root, owner))
+                    .flat_map(|(i, t)| {
+                        t.tools.iter().enumerate().filter_map(move |(j, tool)| {
+                            tool.matches_path(at, path).then_some((i, j))
+                        })
+                    });
+            matches.next().filter(|_| matches.next().is_none())
         });
-        let Some(turn) = candidates.next() else {
+        let Some(index) = target.map(|(i, _)| i).or(unique) else {
+            self.context(at, id, root, owner, false);
             return;
         };
-        if candidates.next().is_some() {
-            return;
-        }
+        let turn = &mut self.turns[index];
         let basis = if turn.process.is_some() {
             "process"
         } else {
             "time"
         };
-        // An observed open descriptor is corroboration only while the same
-        // process has a single matching in-flight request. Never infer a read.
-        if let (Some(path), "process") = (path, basis) {
-            let mut targets = turn
-                .tools
-                .iter_mut()
-                .filter(|t| t.pending && (0..=10_000).contains(&at.saturating_sub(t.at)))
-                .filter_map(|t| t.file.as_mut())
-                .filter(|f| f.path == path);
-            if let Some(target) = targets.next().filter(|_| targets.next().is_none()) {
-                target.observation = Some(id);
+        if let Some((_, j)) = target {
+            if let Some(file) = &mut turn.tools[j].file {
+                file.observation = Some(id);
             }
         }
         turn.links.push_front((id, basis));
         turn.links.truncate(32);
-        self.recent.insert(id, (turn.number, basis));
+        let number = turn.number;
+        self.remember(id, Association::Link(number, basis));
+    }
+
+    // Freeze candidates at the sample, before later hooks, stops, or PID
+    // reuse can change them. An interruption invalidates evidence links, but
+    // the same process may still have open turns worth showing for comparison.
+    pub fn context(&mut self, at: i64, id: u64, root: u32, owner: &Process, baseline: bool) {
+        let numbers: Vec<_> = self
+            .turns
+            .iter()
+            .filter(|t| t.ended.is_none() && t.same_process(root, owner))
+            .filter(|t| {
+                let last = t.tools.back().map_or(t.at, |tool| tool.at);
+                t.at <= at && (0..=CONTEXT_MS).contains(&at.saturating_sub(last))
+            })
+            .map(|t| t.number)
+            .collect();
+        if !numbers.is_empty() {
+            self.remember(id, Association::Context { numbers, baseline });
+        }
+    }
+
+    fn remember(&mut self, id: u64, association: Association) {
+        self.recent.insert(id, association);
         if self.recent.len() > replay::LIMIT {
             self.recent.pop_first();
         }
@@ -560,15 +656,25 @@ impl Timeline {
     pub fn retain_alerts(&mut self, ids: &BTreeSet<u64>) {
         for turn in &mut self.turns {
             turn.alert_links.retain(|link| ids.contains(&link.0));
+            turn.alert_contexts.retain(|link| ids.contains(&link.0));
         }
     }
 
     pub fn pin_alert(&mut self, finding: u64, sample: usize, observation: u64) {
-        let Some(&(number, basis)) = self.recent.get(&observation) else {
-            return;
-        };
-        if let Some(turn) = self.turns.iter_mut().find(|t| t.number == number) {
-            turn.alert_links.push((finding, sample, observation, basis));
+        match self.recent.get(&observation) {
+            Some(Association::Link(number, basis)) => {
+                if let Some(turn) = self.turns.iter_mut().find(|t| t.number == *number) {
+                    turn.alert_links.push((finding, sample, observation, basis));
+                }
+            }
+            Some(Association::Context { numbers, baseline }) => {
+                for turn in &mut self.turns {
+                    if numbers.contains(&turn.number) {
+                        turn.alert_contexts.push((finding, sample, *baseline));
+                    }
+                }
+            }
+            None => {}
         }
     }
 }
@@ -603,6 +709,167 @@ mod tests {
     }
     fn report(tracker: &review::Tracker) -> serde_json::Value {
         serde_json::to_value(&tracker.view).unwrap()
+    }
+
+    #[test]
+    fn tool_only_turn_requires_an_id_and_never_invents_a_preview() {
+        let mut tl = Timeline::default();
+        tl.set(Mode::Preview);
+        tl.ingest(event("PreToolUse", None), &source(), 1, None);
+        tl.ingest(event("PostToolUse", Some("A")), &source(), 2, None);
+        assert!(tl.turns.is_empty());
+        tl.ingest(event("PreToolUse", Some("A")), &source(), 3, None);
+        tl.ingest(event("PostToolUse", Some("A")), &source(), 4, None);
+        tl.link(5, 1, 7, &owner(), None);
+        tl.pin_alert(7, 0, 1);
+        tl.ingest(event("Stop", Some("A")), &source(), 6, None);
+        tl.ingest(event("PreToolUse", Some("A")), &source(), 7, None);
+        let data = serde_json::to_value(&tl).unwrap();
+        let turn = &data["turns"][0];
+        assert_eq!(data["turns"].as_array().unwrap().len(), 1);
+        assert_eq!(turn["missing_submit"], true);
+        assert_eq!(tl.status()["count"], 0);
+        assert!(turn["preview"].is_null());
+        assert_eq!(turn["tools"][0]["result"], "returned");
+        assert_eq!(turn["ended"], 6);
+        assert_eq!(turn["alert_links"], json!([[7, 0, 1, "process"]]));
+        assert_eq!(data["unmatched"], 3);
+        assert!(!data.to_string().contains(&fingerprint("A")));
+    }
+
+    #[test]
+    fn outstanding_calls_allow_late_samples_only_for_the_same_process() {
+        for end in [
+            None,
+            Some("PostToolUse"),
+            Some("PostToolUseFailure"),
+            Some("Stop"),
+        ] {
+            let mut tl = Timeline::default();
+            tl.set(Mode::Metadata);
+            tl.ingest(event("UserPromptSubmit", Some("A")), &source(), 1, None);
+            tl.ingest(event("PreToolUse", Some("A")), &source(), 2, None);
+            if let Some(kind) = end {
+                tl.ingest(event(kind, Some("A")), &source(), 3, None);
+            }
+            tl.link(30_000, 1, 8, &owner(), None);
+            tl.link(
+                30_001,
+                2,
+                7,
+                &Process {
+                    started: "new".into(),
+                    ..owner()
+                },
+                None,
+            );
+            tl.link(30_002, 3, 7, &owner(), None);
+            tl.link(901_000, 4, 7, &owner(), None);
+            if end.is_none() {
+                assert_eq!(tl.turns[0].links, [(3, "process")]);
+            } else {
+                assert!(tl.turns[0].links.is_empty());
+            }
+        }
+        for parent in [source(), Snapshot::default()] {
+            let mut tl = Timeline::default();
+            tl.set(Mode::Metadata);
+            tl.ingest(event("UserPromptSubmit", Some("A")), &parent, 1, None);
+            let mut request = event("PreToolUse", Some("A"));
+            if !parent.current.is_empty() {
+                request.call = None;
+            }
+            tl.ingest(request, &parent, 2, None);
+            tl.link(20_000, 1, 7, &owner(), None);
+            assert!(tl.turns[0].links.is_empty());
+        }
+    }
+
+    #[test]
+    fn one_literal_path_can_disambiguate_overlapping_requests() {
+        let mut tl = Timeline::default();
+        tl.set(Mode::Preview);
+        for key in ["A", "B"] {
+            tl.ingest(event("UserPromptSubmit", Some(key)), &source(), 1, None);
+            tl.ingest(
+                event("PreToolUse", Some(key)),
+                &source(),
+                2,
+                Some(Target {
+                    path: format!("/work/{key}"),
+                    sensitive: false,
+                    observation: None,
+                }),
+            );
+        }
+        tl.link(4, 1, 7, &owner(), Some("/work/C"));
+        tl.link(5, 2, 7, &owner(), Some("/work/A"));
+        assert!(tl.turns[0].links.is_empty());
+        assert_eq!(tl.turns[1].links, [(2, "process")]);
+        assert_eq!(
+            tl.turns[1].tools[0].file.as_ref().unwrap().observation,
+            Some(2)
+        );
+        tl.turns[0].tools[0].file.as_mut().unwrap().path = "/work/A".into();
+        tl.link(6, 3, 7, &owner(), Some("/work/A"));
+        assert_eq!(tl.turns[1].links.len(), 1);
+        assert!(tl.turns[0].links.is_empty());
+    }
+
+    #[test]
+    fn context_survives_a_gap_without_becoming_an_evidence_link() {
+        let targets = BTreeSet::from([owner().executable]);
+        let mut tracker = review::Tracker::new(vec![], None, vec![]).unwrap();
+        tracker.observe(&source(), &targets, 1, None);
+        prompt(&mut tracker, "A", 2);
+        tracker.observe(&source(), &targets, 3, None);
+        let mut files = source();
+        files.files.insert((7, "/work/.env".into()));
+        tracker.observe(&files, &targets, 4, Some(&source()));
+        prompt(&mut tracker, "B", 5);
+        let data = report(&tracker);
+        let turns = &data["prompts"]["turns"];
+        assert_eq!(turns[1]["alert_contexts"], json!([[1, 0, false]]));
+        assert!(turns[1].get("alert_links").is_none());
+        assert!(turns[0].get("alert_contexts").is_none());
+        let mut next = source();
+        next.files.insert((7, "/work/.env.local".into()));
+        tracker.observe(&next, &targets, 6, Some(&files));
+        let data = report(&tracker);
+        let turns = &data["prompts"]["turns"];
+        assert!(turns[1].get("alert_contexts").is_none());
+        assert_eq!(turns[0]["alert_links"], json!([[2, 0, 2, "process"]]));
+    }
+
+    #[test]
+    fn context_is_frozen_per_observation_and_rejects_stale_or_different_processes() {
+        let mut tl = Timeline::default();
+        tl.set(Mode::Preview);
+        tl.ingest(event("UserPromptSubmit", Some("A")), &source(), 10, None);
+        tl.link(9, 1, 7, &owner(), None);
+        tl.link(11, 2, 8, &owner(), None);
+        tl.link(
+            12,
+            3,
+            7,
+            &Process {
+                started: "new".into(),
+                ..owner()
+            },
+            None,
+        );
+        tl.link(13, 4, 7, &owner(), None);
+        tl.link(901_000, 5, 7, &owner(), None);
+        tl.ingest(event("Stop", Some("A")), &source(), 15, None);
+        tl.link(16, 6, 7, &owner(), None);
+        for id in 1..=6 {
+            tl.pin_alert(id, 0, id);
+        }
+        let data = serde_json::to_value(&tl).unwrap();
+        assert_eq!(data["turns"][0]["alert_contexts"], json!([[4, 0, false]]));
+        assert!(tl.turns[0].links.is_empty());
+        tl.set(Mode::Off);
+        assert!(tl.turns.is_empty());
     }
 
     #[test]
@@ -713,6 +980,11 @@ mod tests {
             tracker.observe(&files, &targets, 3, (!baseline).then_some(&empty));
             let data = report(&tracker);
             assert_eq!(data["alerts"]["items"][0]["kind"], "sensitive");
+            let turns = data["prompts"]["turns"].as_array().unwrap();
+            assert_eq!(turns.len(), if baseline { 1 } else { 2 });
+            for turn in turns {
+                assert_eq!(turn["alert_contexts"], json!([[1, 0, baseline]]));
+            }
             assert!(data["prompts"]["turns"]
                 .as_array()
                 .unwrap()

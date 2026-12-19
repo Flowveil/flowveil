@@ -2661,7 +2661,9 @@ body[data-view="alerts"] .unread-banner {display:none;}
 }
 .alert-prompt > b {font-size: 17px; font-weight: 570; white-space: pre-wrap;}
 .alert-prompt > button {grid-column: 2; grid-row: 1 / 3;}
-.alert-prompts > * + * {margin-top: 12px;}
+.alert-prompts > * + *, .more-candidates > .alert-prompt {margin-top: 12px;}
+.prompt-candidate > small:first-child {color: #ffcd96;}
+.more-candidates > summary {padding: 2px 0; color: var(--violet); font-size: 14px;}
 .alert-prompts .prompt-missing {display: flex; flex-wrap: wrap; gap: 2px 12px;}
 .hook-files .alert-prompt {flex-basis: 100%;}
 #prompts summary.prompt-selected {outline: 2px solid var(--violet); outline-offset: -2px;}

@@ -89,7 +89,7 @@ impl Log {
         targets: &BTreeSet<String>,
         prompts: &mut prompts::Timeline,
     ) {
-        for event in self.events.iter().filter(|e| e.id > since && !e.baseline) {
+        for event in self.events.iter().filter(|e| e.id > since) {
             let Some((_, root)) = event.chain.first() else {
                 continue;
             };
@@ -98,6 +98,10 @@ impl Log {
                 .get(root)
                 .filter(|p| targets.contains(&p.executable))
             {
+                if event.baseline {
+                    prompts.context(event.at, event.id, *root, owner, true);
+                    continue;
+                }
                 let path = matches!(event.kind, "file" | "workspace" | "outside")
                     .then_some(event.resource.as_str());
                 prompts.link(event.at, event.id, *root, owner, path);
@@ -106,7 +110,8 @@ impl Log {
     }
 
     // Resolve only the exact evidence used by a finding. Like the offline
-    // lookup, reject ambiguous keys, baseline samples and unrelated tasks.
+    // lookup, reject ambiguous keys and unrelated tasks. A baseline ID
+    // can carry only separately marked context, never a link.
     pub fn alert_observation(
         &self,
         at: i64,
@@ -120,7 +125,7 @@ impl Log {
             .iter()
             .filter(|e| e.at == at && e.resource == resource && e.chain == *chain);
         let e = matches.next()?;
-        if e.baseline || matches.next().is_some() {
+        if matches.next().is_some() {
             return None;
         }
         match kind {

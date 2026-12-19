@@ -257,13 +257,16 @@ or replace `metadata` with `preview` or `off`.
 | --- | --- |
 | Turn ID | The agent, session and Codex turn ID or Claude prompt ID match. A tool request alone does not prove execution. |
 | Session estimate | The tool hook lacked a turn ID. One open turn in the same session was observed within 15 minutes. |
-| Process tree estimate | The hook parent matches the sampled agent process instance. The observation appeared in its tree within ten seconds of a tool request. |
+| Process tree estimate | The hook parent matches the sampled agent process instance. The observation appeared within ten seconds of a request, or while a call with a known ID was outstanding for up to 15 minutes. |
 | Time only estimate | The hook parent was unavailable. A single recent candidate matched the executable name and timing. |
 
-The last two labels are tentative. Concurrent candidates, sampling gaps,
-unrecognized executable names and short-lived operations can leave events
-unlinked. Hooks may be missing or supplied by other local programs. Hook events
-do not change alert thresholds, priority, notifications or trust. The
+The last two labels are tentative. Only a sampled, matching process
+instance qualifies for the longer window. A matching return or failure,
+a turn ending, a process change or a sampling interruption closes that
+window. Concurrent candidates, sampling gaps, unrecognized executable
+names and short-lived operations can leave events unlinked. Hooks may be
+missing or supplied by other local programs. Hook events do not change
+alert thresholds, priority, notifications or trust. The
 timeline keeps up to 40 turns, 32 recent tools and 32 replay references per
 turn. Older observations can expire from replay. Task reports and daily
 summaries omit prompt text.
@@ -277,8 +280,10 @@ and failed calls. The same path can appear in several requests.
 - **Hook only** means the tool named a file and there was no matching sample.
   A fast open can fall between samples. A tool may also fail or never run.
 - **Hook + OS sample** means a new open path matched the same monitored
-  process tree and one outstanding request within ten seconds. The path
-  must match exactly, before the return, failure or end hook arrives.
+  process tree and exactly one outstanding request for that path. This
+  can distinguish concurrent sessions sharing a process. The path must
+  match exactly before the return, failure or end hook arrives. The
+  window is ten seconds, or up to 15 minutes with a tracked call ID.
   A matching descriptor cannot establish which operation opened the file
   or whether it read or wrote any bytes.
 
@@ -313,6 +318,21 @@ IDs with the turn, without copying the prompt. The link survives the
 turn remain. New grouped evidence replaces the previous link. Only the
 latest sample has a timestamp. File and connection observations in a
 linked alert are matched separately. Process and time links are estimates.
+
+If no unique link is available, **Same-process candidate prompt** shows
+turns that were open at observation time on the same sampled agent
+instance. Flowveil checks the PID, executable, parent and start time.
+A prompt or tool request must have arrived in the preceding 15 minutes.
+These candidates are saved at sampling time, including when the monitor
+resumes and finds a file already open. **Trigger unconfirmed** means
+the prompt is shown for comparison only. Each candidate opens its own
+timeline entry. Flowveil does not assess task relevance from a candidate alone.
+
+If monitoring starts in the middle of a turn, the first tool request
+with both session and turn IDs can start a partial timeline entry.
+Flowveil shows the available calls and results and explains that the
+original prompt submission was missing. The menu counts only received
+prompt submissions. Flowveil does not read chat histories to fill gaps.
 
 When a preview is missing, check the explanation at the top of the card.
 Prompt capture may be off, set to metadata only, or withholding private

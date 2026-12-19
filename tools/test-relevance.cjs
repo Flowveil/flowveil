@@ -281,3 +281,42 @@ assert(
   !index([file, { ...file, id: 15 }]).forSample(file.at, chain, file.resource),
 );
 console.log("Retained alert prompt checks passed");
+
+// Same-process context is frozen per sample. Even a single candidate must
+// not become an evidence link or supply a prompt for replay.
+const fileContext = {
+  ...a,
+  links: [],
+  ended: 200,
+  alert_contexts: [[71, 0, true]],
+};
+const peerContext = {
+  ...b,
+  links: [],
+  alert_contexts: [[71, 1, false]],
+};
+const contexts = index([file, peer], [fileContext, peerContext]);
+assert(!contexts.find(savedAlert, 0));
+assert(!contexts.forSample(file.at, chain, file.resource));
+assert(!contexts.forEvent(peer));
+assert.equal(contexts.candidates(savedAlert, 0)[0].turn, fileContext);
+assert.equal(contexts.candidates(savedAlert, 0)[0].baseline, true);
+assert.equal(contexts.candidates(savedAlert, 1)[0].turn, peerContext);
+assert.equal(contexts.candidates(savedAlert, 1)[0].baseline, false);
+assert.equal(contexts.candidates({ ...savedAlert, id: 72 }, 0).length, 0);
+const concurrent = index([], [fileContext, { ...fileContext, number: 3 }]);
+assert.equal(concurrent.candidates(savedAlert, 0).length, 2);
+assert(!concurrent.find(savedAlert, 0));
+assert.equal(pinned.candidates(savedAlert, 0).length, 0);
+
+const preview = vm.runInNewContext(
+  fs.readFileSync(sourceFile, "utf8") + "\npromptPreview",
+);
+const example = { preview: "Check theme.css" };
+const enabled = { mode: "preview" };
+assert.equal(preview(enabled, example), example.preview);
+assert(!preview(enabled, { ...example, redacted: true }));
+assert(!preview(enabled, { ...example, missing_submit: true }));
+assert(!preview({ mode: "metadata" }, example));
+assert(!preview({ mode: "off" }, example));
+console.log("Alert candidate and preview checks passed");

@@ -602,10 +602,12 @@ function mountPrompts({ timeline, log, zh, $, text, chainText, openActivity }) {
               "In the Flowveil menu, choose Prompt timeline, set up Codex or Claude Code, then choose a capture mode. No past chats are imported.",
               "在 Flowveil 菜单中选择「提示词时间线」，设置 Codex 或 Claude Code 后选择采集模式。不会导入历史对话。",
             )
-          : l(
-              "Waiting for a new prompt. Check /hooks in the agent if no events arrive.",
-              "等待下一条提示词。若没有事件，请在 Agent 中用 /hooks 检查配置。",
-            ),
+          : timeline.unmatched
+            ? missingPromptSubmission(l)
+            : l(
+                "Waiting for a new prompt. Check /hooks in the agent if no events arrive.",
+                "等待下一条提示词。若没有事件，请在 Agent 中用 /hooks 检查配置。",
+              ),
         "session-hint",
       ),
     );
@@ -682,12 +684,7 @@ function mountPrompts({ timeline, log, zh, $, text, chainText, openActivity }) {
       info = text("div", "");
     title.dataset.observation = "turn-" + t.number;
     const agent = t.agent === "codex" ? "Codex" : "Claude Code";
-    const name = t.redacted
-      ? l(
-          "Preview withheld · possible private data",
-          "可能含有隐私信息，已隐藏预览",
-        )
-      : t.preview || l("Prompt text not saved", "未保存提示词内容");
+    const name = promptText(timeline, t, l);
     const tools = t.tools.map((tool, index) => ({ at: tool.at, tool, index }));
     const signals = t.links
       .map(([id, basis]) => ({ event: events.get(id), basis }))
@@ -704,7 +701,7 @@ function mountPrompts({ timeline, log, zh, $, text, chainText, openActivity }) {
       .map((step) => ({
         ...step,
         assessment: assessRelevance(
-          t.preview,
+          promptPreview(timeline, t),
           events.has(step.tool?.file?.observation)
             ? {
                 event: events.get(step.tool.file.observation),
