@@ -155,12 +155,12 @@ and starts with the available targets. If none are available it stays offline.
 
 | Menu action | Effect |
 | --- | --- |
-| Open dashboard, Sessions, Alert center, Daily report | Open the corresponding local report or view in the default browser |
+| Open dashboard, Prompt audit, Sessions, Alert center, Daily report | Open the corresponding local report or view in the default browser |
 | Unread alerts | Jump to the unread filter, with high-priority alerts first |
 | Mark all read | Clear the unread indicator for current alerts while keeping the evidence open for review |
 | Start task… | Select a folder for one task. A dot appears next to the active count while the task is running. |
 | Connect Codex… | Check Flowveil hook installation, Codex approval and capture mode in one window |
-| Prompt timeline | Connect Codex, set up Claude Code, select a capture mode or open the Sessions view |
+| Prompt timeline | Connect Codex, set up Claude Code, select a capture mode or open Prompt audit |
 | Task scope | Inspect the live evidence and review count in Overview |
 | End task and view report | Save and open the offline task report without stopping the monitor |
 | Last task report | Reopen the last completed task in the current run |
@@ -228,7 +228,7 @@ tool paths. They do not filter words or paths in user prompts.
    up to 160 characters per prompt and selected file paths in the dashboard.
    Keyword and pattern checks can miss secrets or hide ordinary prompt text.
    File paths are visible in full and can reveal private information.
-5. Submit a new prompt in a new session. Open **Sessions → Prompt timeline** and expand its
+5. Submit a new prompt in a new session. Open **Prompt audit** and expand its
    row. Use **Replay** to inspect the original process chain and observation.
 
 Changing mode, including choosing **Off**, clears the current timeline.
@@ -273,7 +273,7 @@ summaries omit prompt text.
 
 #### Short-lived file requests
 
-**Sessions → Prompt timeline** compares file requests with sampled open
+**Prompt audit** compares file requests with sampled open
 paths locally, without calling a model. Counts include requested, returned
 and failed calls. The same path can appear in several requests.
 
@@ -302,6 +302,38 @@ suppresses the tool path. Exact trust rules are checked for sampled processes
 and the corresponding standard utilities. A missing path can also mean
 the operation was unsupported, the agent had just started or the hook
 was missing. These counts cannot measure overall capture coverage.
+
+### Prompt audit
+
+Open **Prompt audit** from the macOS menu or the dashboard. After
+[connecting an agent](#prompt-timeline), choose **All prompts** to review
+submitted turns, newest first. Expand a turn to follow the tool requests,
+results and sampled activity in time order. **View evidence** jumps to
+the step behind the summary.
+
+- **With alerts** shows turns with linked alert evidence. Choose **Why
+  linked** on a step to inspect the match. **View alert** opens the
+  corresponding card when it is still current. If Alerts grouped a later
+  occurrence into the same card, the earlier turn keeps its own observation
+  and link explanation. Opening the audit does not mark alerts as read.
+- **Possible deviations** uses local rules on English and Chinese previews.
+  It flags an edit request during read-only work, a sampled non-loopback
+  TCP peer when the prompt restricts network access, or a possible mismatch
+  with the task folder or workspace. Even a failed edit request can appear.
+  A connection alone cannot establish what was sent or why. Short previews,
+  exceptions and unfamiliar wording can cause misses or false positives.
+  These checks skip timing-only estimates and turns without a preview.
+  They do not call a model, block tools or trigger notifications.
+- **Unassigned** shows turns missing a prompt submission and current alerts
+  with unassigned evidence. Open the alert to check any candidate prompts.
+  Concurrent sessions and gaps in sampling can prevent a unique match.
+
+The audit retains up to 64 linked alert observations per turn and 256
+across the current timeline. Older observations can disappear from replay
+while the audit still shows the original time, resource, process chain
+and link explanation. Metadata mode omits prompt text, but sampled paths
+and network peers can still appear. Changing capture mode clears the
+current timeline. The monitor cannot reconstruct earlier prompts.
 
 ### Task relevance
 
@@ -357,11 +389,12 @@ a missing tool hook or an expired observation can prevent a unique match.
 CPU, memory and workspace change totals can span multiple requests.
 Flowveil never substitutes the most recent prompt for missing evidence.
 
-In **Sessions → Prompt timeline**, each collapsed turn highlights one
+In **Prompt audit**, each collapsed turn highlights one
 retained step. Choose **View evidence** to jump to that exact step, or
 expand the turn and choose **Review only** to see all flagged steps.
 The highlight prioritizes a new non-loopback TCP peer on the same process
-within 30 seconds of an open sensitive file, then sensitive paths and
+within 30 seconds of an open sensitive file, then possible conflicts with
+explicit read-only or network restrictions, then sensitive paths and
 possible scope mismatches. A time-only link is labeled as an estimate.
 A file named in the prompt can still trigger a sensitive path warning.
 
@@ -428,6 +461,7 @@ snapshots keep their chart navigation.
 | View | What to inspect |
 | --- | --- |
 | Overview | Task scope, current-day task highlights, sensitive matches and running applications |
+| Prompt audit | Per-prompt tool requests, linked alert evidence, possible deviations and unassigned activity |
 | Sessions | Estimated task timelines, related alerts and recurring launch chains |
 | Activity | Replay, trends, program filters, process chains and snapshot evidence |
 | Files | Workspace changes when enabled, open paths by type and recent files |

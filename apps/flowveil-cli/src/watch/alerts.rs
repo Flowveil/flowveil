@@ -74,6 +74,9 @@ pub(super) struct Center {
     total: u64,
     #[serde(skip)]
     linked_through: u64,
+    // New findings merged or evicted before this sample reaches link_prompts.
+    #[serde(skip)]
+    displaced: Option<VecDeque<Finding>>,
     items: VecDeque<Finding>,
     #[serde(skip)]
     seen: BTreeSet<[u8; 32]>,
@@ -110,6 +113,22 @@ pub fn unusual(kind: &str, resource: &str) -> bool {
 }
 
 impl Center {
+    pub fn begin_prompt_sample(&mut self) {
+        self.displaced = Some(VecDeque::new());
+    }
+
+    fn displace(&mut self, finding: Finding) {
+        if finding.id <= self.linked_through || finding.samples.is_empty() {
+            return;
+        }
+        if let Some(pending) = &mut self.displaced {
+            if pending.len() == replay::LIMIT {
+                pending.pop_front();
+            }
+            pending.push_back(finding);
+        }
+    }
+
     // Freeze links once, at detection. Never reassign an old finding after
     // new prompts arrive or a change of capture mode resets turn numbers.
     pub fn link_prompts(
@@ -118,6 +137,7 @@ impl Center {
         prompts: &mut prompts::Timeline,
         baseline: Option<(&Snapshot, &BTreeSet<String>)>,
     ) {
+        let mut displaced = self.displaced.take().unwrap_or_default();
         let previous = std::mem::replace(&mut self.linked_through, self.total);
         if previous == self.total {
             return;
@@ -126,7 +146,11 @@ impl Center {
         if capture {
             prompts.retain_alerts(&self.items.iter().map(|f| f.id).collect());
         }
-        for finding in self.items.iter_mut().take_while(|f| f.id > previous) {
+        let current = self.items.iter_mut().take_while(|f| f.id > previous);
+        for (finding, visible) in current
+            .map(|f| (f, true))
+            .chain(displaced.iter_mut().map(|f| (f, false)))
+        {
             finding.baseline =
                 baseline.is_some() && matches!(finding.kind, "outside" | "peer" | "sensitive");
             if !capture {
@@ -165,10 +189,13 @@ impl Center {
                     // Grouped older paths have no observation timestamp.
                     _ => break,
                 };
-                if let Some(id) =
+                if let Some(event) =
                     replay.alert_observation(at, &finding.chain, resource, kind, finding.task)
                 {
-                    prompts.pin_alert(finding.id, index, id);
+                    if visible {
+                        prompts.pin_alert(finding.id, index, event.id);
+                    }
+                    prompts.audit(finding.id, index, finding.kind, finding.high, event);
                 }
             }
         }
@@ -284,22 +311,27 @@ impl Center {
             event.at = old.at;
             event.count += old.count;
             if old.chain == event.chain && matches!(event.kind, "sensitive" | "outside" | "peer") {
-                for s in old.samples {
+                for s in &old.samples {
                     if event.samples.len() == 3 {
                         break;
                     }
-                    if !event.samples.contains(&s) {
-                        event.samples.push(s);
+                    if !event.samples.contains(s) {
+                        event.samples.push(s.clone());
                     }
                 }
             }
+            self.displace(old);
         } else if event.high {
             self.notifications.request();
         }
         self.total += 1;
         event.id = self.total;
         self.items.push_front(event);
-        self.items.truncate(LIMIT);
+        if self.items.len() > LIMIT {
+            if let Some(old) = self.items.pop_back() {
+                self.displace(old);
+            }
+        }
     }
 
     pub fn workspace(&mut self, at: i64, delta: Option<u64>) {

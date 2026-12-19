@@ -303,6 +303,9 @@ impl Tracker {
         if view.prompts.mode != prompts::Mode::Off {
             view.replay
                 .link_prompts(before_replay, snapshot, targets, &mut view.prompts);
+            if previous.is_some_and(|s| !s.partial) {
+                view.alerts.begin_prompt_sample();
+            }
         }
         view.activity
             .linked_alerts(at, &owners, snapshot, &self.ordinals, &mut view.alerts);

@@ -321,7 +321,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       row.representedObject = key
       if status.mode == key { row.state = .on }
     }
-    option(t("View timeline", "查看时间线"), #selector(openReport(_:)), "sessions")
+    option(t("Open prompt audit", "打开提示词审计"), #selector(openReport(_:)), "prompts")
     sub.addItem(.separator())
     option(t("Connect Codex…", "连接 Codex…"), #selector(connectCodex), "codex")
     option(t("Set up Claude Code…", "设置 Claude Code…"), #selector(setupHook(_:)), "claude")
@@ -460,6 +460,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       add(label + "…", #selector(connectCodex), "link")
       promptMenu(status)
     }
+    report(t("Prompt audit", "提示词审计"), "prompts", "text.bubble")
     report(t("Sessions", "会话"), "sessions", "clock.arrow.circlepath")
     report(t("Alert center", "告警中心"), "alerts", "bell")
     report(t("Daily report", "活动日报"), "daily", "calendar")

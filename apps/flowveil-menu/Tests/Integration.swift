@@ -162,6 +162,7 @@ struct Integration {
     let disabled = try monitor.perform(.prompts("off"))!
     precondition(disabled.prompts?.count == 0 && disabled.prompts?.mode == "off")
     precondition(first.indicator(configured: 2) == "0 !")
+    precondition(config.report("prompts").fragment == "page=prompts")
     precondition(config.report("sessions").fragment == "page=sessions")
     precondition(config.report("daily").lastPathComponent == "daily.html")
     precondition(manager.fileExists(atPath: config.report("sessions").path))

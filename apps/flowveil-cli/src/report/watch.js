@@ -1876,7 +1876,7 @@ mountViewer(({ zh, tr, previous }) => {
     text,
     time,
     (id) => {
-      pages?.go("sessions");
+      pages?.go("prompts");
       sessions.openPrompt(id);
     },
     series,
@@ -1944,6 +1944,10 @@ mountViewer(({ zh, tr, previous }) => {
     loopback,
     learn,
     previous: previous.sessions,
+    openAlert: (id) => {
+      pages?.go("alerts");
+      alerts?.open(id);
+    },
     openActivity: (group) => {
       pages?.go("activity");
       replay.inspect(group);
@@ -2063,7 +2067,7 @@ mountViewer(({ zh, tr, previous }) => {
       selection: selected,
       frozen,
       review: reviewState,
-      alerts: alerts?.(),
+      alerts: alerts?.save(),
       replay: replay?.dispose(),
       audit: audit?.(),
       repetition: repetition?.(),

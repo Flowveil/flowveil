@@ -146,13 +146,17 @@ function mountSessions({
   learn,
   previous = {},
   openActivity,
+  openAlert,
 }) {
   const log = data.review?.replay;
   if (!log) return;
-  if (data.review.prompts)
+  const audit =
+    data.review.prompts &&
     mountPrompts({
-      timeline: data.review.prompts,
-      log,
+      review: data.review,
+      previous: previous.audit,
+      time,
+      openAlert,
       zh,
       $,
       text,
@@ -536,6 +540,7 @@ function mountSessions({
     openPrompt(id) {
       const panel = $("prompts");
       const step = panel.querySelector('[data-observation="' + id + '"]');
+      audit?.reveal(step);
       selectPromptStep(panel, step);
     },
     has: (key) => byTask.has(key),
@@ -551,6 +556,7 @@ function mountSessions({
         ?.scrollIntoView({ block: "start" });
     },
     save: () => ({
+      audit: audit?.save(),
       app: app.value,
       filter: filter.value,
       selected,
@@ -573,9 +579,126 @@ function selectPromptStep(panel, step) {
   step.scrollIntoView({ block: "center" });
 }
 
+// A detection can belong to two turns (file, then connection) and a single
+// observed file can be evidence for several detections. Join by observation
+// ID within a single turn. Never join on filename, time or prompt text.
+function promptAudit(review, zh) {
+  const timeline = review.prompts;
+  const active = review.alerts?.items || [];
+  const events = new Map(review.replay.events.map((e) => [e.id, e]));
+  if (timeline.mode === "off") return { turns: [], unassigned: active, events };
+  const index = indexPromptEvidence(review);
+  const turns = timeline.turns.map((turn) => {
+    const preview = promptPreview(timeline, turn);
+    const signals = new Map();
+    for (const [id, basis] of turn.links) {
+      const event = events.get(id);
+      if (event && !event.baseline)
+        signals.set(id, { at: event.at, event, basis, alerts: [] });
+    }
+    const findings = new Set();
+    for (const a of turn.audit || []) {
+      const id = a.observation;
+      const file = a.kind === "linked" && a.sample === 0;
+      const peer = a.kind === "linked" && a.sample === 1;
+      const kind =
+        file || a.kind === "sensitive"
+          ? "file"
+          : peer
+            ? "peer"
+            : a.kind === "repeat"
+              ? "program"
+              : a.kind;
+      const event = events.get(id) || {
+        id,
+        kind,
+        at: a.at,
+        resource: a.resource,
+        chain: a.chain,
+        boundary: a.boundary,
+        hint: a.hint,
+        after_sensitive: peer,
+      };
+      if (!signals.has(id))
+        signals.set(id, { at: a.at, event, basis: a.basis, alerts: [] });
+      const step = signals.get(id);
+      if (
+        !step.alerts.some(
+          (x) => x.finding === a.finding && x.sample === a.sample,
+        )
+      )
+        step.alerts.push(a);
+      findings.add(a.finding);
+    }
+    const tools = turn.tools.map((tool, index) => {
+      const id = tool.file?.observation;
+      // Keep the alert at its OS timestamp even if the call started much
+      // earlier. Other paired requests still take a single timeline row.
+      const split = Boolean(signals.get(id)?.alerts.length);
+      if (!split) signals.delete(id);
+      return { at: tool.at, tool, index, split, alerts: [] };
+    });
+    const entries = [...tools, ...signals.values()]
+      .sort((a, b) => a.at - b.at)
+      .map((step) => {
+        const paired = !step.split && events.get(step.tool?.file?.observation);
+        const check = paired ? { event: paired, basis: "process" } : step;
+        const assessment = assessRelevance(preview, check, zh);
+        const deviation = assessDeviation(
+          preview,
+          paired ? { ...check, tool: step.tool } : step,
+          zh,
+        );
+        return { ...step, assessment, deviation };
+      });
+    return {
+      turn,
+      entries,
+      findings,
+      deviations: entries.filter((s) => s.deviation),
+      signals:
+        signals.size +
+        tools.filter((s) => !s.split && events.has(s.tool.file?.observation))
+          .length,
+    };
+  });
+  const unassigned = active.filter((item) =>
+    (item.kind === "linked" ? [0, 1] : [0]).some(
+      (sample) => !index.find(item, sample),
+    ),
+  );
+  return { turns, events, unassigned };
+}
+
+function auditAlertLabel(kind, l) {
+  return (
+    {
+      outside: l("Outside workspace", "工作区外的新路径"),
+      sensitive: l("Sensitive path", "敏感路径"),
+      peer: l("New TCP peer", "新 TCP 连接"),
+      linked: l("Connection after sensitive path", "敏感路径后出现连接"),
+      repeat: l("Repeated launches", "反复启动"),
+      burst: l("Rapid file changes", "文件集中变更"),
+      cpu: l("CPU load", "CPU 高负载"),
+      memory: l("Memory use", "内存占用"),
+    }[kind] || kind
+  );
+}
+
 // Only IDs issued by the agent can tie a tool call to a particular turn.
 // A nearby OS observation gets a separate, explicitly tentative label.
-function mountPrompts({ timeline, log, zh, $, text, chainText, openActivity }) {
+function mountPrompts({
+  review,
+  previous,
+  time,
+  zh,
+  $,
+  text,
+  chainText,
+  openActivity,
+  openAlert,
+}) {
+  const timeline = review.prompts;
   const box = $("prompts");
   box.hidden = false;
   const l = (en, cn) => (zh ? cn : en);
@@ -593,7 +716,7 @@ function mountPrompts({ timeline, log, zh, $, text, chainText, openActivity }) {
     text("span", label, "chip"),
   );
   box.append(head);
-  if (!timeline.turns.length) {
+  if (timeline.mode === "off" || !timeline.turns.length) {
     box.append(
       text(
         "p",
@@ -616,13 +739,490 @@ function mountPrompts({ timeline, log, zh, $, text, chainText, openActivity }) {
       text(
         "p",
         l(
-          "Task relevance compares the preview with tool names and observed activity using local rules. A match cannot prove intent or permission.",
-          "任务相关性由本地规则比对提示词预览、工具名和观测记录。匹配结果不能证明意图或授权。",
+          "Expand a prompt to trace its tool calls, observations and alerts. Local checks flag possible deviations for review. They cannot establish intent.",
+          "展开提示词，按时间查看工具调用、系统观测和告警。可能偏离由本地规则提示，需人工核对。",
         ),
         "session-hint",
       ),
     );
   }
+  if (timeline.mode === "off") return;
+  const { turns, events, unassigned } = promptAudit(review, zh);
+  const active = new Set((review.alerts?.items || []).map((item) => item.id));
+  const tabs = text("div", "", "audit-tabs");
+  tabs.setAttribute("role", "group");
+  tabs.setAttribute("aria-label", l("Filter by prompt", "按提示词筛选"));
+  const submitted = turns.filter((x) => !x.turn.missing_submit);
+  const partial = turns.length - submitted.length;
+  const filters = [
+    ["all", l("All prompts", "全部提示词"), submitted.length],
+    [
+      "alerts",
+      l("With alerts", "有告警"),
+      submitted.filter((x) => x.findings.size).length,
+    ],
+    [
+      "deviations",
+      l("Possible deviations", "可能偏离"),
+      submitted.filter((x) => x.deviations.length).length,
+    ],
+    ["unassigned", l("Unassigned", "未归属"), partial + unassigned.length],
+  ];
+  const saved = previous || history.state?.promptFilter;
+  let current = filters.some(([key]) => key === saved)
+    ? saved
+    : submitted.length
+      ? "all"
+      : "unassigned";
+  const list = text("div", "", "list audit-turns");
+  const pending = text("div", "", "audit-pending");
+  const empty = text(
+    "p",
+    l("No prompts match this filter.", "没有符合当前筛选条件的提示词。"),
+    "session-hint",
+  );
+  const rows = [];
+  function choose(key) {
+    // Live snapshots reload every four seconds. Keep only the filter name
+    // in this history entry, never a prompt, turn number or resource.
+    if (key !== current) {
+      try {
+        history.replaceState({ ...history.state, promptFilter: key }, "");
+      } catch {
+        // Some browsers restrict history changes on local files.
+      }
+    }
+    current = key;
+    for (const tab of tabs.children)
+      tab.setAttribute("aria-pressed", String(key === tab.dataset.filter));
+    let count = 0;
+    for (const { model, row } of rows) {
+      const shown =
+        key === "unassigned"
+          ? model.turn.missing_submit
+          : !model.turn.missing_submit &&
+            (key === "all" ||
+              (key === "alerts"
+                ? model.findings.size
+                : model.deviations.length));
+      row.hidden = !shown;
+      if (shown) count++;
+    }
+    list.hidden = !count;
+    pending.hidden = key !== "unassigned";
+    empty.hidden = Boolean(count || key === "unassigned");
+  }
+  for (const [key, label, count] of filters) {
+    const tab = text("button", label + " · " + count, "quiet");
+    tab.dataset.filter = key;
+    tab.onclick = () => choose(key);
+    tabs.append(tab);
+  }
+  pending.append(
+    text(
+      "p",
+      l(
+        partial +
+          " turns without prompt submissions and " +
+          unassigned.length +
+          " alerts with unassigned evidence. Check the candidate turns in Alerts.",
+        partial +
+          " 轮只收到工具记录，" +
+          unassigned.length +
+          " 条告警有未归属的证据。可在告警中查看候选轮次。",
+      ),
+      "session-hint",
+    ),
+  );
+  for (const alert of unassigned) {
+    const line = text("div", "", "audit-orphan");
+    const button = text("button", l("View alert ↗", "查看告警 ↗"), "quiet");
+    button.onclick = () => openAlert(alert.id);
+    line.append(
+      text("time", stamp(alert.last)),
+      text(
+        "span",
+        "#" +
+          alert.id +
+          " · " +
+          auditAlertLabel(alert.kind, l) +
+          " · " +
+          (alert.name || l("Workspace", "工作区")),
+      ),
+      button,
+    );
+    pending.append(line);
+  }
+  box.append(tabs, pending, empty, list);
+  function proof(body, step, turn) {
+    const block = text("div", "", "audit-evidence");
+    const first = step.alerts[0];
+    for (const a of step.alerts) {
+      const line = text("div", "", "audit-finding");
+      line.classList.toggle("high", a.high);
+      line.append(
+        text(
+          "strong",
+          l("Alert #", "告警 #") +
+            a.finding +
+            " · " +
+            auditAlertLabel(a.kind, l),
+        ),
+      );
+      if (active.has(a.finding)) {
+        const jump = text(
+          "button",
+          l("View alert ↗", "查看告警 ↗"),
+          "quiet audit-open-alert",
+        );
+        jump.onclick = () => openAlert(a.finding);
+        line.append(jump);
+      } else
+        line.append(text("small", l("Retained evidence", "已保留原始证据")));
+      body.append(line);
+    }
+    const toggle = text(
+      "button",
+      l("Why linked", "查看关联依据"),
+      "quiet audit-proof",
+    );
+    const reason = text(
+      "div",
+      explainAlertLink(
+        {
+          turn,
+          event: step.event,
+          basis: step.basis,
+          reason: first.reason,
+        },
+        step.at,
+        time,
+        l,
+      ),
+      "audit-reason",
+    );
+    reason.id = "proof-" + turn.number + "-" + first.observation;
+    reason.hidden = true;
+    toggle.setAttribute("aria-controls", reason.id);
+    toggle.setAttribute("aria-expanded", "false");
+    toggle.onclick = () => {
+      reason.hidden = !reason.hidden;
+      toggle.setAttribute("aria-expanded", String(!reason.hidden));
+    };
+    block.append(toggle, reason);
+    body.append(block);
+  }
+  for (const model of turns) {
+    const { turn: t, entries, findings, deviations, signals } = model;
+    const row = text("details", ""),
+      title = text("summary", ""),
+      info = text("div", "");
+    row.dataset.turn = t.number;
+    rows.push({ model, row });
+    title.dataset.observation = "turn-" + t.number;
+    const agent = t.agent === "codex" ? "Codex" : "Claude Code";
+    const name = promptText(timeline, t, l);
+    const needsReview = (s) =>
+      s.alerts.length ||
+      s.deviation ||
+      ["priority", "review", "weak"].includes(s.assessment.level);
+    const flagged = entries.filter(needsReview);
+    info.append(
+      text(
+        "small",
+        agent +
+          "  ·  " +
+          l("Session ", "会话 ") +
+          t.session_number +
+          "  /  #" +
+          t.number +
+          "  ·  " +
+          stamp(t.at),
+      ),
+      text("b", name),
+    );
+    const focus = entries.filter(
+      (e) =>
+        e.alerts.length ||
+        e.deviation ||
+        ["priority", "review"].includes(e.assessment.level),
+    );
+    const restriction = deviations.findLast((step) =>
+      ["read-only", "no-network"].includes(step.deviation.rule),
+    );
+    const highlight =
+      restriction && !focus.some((step) => step.assessment.level === "priority")
+        ? {
+            step: restriction,
+            source: restriction.deviation.label,
+            message: restriction.deviation.reason,
+          }
+        : promptHighlight(focus.length ? focus : entries, zh);
+    const jump = text("button", l("View evidence ↓", "查看依据 ↓"));
+    if (highlight) {
+      const line = text("div", "", "turn-highlight");
+      line.dataset.level = highlight.step.deviation
+        ? "weak"
+        : highlight.step.assessment.level;
+      line.append(
+        text("strong", highlight.source),
+        text("span", highlight.message),
+        jump,
+      );
+      info.append(line);
+    } else {
+      info.append(
+        text(
+          "p",
+          t.links.length
+            ? l(
+                "Linked observations have expired.",
+                "关联的观测已超出回放保留范围。",
+              )
+            : l("No linked activity recorded.", "暂无关联的活动记录。"),
+        ),
+      );
+    }
+    title.append(
+      info,
+      text(
+        "span",
+        l("Tools ", "工具 ") +
+          t.tools.length +
+          " · " +
+          l("Observations ", "观测 ") +
+          signals,
+      ),
+    );
+    if (findings.size)
+      title.append(
+        text(
+          "span",
+          l("Alerts ", "告警 ") + findings.size,
+          "audit-alert-count",
+        ),
+      );
+    if (deviations.length)
+      title.append(
+        text(
+          "span",
+          l("Possible deviations ", "可能偏离 ") + deviations.length,
+          "audit-deviation-count",
+        ),
+      );
+    if (
+      flagged.length &&
+      !findings.size &&
+      flagged.length > deviations.length
+    ) {
+      const count = text(
+        "span",
+        l("Review ", "待核对 ") + flagged.length,
+        "prompt-review",
+      );
+      title.append(count);
+    }
+    row.append(title);
+    const steps = text("div", "", "prompt-steps");
+    if (t.audit_dropped)
+      steps.append(
+        text(
+          "p",
+          l(
+            t.audit_dropped + " older alert observations have expired.",
+            t.audit_dropped + " 条较早的告警观测已超出保留范围。",
+          ),
+          "session-hint",
+        ),
+      );
+    if (flagged.length && flagged.length < entries.length) {
+      const filter = text(
+        "button",
+        l("Review only", "只看待核对项"),
+        "quiet prompt-filter",
+      );
+      filter.setAttribute("aria-pressed", "false");
+      filter.onclick = () => {
+        const on = steps.classList.toggle("flagged-only");
+        filter.setAttribute("aria-pressed", String(on));
+        filter.textContent = on
+          ? l("Show all", "显示全部")
+          : l("Review only", "只看待核对项");
+      };
+      steps.append(filter);
+    }
+    for (const step of entries) {
+      const { at, event, basis, tool, assessment } = step;
+      const item = text("div", "", "prompt-step");
+      if (step === highlight.step) {
+        jump.onclick = (event) => {
+          event.preventDefault();
+          selectPromptStep(box, item);
+        };
+      }
+      if (needsReview(step)) item.classList.add("flagged");
+      item.dataset.level = step.alerts.some((a) => a.high)
+        ? "high"
+        : step.alerts.length || step.deviation
+          ? "check"
+          : assessment.level;
+      const corroborated = step.alerts.some((a) => a.reason?.kind === "target");
+      const kind = tool
+        ? tool.exact
+          ? l("Turn ID", "轮次 ID 匹配")
+          : l("Session estimate", "按会话推测")
+        : corroborated
+          ? l("Hook + OS sample", "Hook 与系统采样一致")
+          : basis === "process"
+            ? l("Process tree · estimate", "进程链 · 推测")
+            : l("Time only · estimate", "仅时间接近 · 推测");
+      const badge = text(
+        "small",
+        kind,
+        tool?.exact || corroborated ? "exact" : "estimate",
+      );
+      item.append(text("time", stamp(at)), badge);
+      const body = text("div", "");
+      if (tool) {
+        const status =
+          tool.result === "returned"
+            ? l(" · returned", " · 已返回")
+            : tool.result === "failed"
+              ? l(" · failed", " · 失败")
+              : l(" · requested", " · 已请求");
+        item.dataset.observation = hookStepId(t, step.index);
+        body.append(text("b", tool.name), text("small", status));
+        if (tool.file) {
+          const paired = tool.file.observation != null;
+          const source = paired
+            ? l("Hook + OS sample", "Hook 与系统采样一致")
+            : l("Hook only", "仅 Hook");
+          const origin =
+            tool.name === "Bash"
+              ? l("Command operand", "命令指定路径")
+              : l("Tool target", "工具指定路径");
+          body.append(
+            text("code", tool.file.path),
+            text(
+              "small",
+              source + " · " + origin,
+              paired ? "exact" : "estimate",
+            ),
+          );
+          const observed = events.get(tool.file.observation);
+          if (step.split) {
+            body.append(
+              text(
+                "small",
+                l(
+                  "Sample shown separately below",
+                  "打开记录按采样时间单独列出",
+                ),
+                "paired-process",
+              ),
+            );
+          } else if (observed) {
+            item.dataset.observation = observed.id;
+            body.append(
+              text(
+                "small",
+                stamp(observed.at) + " · " + chainText(observed.chain),
+                "paired-process",
+              ),
+            );
+            const replay = text("button", l("Replay", "回放"), "quiet");
+            replay.onclick = () => openActivity(observed.group);
+            item.append(body, replay);
+          } else if (paired) {
+            body.append(
+              text(
+                "small",
+                l("Replay expired", "原始回放已过期"),
+                "paired-process",
+              ),
+            );
+          }
+        }
+      } else {
+        const kind =
+          event.kind === "peer"
+            ? l("TCP peer", "TCP 对端")
+            : ["target", "program"].includes(event.kind)
+              ? l("Process", "进程")
+              : l("Open file", "文件处于打开状态");
+        const button = text("button", l("Replay", "回放"), "quiet");
+        item.dataset.observation = event.id;
+        button.onclick = () => openActivity(event.group);
+        body.append(
+          text("small", kind + " · " + chainText(event.chain)),
+          text("code", event.resource),
+        );
+        item.append(body);
+        if (event.group != null) item.append(button);
+        else
+          body.append(
+            text("small", l("Original replay expired", "原始回放已过期")),
+          );
+      }
+      if (!body.parentNode) item.append(body);
+      if (step.alerts.length) proof(body, step, t);
+      const note = text("div", "", "relevance");
+      note.dataset.level = assessment.level;
+      note.append(
+        text("strong", assessment.label),
+        text("span", assessment.reason),
+      );
+      if (
+        !step.split &&
+        (!step.deviation ||
+          assessment.level === "review" ||
+          assessment.level === "priority")
+      )
+        body.append(note);
+      if (step.deviation) {
+        const flag = text("div", "", "audit-deviation");
+        flag.append(
+          text("strong", step.deviation.label),
+          text("span", step.deviation.reason),
+        );
+        body.append(flag);
+      }
+      steps.append(item);
+    }
+    if (!t.tools.length)
+      steps.append(
+        text(
+          "p",
+          l("No matching tool calls received.", "尚未收到匹配的工具调用。"),
+        ),
+      );
+    if (
+      t.links.some(
+        ([id]) =>
+          !events.has(id) && !t.audit?.some((a) => a.observation === id),
+      )
+    )
+      steps.append(
+        text(
+          "p",
+          l(
+            "Some older observations have left the replay window.",
+            "部分旧记录已超出回放保留范围。",
+          ),
+        ),
+      );
+    steps.append(
+      text(
+        "small",
+        t.ended
+          ? l("End event · ", "结束事件 · ") + stamp(t.ended)
+          : l("No end event received", "未收到结束事件"),
+      ),
+    );
+    row.append(steps);
+    list.append(row);
+  }
+  choose(current);
   if (timeline.unmatched)
     box.append(
       text(
@@ -633,7 +1233,7 @@ function mountPrompts({ timeline, log, zh, $, text, chainText, openActivity }) {
         "session-hint",
       ),
     );
-  if (!timeline.turns.length) return;
+
   const files = timeline.turns.flatMap((t) =>
     t.tools.filter((tool) => tool.file),
   );
@@ -675,241 +1275,29 @@ function mountPrompts({ timeline, log, zh, $, text, chainText, openActivity }) {
       ),
     );
   }
-  const events = new Map(log.events.map((e) => [e.id, e]));
-  const list = text("div", "", "list");
-  box.append(list);
-  for (const t of timeline.turns) {
-    const row = text("details", ""),
-      title = text("summary", ""),
-      info = text("div", "");
-    title.dataset.observation = "turn-" + t.number;
-    const agent = t.agent === "codex" ? "Codex" : "Claude Code";
-    const name = promptText(timeline, t, l);
-    const tools = t.tools.map((tool, index) => ({ at: tool.at, tool, index }));
-    const signals = t.links
-      .map(([id, basis]) => ({ event: events.get(id), basis }))
-      .filter((x) => x.event)
-      .map((x) => ({ ...x, at: x.event.at }));
-    // A paired sample is displayed on its tool step so a single sensitive
-    // target is counted once and replay still links to the precise step.
-    const pairedIds = new Set(tools.map(({ tool }) => tool.file?.observation));
-    const entries = [
-      ...tools,
-      ...signals.filter(({ event }) => !pairedIds.has(event.id)),
-    ]
-      .sort((a, b) => a.at - b.at)
-      .map((step) => ({
-        ...step,
-        assessment: assessRelevance(
-          promptPreview(timeline, t),
-          events.has(step.tool?.file?.observation)
-            ? {
-                event: events.get(step.tool.file.observation),
-                basis: "process",
-              }
-            : step,
-          zh,
-        ),
-      }));
-    const needsReview = ({ assessment }) =>
-      ["priority", "review", "weak"].includes(assessment.level);
-    const flagged = entries.filter(needsReview);
-    info.append(
+
+  if (turns.length)
+    box.append(
       text(
-        "small",
-        agent +
-          "  ·  " +
-          l("Session ", "会话 ") +
-          t.session_number +
-          "  /  #" +
-          t.number +
-          "  ·  " +
-          stamp(t.at),
-      ),
-      text("b", name),
-    );
-    const highlight = promptHighlight(entries, zh);
-    const jump = text("button", l("View evidence ↓", "查看依据 ↓"));
-    if (highlight) {
-      const line = text("div", "", "turn-highlight");
-      line.dataset.level = highlight.step.assessment.level;
-      line.append(
-        text("strong", highlight.source),
-        text("span", highlight.message),
-        jump,
-      );
-      info.append(line);
-    } else {
-      info.append(
-        text(
-          "p",
-          t.links.length
-            ? l(
-                "Linked observations have expired.",
-                "关联的观测已超出回放保留范围。",
-              )
-            : l("No linked activity recorded.", "暂无关联的活动记录。"),
+        "p",
+        l(
+          "Local history keeps up to 40 turns, 32 recent requests and 32 replay links per turn. Up to 64 alert observations per turn and 256 in total can outlive grouped alerts.",
+          "本地最多保留 40 轮，每轮显示最近 32 次工具请求和 32 条回放关联。告警合并后仍可追溯原始观测，每轮最多 64 条，总计最多 256 条。",
         ),
-      );
-    }
-    title.append(
-      info,
-      text(
-        "span",
-        l("Tools ", "工具 ") +
-          tools.length +
-          " · " +
-          l("Observations ", "观测 ") +
-          signals.length,
+        "session-hint",
       ),
     );
-    if (flagged.length) {
-      const count = text(
-        "span",
-        l("Review ", "待核对 ") + flagged.length,
-        "prompt-review",
-      );
-      title.append(count);
-    }
-    row.append(title);
-    const steps = text("div", "", "prompt-steps");
-    if (flagged.length && flagged.length < entries.length) {
-      const filter = text(
-        "button",
-        l("Review only", "只看待核对项"),
-        "quiet prompt-filter",
-      );
-      filter.setAttribute("aria-pressed", "false");
-      filter.onclick = () => {
-        const on = steps.classList.toggle("flagged-only");
-        filter.setAttribute("aria-pressed", String(on));
-        filter.textContent = on
-          ? l("Show all", "显示全部")
-          : l("Review only", "只看待核对项");
-      };
-      steps.append(filter);
-    }
-    for (const step of entries) {
-      const { at, event, basis, tool, assessment } = step;
-      const item = text("div", "", "prompt-step");
-      if (step === highlight.step) {
-        jump.onclick = (event) => {
-          event.preventDefault();
-          selectPromptStep(box, item);
-        };
-      }
-      if (needsReview(step)) item.classList.add("flagged");
-      const kind = tool
-        ? tool.exact
-          ? l("Turn ID", "轮次 ID 匹配")
-          : l("Session estimate", "按会话推测")
-        : basis === "process"
-          ? l("Process tree · estimate", "进程链 · 推测")
-          : l("Time only · estimate", "仅时间接近 · 推测");
-      const badge = text("small", kind, tool?.exact ? "exact" : "estimate");
-      item.append(text("time", stamp(at)), badge);
-      const body = text("div", "");
-      if (tool) {
-        const status =
-          tool.result === "returned"
-            ? l(" · returned", " · 已返回")
-            : tool.result === "failed"
-              ? l(" · failed", " · 失败")
-              : l(" · requested", " · 已请求");
-        body.append(text("b", tool.name), text("small", status));
-        if (tool.file) {
-          item.dataset.observation = hookStepId(t, step.index);
-          const paired = tool.file.observation != null;
-          const source = paired
-            ? l("Hook + OS sample", "Hook 与系统采样一致")
-            : l("Hook only", "仅 Hook");
-          const origin =
-            tool.name === "Bash"
-              ? l("Command operand", "命令指定路径")
-              : l("Tool target", "工具指定路径");
-          body.append(
-            text("code", tool.file.path),
-            text(
-              "small",
-              source + " · " + origin,
-              paired ? "exact" : "estimate",
-            ),
-          );
-          const observed = events.get(tool.file.observation);
-          if (observed) {
-            item.dataset.observation = observed.id;
-            body.append(
-              text(
-                "small",
-                stamp(observed.at) + " · " + chainText(observed.chain),
-                "paired-process",
-              ),
-            );
-            const replay = text("button", l("Replay", "回放"), "quiet");
-            replay.onclick = () => openActivity(observed.group);
-            item.append(body, replay);
-          } else if (paired) {
-            body.append(
-              text(
-                "small",
-                l("Replay expired", "原始回放已过期"),
-                "paired-process",
-              ),
-            );
-          }
-        }
-      } else {
-        const kind =
-          event.kind === "peer"
-            ? l("TCP peer", "TCP 对端")
-            : ["target", "program"].includes(event.kind)
-              ? l("Process", "进程")
-              : l("Open file", "文件处于打开状态");
-        const button = text("button", l("Replay", "回放"), "quiet");
-        item.dataset.observation = event.id;
-        button.onclick = () => openActivity(event.group);
-        body.append(
-          text("small", kind + " · " + chainText(event.chain)),
-          text("code", event.resource),
+
+  return {
+    save: () => current,
+    reveal(step) {
+      const row = step?.closest("details");
+      if (row?.hidden)
+        choose(
+          rows.find((x) => x.row === row)?.model.turn.missing_submit
+            ? "unassigned"
+            : "all",
         );
-        item.append(body, button);
-      }
-      if (!body.parentNode) item.append(body);
-      const note = text("div", "", "relevance");
-      note.dataset.level = assessment.level;
-      note.append(
-        text("strong", assessment.label),
-        text("span", assessment.reason),
-      );
-      body.append(note);
-      steps.append(item);
-    }
-    if (!tools.length)
-      steps.append(
-        text(
-          "p",
-          l("No matching tool calls received.", "尚未收到匹配的工具调用。"),
-        ),
-      );
-    if (signals.length < t.links.length)
-      steps.append(
-        text(
-          "p",
-          l(
-            "Some older observations have left the replay window.",
-            "部分旧记录已超出回放保留范围。",
-          ),
-        ),
-      );
-    steps.append(
-      text(
-        "small",
-        t.ended
-          ? l("End event · ", "结束事件 · ") + stamp(t.ended)
-          : l("No end event received", "未收到结束事件"),
-      ),
-    );
-    row.append(steps);
-    list.append(row);
-  }
+    },
+  };
 }

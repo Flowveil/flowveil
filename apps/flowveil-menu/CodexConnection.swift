@@ -413,9 +413,9 @@ final class CodexPanel: NSObject, NSWindowDelegate {
             "在 Codex 新会话中发送一条提示词，再打开时间线确认收到事件。文件观测仍取决于进程监控和采样。")
           : t("Start or resume monitoring from the Flowveil menu.", "请在 Flowveil 菜单中启动或恢复监控。"))
       if running {
-        offer(t("View timeline", "查看提示词时间线")) { [weak self] in
+        offer(t("Open prompt audit", "打开提示词审计")) { [weak self] in
           guard let self else { return }
-          NSWorkspace.shared.open(self.client.config.report("sessions"))
+          NSWorkspace.shared.open(self.client.config.report("prompts"))
         }
       }
     }

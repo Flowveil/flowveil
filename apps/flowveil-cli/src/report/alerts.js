@@ -501,6 +501,7 @@ function mountAlerts({
     const i = members[0];
     const [title, why, action, page] = describe(i);
     const row = text("article", "", "alert-card" + (i.high ? " severe" : ""));
+    row.dataset.findings = members.map((item) => item.id).join(" ");
     prompts?.alerts(row, members);
     const head = text("div", "", "alert-card-head");
     head.append(
@@ -673,7 +674,7 @@ function mountAlerts({
     row.append(text("p", action, "alert-advice"), actions);
     return row;
   }
-  function draw() {
+  function draw(target) {
     const groups = {
       open: [],
       high: [],
@@ -700,6 +701,18 @@ function mountAlerts({
         grouped.get(k).push(i);
       }
       groups[id] = [...grouped.values()];
+    }
+    if (target != null) {
+      // Reveal the actual retained group without acknowledging the alert.
+      for (const [name, bucket] of Object.entries(groups)) {
+        const index = bucket.findIndex((group) =>
+          group.some((item) => item.id === target),
+        );
+        if (index < 0) continue;
+        tab = name;
+        limit = Math.max(5, index + 1);
+        break;
+      }
     }
     groups.unread = groups.open.filter(unread);
     showUnread(groups.unread);
@@ -792,5 +805,16 @@ function mountAlerts({
   };
   draw();
   learn.listen(draw);
-  return () => ({ ...save(), limit });
+  return {
+    save: () => ({ ...save(), limit }),
+    open(id) {
+      draw(id);
+      const target = list.querySelector('[data-findings~="' + id + '"]');
+      if (!target) return;
+      target.tabIndex = -1;
+      target.classList.add("prompt-target");
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: "center" });
+    },
+  };
 }

@@ -462,9 +462,119 @@ function watchFixture(root, repository) {
       },
     ];
     write("hook-files.html");
+    const [first, secondTurn] = frame.review.prompts.turns;
+    {
+      // The second sensitive path replaced #11 in a grouped alert. Both
+      // original samples have left replay. The outside path is still in it.
+      const saved = frame.review;
+      const older = {
+        finding: 11,
+        sample: 0,
+        observation: 77,
+        at: at - 10000,
+        kind: "sensitive",
+        resource: "/demo/.env",
+        chain: cmd.chain,
+        basis: "process",
+        reason: { name: "Read", exact: true, at: at - 11234, kind: "recent" },
+        high: true,
+        hint: "Environment file",
+      };
+      const current = {
+        ...older,
+        finding: 12,
+        observation: 78,
+        at: at - 4000,
+        resource: "/demo/.env.local",
+        reason: { ...older.reason, at: at - 4500 },
+      };
+      const outside = {
+        ...current,
+        finding: 13,
+        observation: 79,
+        at,
+        kind: "outside",
+        resource: "/other/" + "x".repeat(96) + "/controller.rs",
+        high: false,
+        hint: undefined,
+      };
+      const evidence = [outside, current];
+      frame.review = {
+        ...saved,
+        replay: {
+          total: 79,
+          events: [
+            {
+              ...file,
+              id: 79,
+              at,
+              kind: "outside",
+              resource: outside.resource,
+            },
+          ],
+        },
+        alerts: {
+          ...saved.alerts,
+          items: evidence.map((row) => ({
+            ...repeat,
+            task: undefined,
+            id: row.finding,
+            kind: row.kind,
+            at: row.at,
+            last: row.at,
+            high: row.high,
+            count: row === current ? 2 : 1,
+            samples:
+              row === current ? [row.resource, older.resource] : [row.resource],
+          })),
+        },
+        prompts: {
+          mode: "preview",
+          unmatched: 0,
+          turns: [
+            {
+              ...first,
+              ended: at - 8000,
+              preview: "Read-only review. Inspect the stylesheet.",
+              tools: [
+                { ...tool, at: older.reason.at },
+                { ...tool, name: "Write", at: at - 9000 },
+              ],
+              links: [],
+              audit: [older],
+            },
+            {
+              ...first,
+              number: 2,
+              at: at - 6000,
+              preview: "Check theme.css",
+              tools: [{ ...tool, at: current.reason.at }],
+              links: [[79, "process"]],
+              audit: evidence,
+              alert_links: evidence.map((row) => [
+                row.finding,
+                row.sample,
+                row.observation,
+                row.basis,
+              ]),
+              alert_reasons: { 78: current.reason, 79: outside.reason },
+            },
+            {
+              ...secondTurn,
+              number: 3,
+              missing_submit: true,
+              redacted: false,
+              preview: null,
+              tools: [{ ...tool, at }],
+            },
+          ],
+        },
+      };
+      write("prompt-audit.html");
+      frame.review = saved;
+    }
     // Synthetic turns with no preview, with mixed duplicate evidence and
     // with an observation already outside the retained window.
-    const [first, secondTurn] = frame.review.prompts.turns;
     frame.review.prompts.turns = [
       {
         ...first,
@@ -1093,7 +1203,7 @@ async function checkViews(page, open) {
 async function checkSessions(page, open) {
   await open("turn-highlights.html");
   await language(page, "en");
-  await view(page, "sessions");
+  await view(page, "prompts");
   const turns = page.locator("#prompts details");
   const first = turns.first();
   assert.match(await first.innerText(), /Prompt text not saved/);
@@ -1196,8 +1306,13 @@ async function checkSessions(page, open) {
   );
   await open("prompts.html");
   await language(page, "en");
-  await view(page, "sessions");
+  await view(page, "prompts");
   const panel = page.locator("#prompts");
+  await panel.locator('.audit-tabs [data-filter="deviations"]').click();
+  assert.equal(await panel.locator("details[data-turn]:visible").count(), 1);
+  await panel.locator('.audit-tabs [data-filter="alerts"]').click();
+  assert.equal(await panel.locator("details[data-turn]:visible").count(), 0);
+  await panel.locator('.audit-tabs [data-filter="all"]').click();
   const highlight = panel.locator("summary .turn-highlight");
   assert.equal(await highlight.count(), 1);
   assert.equal(await highlight.locator("button").count(), 1);
@@ -1251,7 +1366,7 @@ async function checkSessions(page, open) {
   assert.equal(await panel.locator(".prompt-step:visible").count(), 3);
   await panel.locator(".prompt-filter").click();
   await language(page, "zh-CN");
-  assert.match(await panel.innerText(), /相关性较低/);
+  assert.match(await panel.innerText(), /核对任务范围/);
   assert.match(await panel.innerText(), /核对敏感路径/);
   assert.match(await panel.innerText(), /仅时间接近/);
   assert.match(await highlight.innerText(), /30 秒/);
@@ -1338,8 +1453,11 @@ async function checkPromptCandidates(page, open) {
   const selected = timeline.locator("details[open] summary.prompt-selected");
   assert.equal(await selected.getAttribute("data-observation"), "turn-3");
   assert.match(await selected.innerText(), /Run tests/);
+  const partial = timeline.locator('.audit-tabs [data-filter="unassigned"]');
+  await partial.click();
   assert.match(await timeline.innerText(), /prompt submission/i);
   await language(page, "zh-CN");
+  await partial.click();
   assert.match(await timeline.innerText(), /未收到.*提示词/);
   await view(page, "alerts");
   assert.match(await linked.innerText(), /同进程候选/);
@@ -1371,6 +1489,118 @@ async function checkPromptCandidates(page, open) {
   for (const panel of [linked, timeline]) {
     assert.match(await panel.textContent(), /hook events/i);
     assert.match(await panel.textContent(), /prompt submission/i);
+  }
+}
+
+async function checkPromptAudit(page, open) {
+  const panel = page.locator("#prompts");
+  const tab = (name) => panel.locator(`.audit-tabs [data-filter="${name}"]`);
+  const turn = (id) => panel.locator(`details[data-turn="${id}"]`);
+  const first = turn(1);
+  const second = turn(2);
+  const older = first.locator('.prompt-step[data-observation="77"]');
+  const current = second.locator('.prompt-step[data-observation="78"]');
+  const outside = second.locator('.prompt-step[data-observation="79"]');
+  for (const lang of ["en", "zh-CN"]) {
+    const zh = lang === "zh-CN";
+    await open("prompt-audit.html");
+    await language(page, lang);
+    const nav = page.locator('#sections [data-page="prompts"]');
+    assert.equal(await nav.innerText(), zh ? "提示词审计" : "Prompt audit");
+    const shortcut = page.locator('#overview-links [href="#prompts"]');
+    assert.match(await shortcut.innerText(), zh ? /2 条提示词/ : /2 prompts/);
+    await shortcut.click();
+    assert.equal(await nav.getAttribute("aria-current"), "page");
+    assert(await panel.isVisible());
+    assert(await page.locator("#sessions").isHidden());
+    assert(await turn(3).isHidden());
+    for (const [row, count] of [
+      [first, /1/],
+      [second, /2/],
+    ]) {
+      const summary = row.locator("summary");
+      assert.match(
+        await summary.locator(".audit-alert-count").innerText(),
+        count,
+      );
+      assert.match(
+        await summary.locator(".audit-deviation-count").innerText(),
+        /1/,
+      );
+    }
+    await tab("unassigned").click();
+    // Live monitors reload the whole document when no turn is open.
+    await page.reload();
+    assert.equal(await tab("unassigned").getAttribute("aria-pressed"), "true");
+    assert(await first.isHidden());
+    assert(await second.isHidden());
+    assert(await turn(3).isVisible());
+    assert.match(
+      await turn(3).innerText(),
+      zh ? /未收到.*提示词/ : /prompt submission/i,
+    );
+    assert.equal(
+      await turn(3)
+        .locator(".audit-alert-count, .audit-deviation-count")
+        .count(),
+      0,
+    );
+    for (const name of ["alerts", "deviations", "all"]) {
+      await tab(name).click();
+      assert(await first.isVisible());
+      assert(await second.isVisible());
+      assert(await turn(3).isHidden());
+    }
+
+    await first.locator("summary").click();
+    assert.match(
+      await first.locator(".audit-deviation").innerText(),
+      zh ? /核对编辑请求/ : /Check edit request/,
+    );
+    assert.match(await older.locator(".audit-finding").innerText(), /#11\b/);
+    assert.match(await older.innerText(), /\/demo\/\.env\b/);
+    assert.doesNotMatch(await first.innerText(), /\.env\.local/);
+    assert.equal(await older.locator(".audit-open-alert").count(), 0);
+    const reason = older.locator(".audit-reason");
+    assert(await reason.isHidden());
+    await older.locator("button.audit-proof").click();
+    assert(await reason.isVisible());
+    assert.match(
+      await reason.innerText(),
+      zh ? /Read.*轮次 ID.*1\.2 秒/ : /Read.*same turn ID.*1\.2s/,
+    );
+
+    await second.locator("summary").click();
+    assert.equal(await outside.count(), 1);
+    assert.match(
+      await outside.locator(".audit-deviation").innerText(),
+      zh ? /核对任务范围/ : /Check task scope/,
+    );
+    assert.match(await current.locator(".audit-finding").innerText(), /#12\b/);
+    await page.setViewportSize({ width: 375, height: 844 });
+    assert(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth + 1,
+      ),
+      lang + " prompt audit",
+    );
+    await page.setViewportSize({ width: 1280, height: 960 });
+    await current.locator(".audit-open-alert").click();
+    const target = page.locator(".alert-card.prompt-target");
+    assert(await target.isVisible());
+    assert.match(await target.innerText(), /\.env\.local/);
+    assert.match(
+      await target.locator(".alert-prompt").innerText(),
+      /Check theme.css/,
+    );
+    await target
+      .getByRole("button", { name: zh ? /定位到证据/ : /View evidence/ })
+      .click();
+    assert(await current.isVisible());
+    assert.equal(
+      await panel.locator(".prompt-selected").getAttribute("data-observation"),
+      "78",
+    );
   }
 }
 
@@ -2053,6 +2283,7 @@ async function main() {
     await checkViews(page, open);
     await checkSessions(page, open);
     await checkPromptCandidates(page, open);
+    await checkPromptAudit(page, open);
     await checkRepetition(page, open);
     await open("audit.html");
     await checkAudit(page);

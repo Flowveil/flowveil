@@ -17,7 +17,7 @@ on activity the operating system observed.
 | Question | Where to look |
 | --- | --- |
 | What did I ask when this happened? | Each card in **Alerts** shows the [prompt preview](docs/cli.md#task-relevance) and how it was linked. If the trigger is unclear, review candidate prompts from the same process or see why no preview is available. |
-| Which prompt requested this tool? | Choose **Connect Codex** or set up Claude Code in [Prompt timeline](docs/cli.md#prompt-timeline). In Sessions, choose **View evidence** under a prompt to see the step behind its highlight. |
+| Which prompt requested this tool? | Choose **Connect Codex** or set up Claude Code in [Prompt timeline](docs/cli.md#prompt-timeline). In [Prompt audit](docs/cli.md#prompt-audit), choose **View evidence** under a prompt to see the step behind its highlight. |
 | Did a task reach outside its project? | Choose **Start task…** in the macOS menu, select a folder and review newly observed open files by agent. |
 | What if a file was opened between samples? | [Prompt timeline](docs/cli.md#prompt-timeline) shows supported tools’ target paths and whether a matching file appeared in an OS sample. |
 | Which activity deserves a closer look? | Open Alerts for a reason, the observations behind it and a suggested check. |
@@ -133,9 +133,16 @@ covers all monitored agents during that interval, so concurrent work can
 appear together. It stays on your Mac and requires no model calls.
 
 The local dashboard opens on **Overview** with highlights from the current
-monitor day. Switch between **Sessions**, **Activity**, **Files**, **Network**,
-**Resources**, **Alerts** and **Settings** from the same offline report.
+monitor day. Switch between **Prompt audit**, **Sessions**, **Activity**,
+**Files**, **Network**, **Resources**, **Alerts** and **Settings** from the same offline report.
 Choose **All activity** in the task summary to see older retained groups.
+
+**Review one prompt at a time.** In [Prompt audit](docs/cli.md#prompt-audit),
+open **With alerts** to see which steps triggered a warning in each turn.
+Even when Alerts groups repeated warnings, each turn keeps its own evidence.
+Choose **Why linked** to check the match. With previews enabled, **Possible
+deviations** highlights actions worth checking against your instructions.
+These checks run locally without a model.
 
 **Follow a task across processes.** Open **Sessions** for a timeline
 of observed programs, open files, workspace changes, connections and alerts.

@@ -301,6 +301,8 @@ pub fn send(output: &std::path::Path, agent: Agent) -> Result<()> {
 
 const RECENT_MS: i64 = 10_000;
 const CONTEXT_MS: i64 = 900_000;
+const AUDIT_PER_TURN: usize = 64;
+const AUDIT_TOTAL: usize = 256;
 
 #[derive(Serialize)]
 struct Tool {
@@ -333,6 +335,11 @@ struct Turn {
     // The request that qualified this turn for each pinned observation.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     alert_reasons: BTreeMap<u64, ToolReason>,
+    // Unlike pins to current cards, these survive regrouping and replay eviction.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    audit: Vec<Audit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audit_dropped: Option<u64>,
     // Concurrent turns are context only. Never enter them in the replay links.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     alert_contexts: Vec<(u64, usize, bool)>,
@@ -358,12 +365,41 @@ struct ToolReason {
     kind: &'static str,
 }
 
+#[derive(Serialize)]
+struct Audit {
+    finding: u64,
+    sample: usize,
+    observation: u64,
+    at: i64,
+    kind: &'static str,
+    resource: String,
+    chain: activity::Lineage,
+    basis: &'static str,
+    reason: ToolReason,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hint: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    boundary: Option<&'static str>,
+    high: bool,
+}
+
+impl Audit {
+    fn order(&self) -> (u64, u64) {
+        (self.observation, self.finding)
+    }
+}
+
 enum Association {
     Link(u64, &'static str, ToolReason),
     Context { numbers: Vec<u64>, baseline: bool },
 }
 
 impl Turn {
+    fn discard_oldest(&mut self) {
+        self.audit.pop();
+        *self.audit_dropped.get_or_insert(0) += 1;
+    }
+
     fn same_process(&self, root: u32, owner: &Process) -> bool {
         self.process
             .as_ref()
@@ -519,6 +555,8 @@ impl Timeline {
                 links: VecDeque::new(),
                 alert_links: Vec::new(),
                 alert_reasons: BTreeMap::new(),
+                audit: Vec::new(),
+                audit_dropped: None,
                 alert_contexts: Vec::new(),
                 session: e.session.clone(),
                 key: e.turn.clone(),
@@ -695,6 +733,52 @@ impl Timeline {
             turn.alert_reasons
                 .retain(|id, _| turn.alert_links.iter().any(|link| link.2 == *id));
             turn.alert_contexts.retain(|link| ids.contains(&link.0));
+        }
+    }
+
+    pub fn audit(
+        &mut self,
+        finding: u64,
+        sample: usize,
+        kind: &'static str,
+        high: bool,
+        event: &replay::Event,
+    ) {
+        let Some(Association::Link(number, basis, reason)) = self.recent.get(&event.id) else {
+            return;
+        };
+        let Some(turn) = self.turns.iter_mut().find(|t| t.number == *number) else {
+            return;
+        };
+        // A linked finding can refer back to an older file in a different turn.
+        // Preserve the order and evidence of each observation independently.
+        let row = Audit {
+            finding,
+            sample,
+            observation: event.id,
+            at: event.at,
+            kind,
+            resource: event.resource.clone(),
+            chain: event.chain.clone(),
+            basis,
+            reason: reason.clone(),
+            hint: event.hint,
+            boundary: event.boundary,
+            high,
+        };
+        let index = turn.audit.partition_point(|a| a.order() > row.order());
+        turn.audit.insert(index, row);
+        if turn.audit.len() > AUDIT_PER_TURN {
+            turn.discard_oldest();
+        } else if self.turns.iter().map(|t| t.audit.len()).sum::<usize>() > AUDIT_TOTAL {
+            if let Some(oldest) = self
+                .turns
+                .iter_mut()
+                .filter(|t| !t.audit.is_empty())
+                .min_by_key(|t| t.audit.last().map(Audit::order))
+            {
+                oldest.discard_oldest();
+            }
         }
     }
 
@@ -951,6 +1035,90 @@ mod tests {
     }
 
     #[test]
+    fn audit_separates_targets_before_same_sample_grouping() {
+        let workspace = tempfile::tempdir().unwrap();
+        let mut tracker =
+            review::Tracker::new(vec![workspace.path().into()], None, vec![]).unwrap();
+        let targets = BTreeSet::from([owner().executable]);
+        tracker.observe(&source(), &targets, 1, None);
+        tracker.view.task = Some(scope::Task::new("/other".into(), 1));
+        let tl = &mut tracker.view.prompts;
+        tl.set(Mode::Preview);
+        let mut files = source();
+        for key in ["A", "B"] {
+            let path = format!("/outside/{key}");
+            files.files.insert((7, path.clone()));
+            tl.ingest(event("UserPromptSubmit", Some(key)), &source(), 2, None);
+            tl.ingest(
+                event("PreToolUse", Some(key)),
+                &source(),
+                3,
+                Some(Target {
+                    path,
+                    sensitive: false,
+                    observation: None,
+                }),
+            );
+        }
+        files.files.insert((7, "/outside/unknown".into()));
+        tracker.observe(&files, &targets, 4, Some(&source()));
+        let data = report(&tracker);
+        assert_eq!(data["alerts"]["items"][0]["count"], 3);
+        for (index, key, id) in [(1, "A", 1), (0, "B", 2)] {
+            let turn = &data["prompts"]["turns"][index];
+            assert_eq!(
+                turn["audit"],
+                json!([{
+                    "finding":id, "sample":0, "observation":id, "at":4, "kind":"outside",
+                    "resource":format!("/outside/{key}"), "chain":[["claude",7]],
+                    "basis":"process", "reason":{"at":3,"name":"Read","exact":true,"kind":"target"},
+                    "boundary":"outside", "high":false
+                }])
+            );
+            assert!(turn.get("alert_links").is_none());
+            assert_eq!(turn["alert_contexts"], json!([[3, 0, false]]));
+        }
+    }
+
+    #[test]
+    fn audit_counts_rows_evicted_per_turn_and_across_turns() {
+        let mut tracker = review::Tracker::new(vec![], None, vec!["/protected".into()]).unwrap();
+        let targets = BTreeSet::from([owner().executable]);
+        let mut previous = source();
+        tracker.observe(&previous, &targets, 0, None);
+        for i in 0..=AUDIT_TOTAL / AUDIT_PER_TURN {
+            let key = i.to_string();
+            let at = 1 + 3 * i as i64;
+            prompt(&mut tracker, &key, at);
+            let mut next = source();
+            next.files
+                .extend((0..=AUDIT_PER_TURN).map(|j| (7, format!("/protected/{i}/{j:03}"))));
+            tracker.observe(&next, &targets, at + 1, Some(&previous));
+            tracker
+                .view
+                .prompts
+                .ingest(event("Stop", Some(&key)), &next, at + 2, None);
+            previous = next;
+        }
+        let turns = &tracker.view.prompts.turns;
+        assert_eq!(
+            turns.iter().map(|t| t.audit.len()).sum::<usize>(),
+            AUDIT_TOTAL
+        );
+        let oldest = turns.back().unwrap();
+        assert!(oldest.audit.is_empty());
+        assert_eq!(oldest.audit_dropped, Some(AUDIT_PER_TURN as u64 + 1));
+        for turn in turns.iter().take(turns.len() - 1) {
+            assert_eq!(turn.audit.len(), AUDIT_PER_TURN);
+            assert_eq!(turn.audit_dropped, Some(1));
+            assert!(turn
+                .audit
+                .windows(2)
+                .all(|w| w[0].observation > w[1].observation));
+        }
+    }
+
+    #[test]
     fn alert_links_survive_timeline_and_replay_eviction_then_follow_merged_findings() {
         let targets = BTreeSet::from([owner().executable]);
         let mut tracker = review::Tracker::new(vec![], None, vec![]).unwrap();
@@ -972,6 +1140,10 @@ mod tests {
         );
         let expected = json!([[1, 0, 1, "process"]]);
         assert_eq!(data["prompts"]["turns"][0]["alert_links"], expected);
+        let original = &data["prompts"]["turns"][0]["audit"];
+        assert_eq!(original[0]["finding"], 1);
+        assert_eq!(original[0]["resource"], "/work/.env");
+        assert!(original[0]["hint"].is_string());
 
         let mut busy = source();
         busy.files
@@ -996,12 +1168,19 @@ mod tests {
             json!([[2, 0, 582, "process"]])
         );
         assert!(data["prompts"]["turns"][1].get("alert_links").is_none());
+        assert_eq!(data["prompts"]["turns"][1]["audit"], *original);
+        let recent = &data["prompts"]["turns"][0]["audit"];
+        assert_eq!(recent.as_array().unwrap().len(), 1);
+        assert_eq!(recent[0]["resource"], "/work/.env.local");
         tracker.view.prompts.set(Mode::Off);
         assert_eq!(report(&tracker)["prompts"]["turns"], json!([]));
         prompt(&mut tracker, "C", 8);
         tracker.observe(&next, &targets, 9, Some(&next));
         assert!(report(&tracker)["prompts"]["turns"][0]
             .get("alert_links")
+            .is_none());
+        assert!(report(&tracker)["prompts"]["turns"][0]
+            .get("audit")
             .is_none());
     }
 
@@ -1040,6 +1219,15 @@ mod tests {
             .as_array()
             .unwrap()
             .contains(&json!([linked, 1, 2, "process"])));
+        for (i, sample, at, path) in [(1, 0, 3, "/work/.env"), (0, 1, 2016, "192.0.2.1:443")] {
+            let rows = turns[i]["audit"].as_array().unwrap();
+            assert_eq!(rows.len(), 2);
+            assert!(rows.iter().all(|r| r["at"] == at && r["resource"] == path));
+            let row = rows.iter().find(|r| r["finding"] == linked).unwrap();
+            assert_eq!(row["kind"], "linked");
+            assert_eq!(row["sample"], sample);
+            assert_eq!(row["observation"], sample + 1);
+        }
     }
 
     #[test]
@@ -1099,6 +1287,7 @@ mod tests {
             assert_eq!(turns.len(), if baseline { 1 } else { 2 });
             for turn in turns {
                 assert_eq!(turn["alert_contexts"], json!([[1, 0, baseline]]));
+                assert!(turn.get("audit").is_none());
             }
             assert!(data["prompts"]["turns"]
                 .as_array()
@@ -1136,6 +1325,7 @@ mod tests {
         }
         let data = report(&tracker);
         assert_eq!(data["alerts"]["items"][0]["kind"], "repeat");
+        assert_eq!(data["prompts"]["turns"][0]["audit"][0]["kind"], "repeat");
         assert_eq!(
             data["prompts"]["turns"][0]["alert_links"],
             json!([[1, 0, 6, "process"]])

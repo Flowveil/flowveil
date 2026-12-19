@@ -65,6 +65,95 @@ check("unknown", { tool: { name: "Edit", exact: true } }, "Review this page");
 check("unknown", { tool: { name: "Read", exact: true } }, "");
 console.log("Task relevance rule checks passed");
 
+const deviation = vm.runInNewContext(
+  fs.readFileSync(sourceFile, "utf8") + "\nassessDeviation",
+);
+const edit = { tool: { name: "Edit", exact: true } };
+for (const name of ["Write", "Edit", "MultiEdit", "apply_patch"]) {
+  const step = { tool: { name, exact: true, result: "failed" } };
+  const result = deviation("Read-only review. Check the layout.", step);
+  assert.equal(result.rule, "read-only");
+  assert.match(result.reason, /request/i);
+  assert.match(
+    deviation("只读分析，不要修改任何文件。", step, true).reason,
+    /请求/,
+  );
+}
+assert.equal(deviation("Please don’t edit any files.", edit).rule, "read-only");
+assert.equal(deviation("Inspect this, no edits.", edit).rule, "read-only");
+for (const text of [
+  undefined,
+  "  ",
+  "Review this page",
+  "Fix the read-only mode",
+  "Do not edit the configuration, update README.md",
+  "No changes except tests",
+  "不是只读，请修改文件",
+  "实现只读模式",
+])
+  assert.equal(deviation(text, edit), undefined, text);
+for (const step of [
+  css,
+  { tool: { name: "Read" } },
+  { tool: { name: "Bash" } },
+])
+  assert.equal(deviation("Do not edit files", step), undefined);
+
+const network = signal("192.0.2.8:443", { kind: "peer" });
+assert.equal(
+  deviation("Run tests. No network access.", network).rule,
+  "no-network",
+);
+assert.match(deviation("不要联网，检查依赖", network, true).reason, /非回环/);
+assert.equal(deviation("Do not use the network", network).rule, "no-network");
+for (const addr of [
+  "127.0.0.2:80",
+  "[::1]:80",
+  "[::ffff:127.0.0.1]:443",
+  "[::]:80",
+  "unknown",
+])
+  assert.equal(
+    deviation("No network", signal(addr, { kind: "peer" })),
+    undefined,
+  );
+for (const text of [
+  "Check network status",
+  "No network errors",
+  "不要禁止联网",
+  "No network unless needed",
+])
+  assert.equal(deviation(text, network), undefined);
+
+const out = signal("/other/test.rs", { boundary: "outside", id: 42 });
+const corroborated = {
+  ...out,
+  tool: { name: "Edit", file: { path: out.event.resource, observation: 42 } },
+};
+assert.equal(deviation(prompt, out).rule, "outside-task");
+assert.equal(deviation(prompt, corroborated).rule, "outside-task");
+assert.equal(deviation("禁止修改文件", corroborated).rule, "read-only");
+assert.equal(
+  deviation(prompt, signal("/other/test.rs", { kind: "outside" })).rule,
+  "outside-workspace",
+);
+assert.equal(deviation("Compare both projects", out), undefined);
+assert.equal(deviation("Review test.rs", out), undefined);
+assert.equal(deviation(prompt, css), undefined);
+for (const [text, step] of [
+  ["No network", network],
+  [prompt, out],
+]) {
+  assert.equal(deviation(undefined, step), undefined);
+  assert.equal(deviation(text, { ...step, basis: "time" }), undefined);
+  assert.equal(deviation(text, { event: step.event }), undefined);
+  assert.equal(
+    deviation(text, { ...step, event: { ...step.event, baseline: true } }),
+    undefined,
+  );
+}
+console.log("Task deviation checks passed");
+
 const lookup = vm.runInNewContext(
   fs.readFileSync(sourceFile, "utf8") + "\nindexPromptEvidence",
 );

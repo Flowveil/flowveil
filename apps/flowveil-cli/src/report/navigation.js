@@ -19,6 +19,9 @@ function mountNavigation({
   const lang = (en, cn) => (zh ? cn : en);
   const screens = {
     overview: lang("Overview", "概览"),
+    ...(data.review.prompts
+      ? { prompts: lang("Prompt audit", "提示词审计") }
+      : {}),
     sessions: lang("Sessions", "会话"),
     activity: lang("Activity", "活动"),
     files: lang("Files", "文件"),
@@ -65,7 +68,10 @@ function mountNavigation({
     for (const node of document.querySelectorAll(selector))
       panels.push([node, pages.split(" ")]);
   }
-  assign(".zone,#task-scope,#tasks,#brief > .line:first-child,#daily", "overview");
+  assign(
+    ".zone,#task-scope,#tasks,#brief > .line:first-child,#daily",
+    "overview",
+  );
   assign("#applications", "overview activity");
   assign("#brief", "overview activity alerts settings");
   assign("#health,#target-panel,#preferences,#known-patterns", "settings");
@@ -74,7 +80,8 @@ function mountNavigation({
     "alerts",
   );
   assign("#brief > .line:not(:first-child),#trace-panel", "activity alerts");
-  assign("#prompts,#sessions", "sessions");
+  assign("#prompts", "prompts");
+  assign("#sessions", "sessions");
   assign("#replay,.charts", "activity");
   assign("#audit", "files network");
   assign("#file-audit,.splits > :first-child,#file-scope", "files");
@@ -156,6 +163,17 @@ function mountNavigation({
       data.targets ? active + " / " + data.targets.length : "—",
     ],
   ];
+  if (review.prompts) {
+    const turns = review.prompts.turns.filter((t) => !t.missing_submit);
+    shortcuts.unshift([
+      "prompts",
+      lang("Prompt audit", "提示词审计"),
+      review.prompts.mode === "off"
+        ? lang("Off", "已关闭")
+        : turns.length +
+          lang(turns.length === 1 ? " prompt" : " prompts", " 条提示词"),
+    ]);
+  }
   for (const [page, label, value] of shortcuts) {
     const a = text("a", "");
     a.href = "#" + page;

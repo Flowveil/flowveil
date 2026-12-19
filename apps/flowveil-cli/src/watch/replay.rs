@@ -35,20 +35,20 @@ impl Window {
 }
 
 #[derive(Serialize)]
-struct Event {
+pub(super) struct Event {
     #[serde(skip_serializing_if = "Option::is_none")]
-    boundary: Option<&'static str>,
+    pub boundary: Option<&'static str>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     after_sensitive: bool,
-    id: u64,
+    pub id: u64,
     group: u64,
     task: u64,
-    at: i64,
+    pub at: i64,
     agent: String,
     kind: &'static str,
-    resource: String,
-    chain: activity::Lineage,
-    hint: Option<&'static str>,
+    pub resource: String,
+    pub chain: activity::Lineage,
+    pub hint: Option<&'static str>,
     baseline: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     family: Option<String>,
@@ -119,7 +119,7 @@ impl Log {
         resource: &str,
         kind: &str,
         task: Option<u64>,
-    ) -> Option<u64> {
+    ) -> Option<&Event> {
         let mut matches = self
             .events
             .iter()
@@ -129,9 +129,9 @@ impl Log {
             return None;
         }
         match kind {
-            "sensitive" if e.hint.is_some() => Some(e.id),
-            "repeat" if e.kind == "program" && task == Some(e.task) => Some(e.id),
-            "outside" | "peer" if e.kind == kind => Some(e.id),
+            "sensitive" if e.hint.is_some() => Some(e),
+            "repeat" if e.kind == "program" && task == Some(e.task) => Some(e),
+            "outside" | "peer" if e.kind == kind => Some(e),
             _ => None,
         }
     }

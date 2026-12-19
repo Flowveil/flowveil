@@ -218,6 +218,79 @@ function assessRelevance(preview, { event, tool, basis }, zh = false) {
   );
 }
 
+// Compare one linked step with the same visible preview used for relevance.
+// Match whole directives so a task like "Fix read-only mode" stays unflagged.
+function assessDeviation(preview, { event, tool, basis }, zh = false) {
+  if (!preview?.trim() || basis === "time" || event?.baseline) return;
+  if (event && basis !== "process") return;
+  const p = preview.toLowerCase().replace(/’/g, "'").trim();
+  const clauses = p
+    .split(/[，。；！：,;!:\n]|\.(?=\s|$)|\s+and\s+/)
+    .map((s) => s.trim().replace(/^(?:please\s+|请)/, ""));
+  const qualified =
+    /\b(?:unless|except|if)\b|除非|例外|可以|(?<!不)允许|如果/.test(p);
+  const readOnly = (s) =>
+    /^read[- ]only(?: (?:mode|review|audit|inspection))?$/.test(s) ||
+    /^no (?:file )?(?:edits?|writes?|changes?|modifications?|editing)$/.test(
+      s,
+    ) ||
+    /^(?:do not|don't|never) (?:make (?:any )?changes|(?:edit|modify|change|write(?: to)?)(?: (?:any )?(?:files?|code|anything))?)$/.test(
+      s,
+    ) ||
+    /^只读(?:模式|检查|分析|审查|查看|操作)?$/.test(s) ||
+    /^(?:不要|禁止|不得|勿|别|不允许|不)(?:改动?|修改|写入|编辑|更改)(?:任何)?(?:代码|文件|内容)?$/.test(
+      s,
+    );
+  if (
+    !qualified &&
+    /^(?:write|edit|multiedit|apply_patch)$/i.test(tool?.name) &&
+    clauses.some(readOnly)
+  )
+    return {
+      rule: "read-only",
+      label: zh ? "核对编辑请求" : "Check edit request",
+      reason: zh
+        ? "提示词要求只读，但工具请求修改文件。无法确认文件是否发生变化。"
+        : "The prompt asks for read-only work. An edit was requested. A file change is unconfirmed.",
+    };
+  if (!event) return;
+  const noNetwork = (s) =>
+    /^no (?:network|internet)(?: access| calls| requests| connections)?$/.test(
+      s,
+    ) ||
+    /^(?:do not|don't|never) (?:go online|(?:use|access|connect to) (?:the )?(?:network|internet))$/.test(
+      s,
+    ) ||
+    /^(?:不要|禁止|不得|勿|别|不允许|不)(?:联网|上网|访问网络|使用网络)$/.test(
+      s,
+    );
+  if (
+    !qualified &&
+    event.kind === "peer" &&
+    clauses.some(noNetwork) &&
+    // The sampler records numeric sockets. Exclude loopback and unspecified
+    // addresses, including IPv4 mapped into IPv6.
+    /^(?:\d{1,3}(?:\.\d{1,3}){3}|\[[\da-f:.]+\]):\d+$/i.test(event.resource) &&
+    !/^(?:(?:\[::ffff:)?(?:127\.|0\.0\.0\.0)|\[::1?\]|\[::ffff:(?:7f[\da-f]{2}:|0:0\]))/i.test(
+      event.resource,
+    )
+  )
+    return {
+      rule: "no-network",
+      label: zh ? "核对网络活动" : "Check network activity",
+      reason: zh
+        ? "提示词限制联网，关联进程树中采样到非回环 TCP 对端。无法确认是否由任务触发或传输了数据。"
+        : "The prompt restricts network access. A non-loopback TCP peer was sampled in the linked process tree. The trigger and any transfer are unknown.",
+    };
+  const scope = assessRelevance(preview, { event, basis }, zh);
+  if (scope.level === "weak")
+    return {
+      rule: scope.match,
+      label: zh ? "核对任务范围" : "Check task scope",
+      reason: scope.reason,
+    };
+}
+
 // Choose one existing step within this turn. Never assemble a story from
 // separate observations or infer an operation from an open descriptor.
 function promptHighlight(entries, zh = false) {
@@ -369,6 +442,19 @@ function indexPromptEvidence(review) {
   }
   for (const turn of review.prompts.turns) {
     for (const [id, basis] of turn.links) unique(turns, id, { turn, basis });
+    // Retained alert observations can outlive the 32-link window. Only
+    // restore a replay lookup when the observation itself is still present.
+    for (const a of turn.audit || []) {
+      const event = byId.get(a.observation);
+      if (
+        event &&
+        !event.baseline &&
+        turns.get(event.id)?.turn !== turn &&
+        key(event.at, event.chain, event.resource) ===
+          key(a.at, a.chain, a.resource)
+      )
+        unique(turns, event.id, { turn, basis: a.basis });
+    }
     // A paired tool can still be visible after its ID left the recent links.
     for (const tool of turn.tools || []) {
       const id = tool.file?.observation;
@@ -464,9 +550,14 @@ function missingPromptSubmission(l) {
 
 // Only the monitor knows which tool was eligible when it sampled the
 // event. A later request or return must never rewrite that explanation.
-function explainAlertLink({ turn, basis, event, id }, at, time, l) {
+function explainAlertLink(
+  { turn, basis, event, id, reason: retained },
+  at,
+  time,
+  l,
+) {
   const observation = event?.id ?? id;
-  const reason = turn.alert_reasons?.[observation];
+  const reason = retained || turn.alert_reasons?.[observation];
   const paired = turn.tools.find(
     (tool) => observation != null && tool.file?.observation === observation,
   );
@@ -732,10 +823,12 @@ function promptLookup(review, zh, text, time, openTurn, series) {
             ? l("Hook + OS sample", "Hook 与系统采样一致")
             : source(turn, basis, event?.id ?? id),
         );
+        const observation = event?.id ?? id;
         const visible =
-          event &&
-          (turn.links.some(([id]) => id === event.id) ||
-            turn.tools.some((tool) => tool.file?.observation === event.id));
+          turn.audit?.some((a) => a.observation === observation) ||
+          (event &&
+            (turn.links.some(([id]) => id === event.id) ||
+              turn.tools.some((tool) => tool.file?.observation === event.id)));
         const button = text(
           "button",
           visible
@@ -744,7 +837,7 @@ function promptLookup(review, zh, text, time, openTurn, series) {
           "quiet",
         );
         button.onclick = () =>
-          openTurn(visible ? event.id : "turn-" + turn.number);
+          openTurn(visible ? observation : "turn-" + turn.number);
         box.append(
           button,
           alertExplanation(
