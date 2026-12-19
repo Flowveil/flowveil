@@ -9,6 +9,7 @@ mod health;
 pub mod monitor;
 mod network;
 mod replay;
+mod resources;
 mod review;
 mod targets;
 mod trust;
@@ -321,6 +322,10 @@ impl Dashboard {
             &page,
             include_str!("report/watch.css"),
             concat!(
+                include_str!("report/navigation.js"),
+                "\n",
+                include_str!("report/resources.js"),
+                "\n",
                 include_str!("report/tasks.js"),
                 "\n",
                 include_str!("report/repetition.js"),

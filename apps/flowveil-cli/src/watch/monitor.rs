@@ -329,8 +329,12 @@ impl Worker {
             .map(|s| (&self.latest, s.at));
         let sample = next.sample(at, prior);
         if let Some(t) = &mut self.tracker {
-            if !next.partial && self.selected.status.iter().any(|s| !s.active) {
-                t.journal.missed(at);
+            if !next.partial {
+                t.journal.targets(
+                    at,
+                    &self.selected.status,
+                    self.health.resumed_from_sleep(at),
+                );
             }
             if let Some(audit) = &mut self.audit {
                 audit.observe(
@@ -474,11 +478,7 @@ impl Worker {
                 self.latest.current.len(),
                 self.selected.status.iter().filter(|s| s.active).count(),
                 self.targets.len(),
-                self.selected
-                    .status
-                    .iter()
-                    .filter(|s| s.issue.is_some())
-                    .count(),
+                self.selected.status.iter().filter(|s| s.warning()).count(),
                 self.targets.iter().cloned().collect::<Vec<_>>().join(", ")
             );
             if self.state == "Stopped" {

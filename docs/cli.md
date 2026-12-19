@@ -112,6 +112,48 @@ remain fixed for the lifetime of the monitor. To change them, stop the
 monitor and restart with a new output directory. Existing dashboards remain
 private files until you remove them.
 
+### Dashboard views
+
+The macOS background monitor keeps seven views in one local HTML file.
+The selected view persists across refreshes. Language switching preserves
+the view and filters. PID-only snapshots keep their chart navigation.
+
+| View | What to inspect |
+| --- | --- |
+| Overview | Current-day task highlights, sensitive matches and running applications |
+| Activity | Replay, trends, program filters, process chains and snapshot evidence |
+| Files | Workspace changes when enabled, open paths by type and recent files |
+| Network | Local listener matches and TCP peers by port |
+| Resources | Per-application CPU, resident memory, disk read and write rates |
+| Alerts | Repeated behavior, priority review and the behavior baseline |
+| Settings | Target status, monitor health, workspace scope and allowlist controls |
+
+Target paths, file patterns and workspace roots are set at startup. Managing
+exact trust rules requires a configured trust store.
+
+### Resource usage
+
+Select a metric in **Resources** and choose an application from the menu or
+table. Select its row again to return to the aggregate. The chart retains
+the latest 180 complete samples for up to 32 applications per sample. The
+table shows the latest complete sample and indicates how many processes had
+comparable counters. Historical snapshots without counters show no estimates.
+
+The monitor reads macOS process usage counters for each observed PID. Each
+process belongs to its nearest monitored ancestor. CPU time combines user
+and system time. A logical core at full utilization is 100%, so an
+application using more than one core can exceed 100%. Resident memory
+sums RSS and can count shared pages more than once. Disk rates use the
+kernel's physical I/O counters in bytes per second. They cannot establish
+which file was read or written.
+
+Rates require two consecutive readings for the same process instance and
+monitored application. A gap, process restart or counter reset breaks the
+comparison. A dash indicates no usable reading. If only some processes
+have readings, the displayed totals cover just those processes. Short-lived
+work between samples can be missed. These figures cover the process tree
+and cannot be assigned to an individual prompt.
+
 ### TCP connections
 
 The macOS background monitor groups established TCP peers in the last
@@ -159,9 +201,10 @@ private as it can contain absolute paths, timestamps and process names.
 
 ### Task summary
 
-Open **Task summary** on the macOS monitor dashboard. **Highlights** keeps
-the latest group per application label and recognized activity type, plus
-sensitive matches. If no type is recognized, it shows the latest group.
+Open **Task summary** in **Overview**. **Highlights** keeps the latest
+group per application label and activity type from the current monitoring
+day, plus sensitive matches. The latest observation stays visible even
+when its purpose is unknown. A new day starts a separate summary group.
 Use **All activity** for every retained group or **Sensitive paths** for
 matches only. Select an application to narrow the list.
 
@@ -180,7 +223,9 @@ and truncated chains stay within a single replay group. Older snapshots
 without task identifiers use replay groups. The dashboard analyzes the latest
 512 retained events, so the beginning of a group can be missing.
 
-Local rules use names in the observed process chain. A browser test requires
+Local rules recognize script runtimes, shells, file and archive tools, web
+clients, remote access and sync tools, package managers, compilers and
+test runners from observed process names. A browser test requires
 a headless browser below a recognized test runner in the same chain.
 Sensitive path matches take precedence. The summary cannot establish a
 prompt boundary, task outcome, file read or data transfer. No model call,
@@ -270,8 +315,13 @@ Select an hourly bar or use the hour menu for a breakdown. Hours use the
 collector’s local clock. Repeated hours share a bucket. Application rows
 combine identical display names and group additional names beyond 32 under
 **Other applications**. The observation window spans the first through
-last recorded samples or failures. Gaps and samples with unmatched targets
-limit coverage. Older reconstructed totals can lack attribution. The report
+last recorded samples or failures. Failed and partial samples are reported
+separately from resumes after sleep. A complete sample with an application
+waiting for launch or no longer running counts as idle. If a release or
+executable problem is also present, the sample counts under target issues
+instead. Earlier unmatched samples remain separate because their cause
+cannot be recovered. These counts represent samples, not distinct apps.
+Older reconstructed totals can lack attribution. The report
 separates them from hourly and application counts and labels lower bounds.
 
 Without `--daily-store`, summaries cover only the current run. Supply a
@@ -334,7 +384,7 @@ served over HTTP. Omit `--trust-store` to disable the listener and its rules.
 
 ### Monitor health
 
-Expand **Monitor health** for complete, partial and failed snapshot counts
+Open **Settings → Monitor health** for complete, partial and failed snapshot counts
 since startup, plus the latest 20 closed gaps and any current interruption.
 Continuity is the share of measured time between consecutive complete samples
 no more than seven seconds apart. The whole interval from the previous

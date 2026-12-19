@@ -10,6 +10,7 @@ const MAX_REVIEWS: usize = 100;
 pub(super) struct Review {
     activity: activity::Activity,
     replay: replay::Log,
+    usage: resources::Usage,
     pub listeners: network::Listeners,
     started: i64,
     workspaces: Vec<PathBuf>,
@@ -116,6 +117,7 @@ impl Tracker {
             view: Review {
                 activity: activity::Activity::default(),
                 replay: replay::Log::default(),
+                usage: resources::Usage::default(),
                 listeners: network::Listeners::default(),
                 started: chrono::Utc::now().timestamp_millis(),
                 workspaces: roots.into_iter().collect(),
@@ -246,6 +248,8 @@ impl Tracker {
                 entry.add("program", pid, &process.executable);
             }
         }
+        view.usage
+            .observe(at, previous.is_some(), snapshot, &owners, &self.ordinals);
         view.replay.observe(
             at,
             snapshot,

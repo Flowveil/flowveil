@@ -102,14 +102,23 @@ new matching processes and their children automatically. It does not install
 a login item. After logging back in, start a new monitor with a fresh output
 directory.
 
+The local dashboard opens on **Overview** with highlights from the current
+monitor day. Switch between **Activity**, **Files**, **Network**,
+**Resources**, **Alerts** and **Settings** from the same offline report.
+Choose **All activity** in the task summary to see older retained groups.
+
+**Find the busiest agent.** Under **Resources**, select CPU, resident
+memory, disk reads or disk writes to see a trend. Choose an application
+to isolate its monitored process tree. [How rates are calculated](docs/cli.md#resource-usage)
+
 **See what changed on disk.** Add `--audit-workspace` alongside
-`--workspace "$PWD"` at startup. Open **Workspace changes** to inspect
+`--workspace "$PWD"` at startup. Open **Files → Workspace changes** to inspect
 added, changed and removed files. Filter for sensitive paths or paths seen
 open in a monitored process. Flowveil compares metadata without reading
 file contents. Changes made by you or other programs can also appear.
 [Scope and comparison limits](docs/cli.md#workspace-changes)
 
-**Identify local TCP peers.** Open **TCP connections** to see which local
+**Identify local TCP peers.** Open **Network → TCP connections** to see which local
 program was listening on a sampled loopback address. Flowveil flags possible
 proxies by process name. The destination beyond a proxy stays unknown.
 
@@ -119,14 +128,14 @@ TCP peers appeared, then jump to the supporting observation in replay.
 Choose **All activity** to include groups whose purpose is unknown.
 [How task summaries work](docs/cli.md#task-summary)
 
-**Spot repeated work.** Open **Repeated activity** to see when the same
+**Spot repeated work.** Open **Alerts → Repeated activity** to see when the same
 parent process chain repeatedly launches a program. Expand a group to
 inspect timestamps, process IDs, open paths and TCP peers observed together.
 You can mark a batch as expected or mute repeats in this tab. Repetition
 alone cannot identify a failed request, an infinite loop or token usage.
 [How repeat detection works](docs/cli.md#repeated-activity)
 
-**Replay recent activity.** Open **Activity replay** to step through process,
+**Replay recent activity.** Open **Activity → Activity replay** to step through process,
 file and network changes, including familiar actions. Choose an application,
 play the timeline or expand **View evidence** to check the timestamps,
 process chain and resources behind each explanation. [How replay works](docs/cli.md#activity-replay)
@@ -140,8 +149,8 @@ Use **Print / PDF** for a copy of the selected day. Add
 `--daily-store captures/agent-days.json` to keep [seven days of local
 summaries](docs/cli.md#daily-activity-report) across monitor restarts.
 
-**Check target coverage.** The dashboard shows matched and configured
-targets separately. A software update can move an executable. For installs
+**Check target coverage.** Open **Settings** to distinguish idle apps,
+installation issues and sampling failures. A software update can move an executable. For installs
 with a `current` link to `releases/VERSION`, [opt into release tracking](docs/cli.md#background-monitor-on-macos)
 with `--follow-releases`. The default keeps each selected path fixed.
 

@@ -1,5 +1,6 @@
 // Licensed under the Apache License, Version 2.0.
 const zhCN = {
+  "Resumes after sleep": "休眠后恢复次数",
   "Task summary": "任务摘要",
   "Filter tasks by application": "按应用筛选任务",
   "Filter tasks by activity": "按活动筛选任务",
@@ -107,7 +108,10 @@ const zhCN = {
   "Partial samples": "部分采样",
   "Sensitive path matches": "敏感路径匹配",
   "Followed by TCP": "随后出现 TCP 对端",
-  "Missing targets": "目标未全部匹配",
+  "Samples with idle apps": "有应用未运行的采样次数",
+  "Samples with target issues": "目标配置异常的采样次数",
+  "Earlier unmatched samples (reason unknown)":
+    "旧版未全匹配的采样次数（原因未知）",
   "Other applications": "其他应用",
   "No activity recorded for this date.": "该日期没有采样记录。",
   "No complete samples.": "没有完整采样。",

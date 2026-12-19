@@ -114,6 +114,12 @@ impl Health {
         interrupted
     }
 
+    pub fn resumed_from_sleep(&self, at: i64) -> bool {
+        self.recent
+            .front()
+            .is_some_and(|gap| gap.to == at && gap.sleep_ms > 0)
+    }
+
     pub fn refresh(&mut self, at: i64) {
         if let Some(gap) = &mut self.open {
             gap.sleep_ms = slept(self.clocks, Clocks::now(), at.saturating_sub(gap.from));
@@ -153,6 +159,8 @@ mod tests {
         h.record(0, false, c(0, 0));
         assert!(!h.record(2000, false, c(2000, 2000)));
         assert!(h.record(64000, false, c(64000, 4000)));
+        assert!(h.resumed_from_sleep(64000));
+        assert!(!h.resumed_from_sleep(66000));
         assert_eq!(h.recent[0].reason, "System sleep");
         h.failure(65000);
         h.record(80000, false, c(80000, 10000));

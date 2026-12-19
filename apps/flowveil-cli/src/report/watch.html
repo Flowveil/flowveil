@@ -35,6 +35,7 @@
           <button type="button" lang="zh-CN" aria-label="简体中文">中文</button>
         </div>
       </header>
+      <div id="sections" hidden></div>
     </nav>
     <div class="zone">
       <div class="overview">
@@ -52,6 +53,7 @@
             </div>
           </div>
           {{activity}}
+          <div id="overview-links"></div>
         </section>
         <section class="metrics">
           <div>
@@ -74,6 +76,13 @@
       </div>
     </div>
     <main id="observations">
+      <div class="head" id="screen-head" hidden>
+        <h1 id="screen-title"></h1>
+        <div class="replay-actions"><small id="screen-note"></small><button id="screen-freeze" class="quiet"></button></div>
+      </div>
+      <section id="resources" hidden></section>
+      <section id="preferences" class="chart" hidden></section>
+      <p id="file-scope" hidden></p>
       <section id="tasks" hidden>
         <div class="head">
           <h2>Task summary</h2>

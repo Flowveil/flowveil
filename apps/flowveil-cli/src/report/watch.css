@@ -1795,3 +1795,324 @@ select {
     max-width: 100%;
   }
 }
+
+/* Navigation for the local multi-agent dashboard. */
+.page-off,
+#overview-links,
+.monitor-nav header > a:not(.brand),
+.monitor-view .activity-map {
+  display: none !important;
+}
+.monitor-nav {
+  background: #0e0e14;
+}
+.monitor-nav header {
+  height: 60px;
+}
+#sections {
+  display: flex;
+  gap: 24px;
+  width: min(1152px, 92%);
+  margin: auto;
+}
+#sections a {
+  font-size: 14px;
+  color: #acabbd;
+  padding: 9px 2px 12px;
+  border-bottom: 2px solid transparent;
+}
+#sections a:hover,
+#sections a[aria-current] {
+  color: #d4caff;
+  border-color: #a291ff;
+}
+.monitor-view .hero {
+  grid-template-columns: 1.5fr minmax(310px, 1fr);
+  gap: 5%;
+  padding: 26px 0;
+}
+.monitor-view .hero > div {
+  padding: 0;
+}
+.monitor-view .hero h1,
+#screen-title {
+  font-size: clamp(32px, 3.6vw, 46px);
+  margin: 10px 0;
+}
+#screen-head {
+  margin-top: 20px;
+}
+#screen-title {
+  font-size: 32px;
+}
+#screen-freeze {
+  font-size: 13px;
+  padding: 6px 12px;
+}
+.monitor-view #overview-links {
+  display: grid !important;
+  gap: 1px;
+  background: #383445;
+  border: 1px solid #383445;
+  border-radius: 14px;
+  overflow: hidden;
+}
+#overview-links a {
+  display: grid;
+  grid-template-columns: 1fr auto 14px;
+  align-items: center;
+  gap: 12px;
+  background: #15141f;
+  padding: 16px 18px;
+  color: #bcb8cf;
+  font-size: 13px;
+}
+#overview-links a:hover {
+  background: #211f30;
+}
+#overview-links b {
+  color: #edeafa;
+  font-size: 15px;
+  font-weight: 530;
+  font-variant-numeric: tabular-nums;
+}
+#overview-links a span:last-child {
+  color: #b7a6fc;
+}
+.monitor-view .metrics {
+  border-radius: 12px;
+  overflow: hidden;
+}
+.monitor-view .metrics div {
+  padding: 12px 20px;
+}
+.monitor-view .metrics b {
+  font-size: 26px;
+}
+.monitor-view .metrics div:last-child {
+  border: none;
+}
+.monitor-view .metrics small {
+  font-size: 11px;
+}
+.monitor-view #tasks,
+.monitor-view #replay,
+.monitor-view #breakdown,
+.monitor-view #evidence,
+.monitor-view #history {
+  scroll-margin-top: 16px;
+}
+.monitor-view[data-view="overview"] #brief {
+  background: #121219;
+  border-color: var(--line);
+}
+.monitor-view[data-view="settings"] #brief {
+  margin: 16px 0;
+}
+.monitor-view[data-view="settings"] #health {
+  border-bottom: none;
+  margin: 0;
+}
+.monitor-view[data-view="settings"] #target-panel {
+  border-top: none;
+}
+#preferences {
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+  overflow-wrap: anywhere;
+}
+#preferences code {
+  font: 13px/1.6 var(--mono);
+  color: #c4b5ff;
+  max-width: 100%;
+  min-width: 0;
+}
+#file-scope {
+  overflow-wrap: anywhere;
+}
+.monitor-view:not([data-view="activity"]) .splits {
+  grid-template-columns: 1fr;
+}
+.monitor-view[data-view="files"] #rows details:nth-child(2),
+.monitor-view[data-view="network"] #rows details:nth-child(1),
+.monitor-view[data-view="network"] #rows details:nth-child(4) {
+  display: none;
+}
+.monitor-view[data-view="files"] #audit:not(:has(#file-audit)) {
+  display: none;
+}
+#resources {
+  display: grid;
+  gap: 18px;
+}
+#resources .line {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+#resources h2 {
+  font-size: 18px;
+  overflow-wrap: anywhere;
+}
+#resources p,
+#resources small {
+  font-size: 13px;
+  color: #aaa8ba;
+}
+#resource-chart {
+  height: 274px;
+  width: 100%;
+  margin: 8px 0;
+}
+.resource-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.resource-stats button {
+  display: grid;
+  gap: 8px;
+  background: #14131c;
+  border: 1px solid #33313f;
+  border-top: 2px solid var(--metric);
+  border-radius: 10px;
+  box-shadow: none;
+  padding: 16px 18px;
+  justify-content: stretch;
+  text-align: left;
+  color: #bebccd;
+}
+.resource-stats button:is(:hover, [aria-pressed="true"]) {
+  background: #222031;
+  border-color: var(--metric);
+}
+.resource-stats b {
+  color: var(--metric);
+  font-size: clamp(18px, 2vw, 25px);
+  font-weight: 550;
+  letter-spacing: -0.45px;
+}
+.resource-table {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.resource-row {
+  display: grid;
+  width: 100%;
+  grid-template-columns: minmax(180px, 2fr) repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  text-align: right;
+  background: #111117;
+  align-items: center;
+  padding: 14px 18px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: #d7d6e2;
+  overflow-wrap: anywhere;
+  box-shadow: none;
+  border-radius: 0;
+}
+.resource-row > *:first-child {
+  text-align: left;
+  font-weight: 520;
+}
+.resource-row:first-child {
+  background: #1b1a25;
+  color: #afacbd;
+}
+button.resource-row {
+  border-top: 1px solid var(--line);
+}
+button.resource-row:is(:hover, [aria-pressed="true"]) {
+  background: #27233b;
+  color: #e5dcff;
+}
+#resources > * {
+  min-width: 0;
+}
+@media (max-width: 860px) {
+  #sections {
+    gap: 8px 14px;
+    justify-content: space-between;
+    flex-wrap: wrap;
+  }
+  #sections a {
+    font-size: 13px;
+  }
+  .monitor-view .hero {
+    grid-template-columns: 1fr;
+    gap: 18px;
+    height: auto;
+  }
+  .monitor-view .hero .cta {
+    flex-wrap: wrap;
+  }
+  #overview-links a {
+    padding: 10px 14px;
+  }
+  .resource-stats {
+    grid-template-columns: 1fr 1fr;
+  }
+  .resource-row:first-child {
+    display: none;
+  }
+  .resource-row {
+    grid-template-columns: 1fr 1fr;
+    text-align: left;
+    padding: 12px 14px;
+  }
+  .resource-row b {
+    grid-column: 1/-1;
+  }
+  .resource-row span:before {
+    content: attr(data-label);
+    display: block;
+    font-size: 11px;
+    color: var(--gray);
+  }
+}
+@media (max-width: 600px) {
+  #sections {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 0 4px;
+  }
+  #sections a {
+    text-align: center;
+    padding: 7px 0;
+    font-size: 12px;
+  }
+  .monitor-view .hero {
+    padding: 16px 0;
+  }
+  .monitor-view .hero h1 {
+    font-size: 32px;
+  }
+  .monitor-view .hero .cta {
+    margin-top: 14px;
+    gap: 8px;
+  }
+  .monitor-view .metrics div {
+    padding: 12px;
+  }
+  .resource-stats button {
+    padding: 11px;
+  }
+  .resource-stats b {
+    font-size: 17px;
+    overflow-wrap: anywhere;
+  }
+  #resource-chart {
+    height: 210px;
+  }
+  #resources {
+    gap: 12px;
+  }
+  #screen-head .replay-actions {
+    max-width: 100%;
+  }
+  #overview-links a {
+    gap: 6px;
+  }
+}

@@ -47,6 +47,15 @@ pub(super) struct Status {
     version: Option<String>,
 }
 
+impl Status {
+    pub fn warning(&self) -> bool {
+        !matches!(
+            self.issue,
+            None | Some("Waiting for launch" | "No longer running")
+        )
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Selection {
     pub paths: BTreeSet<String>,

@@ -181,7 +181,7 @@ mountViewer(({ zh, tr, previous }) => {
               ".",
       );
     }
-    if (d.gaps || d.recovered || d.missed)
+    if (d.gaps || d.recovered || d.issue_samples)
       advice.push(
         zh
           ? "观测范围有限，请结合采样情况解读。"
@@ -216,7 +216,16 @@ mountViewer(({ zh, tr, previous }) => {
       ],
       ["Partial samples", d.recovered ? known(d.partial) : num(d.partial)],
       ["Failed samples", d.recovered ? known(d.failed) : num(d.failed)],
-      ["Missing targets", known(d.missed)],
+      ...(d.wakeups ? [["Resumes after sleep", num(d.wakeups)]] : []),
+      ...(d.idle_samples === undefined
+        ? []
+        : [
+            ["Samples with idle apps", num(d.idle_samples)],
+            ["Samples with target issues", num(d.issue_samples)],
+          ]),
+      ...(d.missed
+        ? [["Earlier unmatched samples (reason unknown)", known(d.missed)]]
+        : []),
       ["Followed by TCP", known(d.linked)],
     ];
     observations.forEach(([k, v]) =>

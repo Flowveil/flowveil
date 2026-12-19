@@ -140,6 +140,8 @@ function watchFixture(root, repository) {
   const js = [
       "locale.js",
       "zh-CN.js",
+      "navigation.js",
+      "resources.js",
       "tasks.js",
       "repetition.js",
       "audit.js",
@@ -165,6 +167,79 @@ function watchFixture(root, repository) {
     );
   frame.daily = true;
   write("watch.html");
+  {
+    const previous = frame.review;
+    const example = (at, id, tool, kind = "program") => ({
+      id,
+      group: id,
+      task: id,
+      at,
+      kind,
+      agent: "Agent A",
+      resource: tool,
+      chain: [
+        ["agent", 101],
+        [tool, 110 + id],
+      ],
+    });
+    const events = [
+      example(at - 86400000, 1, "git-remote-https"),
+      example(at - 14000, 2, "python3.12"),
+      example(at - 12000, 3, "cp"),
+      example(at - 10000, 4, "curl"),
+      example(at - 8000, 5, "ssh"),
+      example(at - 6000, 6, "tar"),
+      example(at - 4000, 7, "Python"),
+      example(at - 2000, 8, "zsh"),
+      { ...example(at, 9, "agent", "peer"), resource: "127.0.0.1:7890" },
+    ];
+    const row = {
+      processes: 2,
+      measured: 2,
+      paired: 2,
+      cpu: 120,
+      rss: 1048576,
+      read: 1024,
+      written: 4096,
+    };
+    const usage = {
+      names: { 1: "Agent A", 2: "Agent B" },
+      points: series.map(({ at }, i) => ({
+        at,
+        continuous: i !== 0 && i !== 10,
+        apps: {
+          1: { ...row, paired: i === 10 ? 0 : 2 },
+          2: {
+            ...row,
+            measured: 0,
+            paired: 0,
+            cpu: 0,
+            rss: 0,
+            read: 0,
+            written: 0,
+          },
+        },
+      })),
+    };
+    frame.review = {
+      ...previous,
+      usage,
+      activity: { ...previous.activity, traces: [], matches: 0, linked: 0 },
+      replay: { total: events.length, events },
+    };
+    frame.targets = [
+      { name: "Agent A", active: true },
+      { name: "Agent B", active: false, issue: "Waiting for launch" },
+    ];
+    write("views.html");
+    frame.review = {
+      ...frame.review,
+      replay: { total: 1, events: events.slice(0, 1) },
+    };
+    write("yesterday.html");
+    frame.review = previous;
+    delete frame.targets;
+  }
   {
     const review = frame.review,
       events = [],
@@ -382,6 +457,9 @@ function watchFixture(root, repository) {
     failed: 0,
     gaps: true,
     missed: 1,
+    idle_samples: 3,
+    issue_samples: 0,
+    wakeups: 2,
     matches: 2,
     linked: 1,
     temp_or_cache: 1,
@@ -470,9 +548,101 @@ function watchFixture(root, repository) {
   write("coverage.html");
 }
 
+async function view(page, id) {
+  const link = page.locator('#sections [data-page="' + id + '"]');
+  await link.click();
+  assert.equal(await link.getAttribute("aria-current"), "page");
+}
+
+async function checkViews(page, open) {
+  await open("views.html");
+  await language(page, "en");
+  assert.equal(await page.locator("#sections a").count(), 7);
+  const tasks = page.locator("#task-list");
+  assert.match(await page.locator("#summary").innerText(), /TCP connection/);
+  assert.match(await tasks.innerText(), /Python/);
+  await page.locator("#task-more").click();
+  for (const phrase of [
+    "web request tool",
+    "remote access or sync tool",
+    "file or text utility",
+    "archive tool",
+    "ran a shell",
+    "language runtime",
+  ])
+    assert((await tasks.innerText()).includes(phrase), phrase);
+  assert.doesNotMatch(await tasks.innerText(), /HTTPS helper/);
+  await page.locator("#task-filter").selectOption("all");
+  await page.locator("#task-more").click();
+  assert.match(await tasks.innerText(), /HTTPS helper/);
+  await page.locator('#overview-links [href="#resources"]').click();
+  const stats = page.locator(".resource-stats");
+  assert.match(await stats.innerText(), /120.0%/);
+  assert.match(await stats.innerText(), /1.0 MiB/);
+  assert.match(await stats.innerText(), /4.0 KiB\/s/);
+  assert.match(
+    await page.locator("#resource-coverage").innerText(),
+    /Of 4 processes, 2/,
+  );
+  await page.locator("#resource-app").selectOption("2");
+  assert.deepEqual(await stats.locator("b").allTextContents(), [
+    "—",
+    "—",
+    "—",
+    "—",
+  ]);
+  await page.locator(".resource-row").nth(1).click();
+  await stats.locator("button").nth(3).click();
+  await page.waitForSelector("#resource-chart canvas");
+  await language(page, "zh-CN");
+  assert.match(
+    await page.locator("#resources h2").first().innerText(),
+    /Agent A · 磁盘写入/,
+  );
+  await page.reload();
+  assert.equal(await page.locator("#resource-app").inputValue(), "1");
+  assert.match(
+    await page.locator("#resources h2").first().innerText(),
+    /磁盘写入/,
+  );
+  await view(page, "settings");
+  assert.match(await page.locator("#target-note").innerText(), /未运行/);
+  assert.equal(await page.locator(".target-warning").count(), 0);
+  await page.locator("#preferences button").click();
+  assert(await page.locator("#rules").isVisible());
+  await page.keyboard.press("Escape");
+  await page.goBack();
+  await page.waitForSelector("#resource-chart canvas");
+  await language(page, "en");
+  await page.setViewportSize({ width: 375, height: 844 });
+  for (const id of [
+    "activity",
+    "files",
+    "network",
+    "resources",
+    "alerts",
+    "settings",
+    "overview",
+  ]) {
+    await view(page, id);
+    assert(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth + 1,
+      ),
+      id,
+    );
+  }
+  await page.setViewportSize({ width: 1280, height: 960 });
+  await open("yesterday.html");
+  assert.match(await tasks.innerText(), /No activity retained/);
+  await page.locator("#task-filter").selectOption("all");
+  assert.match(await tasks.innerText(), /HTTPS helper/);
+}
+
 async function checkRepetition(page, open) {
   await open("repetition.html");
   await language(page, "en");
+  await view(page, "alerts");
   const panel = page.locator("#repeats");
   const cards = page.locator(".repeat-card:visible");
   const curl = cards.filter({ hasText: "curl ×" });
@@ -495,6 +665,7 @@ async function checkRepetition(page, open) {
   await curl.getByText("Mark expected").click();
   assert.equal(await cards.count(), 1);
   await open("new-repetition.html");
+  await view(page, "alerts");
   await panel.locator(":scope > summary").click();
   assert.match(await curl.innerText(), /curl × 7/);
   await curl.getByText("Mute this pattern").click();
@@ -522,12 +693,14 @@ async function checkAudit(page) {
   await language(page, "en");
   const network = page.locator("#network-audit");
   const files = page.locator("#file-audit");
+  await view(page, "network");
   await network.locator("summary").click();
   const body = await network.innerText();
   assert.match(body, /ClashX · PID 233 · Possible proxy/);
   assert.match(body, /Old listener · PID 190 · Wildcard/);
   assert.match(body, /Listener unknown/);
   assert.match(body, /helper \(102\)/);
+  await view(page, "files");
   await files.locator(":scope > summary").click();
   const filter = page.locator("#change-filter");
   const rows = files.locator("details:visible");
@@ -545,7 +718,9 @@ async function checkAudit(page) {
   await language(page, "zh-CN");
   assert.equal(await filter.inputValue(), "5");
   assert.match(await rows.innerText(), /变更前/);
+  await view(page, "network");
   assert.match(await network.innerText(), /可能经过代理/);
+  await view(page, "files");
   const size = page.viewportSize();
   await page.setViewportSize({ width: 390, height: 844 });
   assert(
@@ -609,12 +784,14 @@ async function checkTasks(page) {
     await page.locator("#replay-events").innerText(),
     /chrome-headless-shell/,
   );
+  await view(page, "overview");
   await page.locator("#task-reset").click();
   assert.equal(await rows.count(), 3);
   assert.equal(await detail.count(), 0);
 }
 
 async function checkReplay(page) {
+  await view(page, "activity");
   const title = page.locator("#replay-detail h3");
   const filter = page.locator("#replay-filter");
   const info = page.locator("#replay-detail");
@@ -667,6 +844,7 @@ async function checkReplay(page) {
 }
 
 async function checkDaily(page) {
+  await view(page, "overview");
   await page.locator("#daily-link").click();
   await page.waitForSelector("#hours canvas");
   assert.match(await page.locator("#lead").innerText(), /16 new observations/);
@@ -677,6 +855,18 @@ async function checkDaily(page) {
   await page.locator("#today").click();
   assert.match(await page.locator("#lead").innerText(), /10 new observations/);
   assert.match(await page.locator("#advice").innerText(), /30 seconds/);
+  assert.match(
+    await page.locator("#coverage").innerText(),
+    /Samples with idle apps/,
+  );
+  assert.match(
+    await page.locator("#coverage").innerText(),
+    /Earlier unmatched samples/,
+  );
+  assert.match(
+    await page.locator("#coverage").innerText(),
+    /Resumes after sleep/,
+  );
   await page.locator("#hour").selectOption("12");
   await language(page, "zh-CN");
   assert.equal(await page.locator("#day").inputValue(), "2026-12-16");
@@ -705,6 +895,7 @@ async function checkCoverage(page) {
     await page.locator("#target-note").innerText(),
     /Other · Release changed/,
   );
+  await view(page, "settings");
   await page.locator("#target-panel summary").click();
   assert.match(
     await page.locator("#target-rows").innerText(),
@@ -723,6 +914,7 @@ async function checkCoverage(page) {
     await page.locator("#priorities .priority-2 b").innerText(),
     "6",
   );
+  await view(page, "alerts");
   const burst = page.locator("#findings .finding").filter({ hasText: "× 8" });
   await burst.locator("summary").click();
   assert.equal(await burst.locator("code").count(), 8);
@@ -798,6 +990,7 @@ async function checkWatchCharts(page) {
   await page.locator("#rules button").click();
   await page.reload();
   assert.equal(await page.locator("html").getAttribute("lang"), "zh-CN");
+  await view(page, "alerts");
   await page.locator('#chain-tabs [value="linked"]').click();
   assert.match(await page.locator("#trace-list").innerText(), /自定义敏感路径/);
   await language(page, "en");
@@ -825,10 +1018,12 @@ async function checkWatchCharts(page) {
   assert.match(await details.innerText(), /Configured sensitive path/);
   await page.locator("#close-traces").click();
   assert(await page.locator("#trace-panel").isHidden());
+  await view(page, "settings");
   await page.locator("#health summary").click();
   assert.match(await page.locator("#health").innerText(), /88.9% continuity/);
   assert.match(await page.locator("#health").innerText(), /Manual pause/);
   await page.locator("#health summary").click();
+  await view(page, "alerts");
   const findings = page.locator("#findings");
   assert.deepEqual(await page.locator("#priorities b").allTextContents(), [
     "1",
@@ -865,6 +1060,7 @@ async function checkWatchCharts(page) {
   assert.match(await findings.innerText(), /other\/base.txt/);
   await page.locator('#inbox [value="pending"]').click();
   assert.equal(await findings.locator(".finding").count(), 3);
+  await view(page, "activity");
   await page.locator("#mode").selectOption("appeared");
   assert.match(await page.locator("#readout").innerText(), /Files 1/);
   await page.locator("#period button").first().click();
@@ -1077,6 +1273,7 @@ async function main() {
     await open("watch.html");
     await checkWatchCharts(page);
     await checkDaily(page);
+    await checkViews(page, open);
     await checkRepetition(page, open);
     await open("audit.html");
     await checkAudit(page);

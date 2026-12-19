@@ -19,7 +19,15 @@ pub(super) struct Day {
     partial: u64,
     failed: u64,
     pub gaps: bool,
+    // Older days counted idle applications and errors together. Preserve
+    // these separately because they cannot be reclassified after the fact.
     missed: u64,
+    #[serde(default)]
+    idle_samples: u64,
+    #[serde(default)]
+    issue_samples: u64,
+    #[serde(default)]
+    wakeups: u64,
     #[serde(default)]
     temp_or_cache: u64,
     matches: u64,
@@ -91,6 +99,9 @@ impl Day {
             self.partial,
             self.failed,
             self.missed,
+            self.idle_samples,
+            self.issue_samples,
+            self.wakeups,
             self.matches,
             self.temp_or_cache,
             self.linked,
@@ -174,8 +185,14 @@ impl Journal {
         (day, hour)
     }
 
-    pub fn missed(&mut self, at: i64) {
-        self.day(at).0.missed += 1;
+    pub fn targets(&mut self, at: i64, statuses: &[targets::Status], woke: bool) {
+        let day = self.day(at).0;
+        day.wakeups += u64::from(woke);
+        if statuses.iter().any(targets::Status::warning) {
+            day.issue_samples += 1;
+        } else if statuses.iter().any(|s| !s.active) {
+            day.idle_samples += 1;
+        }
     }
 
     pub fn failure(&mut self, at: i64) {
@@ -283,10 +300,35 @@ mod tests {
         assert_eq!(y.hours[12], [1, 127, 1, 1]);
         assert_eq!(y.temp_or_cache, 2);
         j.failure(at(8) + 1000);
-        j.missed(at(8) + 2000);
+        let selection = targets::Selection::default().resolve(
+            &BTreeSet::from(["/bin/sh".into()]),
+            false,
+            &Processes::new(),
+        );
+        j.targets(at(8) + 2000, &selection.status, true);
         let (day, _) = j.sample(at(8) + 2000, false, false);
         assert!(day.gaps);
-        assert_eq!((day.samples, day.failed, day.missed), (2, 1, 1));
+        assert_eq!(
+            (
+                day.samples,
+                day.failed,
+                day.missed,
+                day.idle_samples,
+                day.issue_samples
+            ),
+            (2, 1, 0, 1, 0)
+        );
+        let broken = targets::Selection::default().resolve(
+            &BTreeSet::from(["/nonexistent/flowveil-test-target".into()]),
+            false,
+            &Processes::new(),
+        );
+        j.targets(at(8) + 3000, &broken.status, false);
+        let (day, _) = j.sample(at(8) + 3000, false, true);
+        assert_eq!(
+            (day.idle_samples, day.issue_samples, day.wakeups),
+            (1, 1, 1)
+        );
     }
 
     #[test]

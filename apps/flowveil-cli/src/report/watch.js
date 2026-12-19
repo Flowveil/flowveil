@@ -61,7 +61,10 @@ mountViewer(({ zh, tr, previous }) => {
   function targetCoverage(targets) {
     if (!targets?.length) return;
     const matched = targets.filter((t) => t.active).length;
-    const issues = targets.filter((t) => t.issue);
+    const warning = (t) =>
+      t.issue && !["Waiting for launch", "No longer running"].includes(t.issue);
+    const issues = targets.filter(warning);
+    const idleCount = targets.filter((t) => !t.active && !warning(t)).length;
     const count = matched + "/" + targets.length;
     const current = live && ["Sampling", "Waiting"].includes(data.state);
     set(
@@ -87,17 +90,34 @@ mountViewer(({ zh, tr, previous }) => {
       );
       $("target-note").classList.add("target-warning");
     } else {
-      set("target-note", count + tr(" targets matched"));
+      set(
+        "target-note",
+        count +
+          tr(" targets matched") +
+          (idleCount
+            ? zh
+              ? " · " + idleCount + " 个未运行"
+              : " · " + idleCount + " idle"
+            : ""),
+      );
     }
     for (const item of targets) {
       const row = text("div", "", "line");
-      const state = [item.active ? tr("Matched") : tr("Not matched")];
+      const state = [
+        item.active
+          ? tr("Matched")
+          : warning(item)
+            ? tr("Not matched")
+            : zh
+              ? "未运行"
+              : "Idle",
+      ];
       if (item.issue) state.push(tr(item.issue));
       if (item.following) state.push(tr("Following current"));
       if (item.version) state.push(item.version);
       row.append(
         text("b", item.name),
-        text("span", state.join(" · "), item.issue ? "target-warning" : ""),
+        text("span", state.join(" · "), warning(item) ? "target-warning" : ""),
       );
       $("target-rows").append(row);
     }
@@ -258,6 +278,7 @@ mountViewer(({ zh, tr, previous }) => {
         : tr("No comparison"),
     ),
   );
+  let pages;
   const charts = new Map();
   function draw(id, option, click) {
     const node = $(id);
@@ -288,7 +309,9 @@ mountViewer(({ zh, tr, previous }) => {
     return chart;
   }
   const resize = new ResizeObserver(() =>
-    charts.forEach((chart) => chart.resize()),
+    charts.forEach((chart) => {
+      if (chart.getDom().clientWidth) chart.resize();
+    }),
   );
   for (const id of ["trend", "bars", "types", "ports"]) resize.observe($(id));
 
@@ -310,6 +333,7 @@ mountViewer(({ zh, tr, previous }) => {
     const hide = enabled.map((yes, i) => (yes ? "" : i)).join("");
     // Store only public chart controls, never paths or process identities.
     return new URLSearchParams({
+      ...(pages ? { page: pages.current() } : {}),
       min: minutes,
       mode: mode.value,
       rank: rank.value,
@@ -865,6 +889,7 @@ mountViewer(({ zh, tr, previous }) => {
       const inspect = text("button", tr("View files and connections"), "quiet");
       inspect.onclick = () => {
         row.open = false;
+        pages?.go("activity");
         scope.value = String(index);
         updateScope();
         const sections = $("rows").children;
@@ -1894,6 +1919,7 @@ mountViewer(({ zh, tr, previous }) => {
       live,
     });
   const tasks = mountTasks({
+    openActivity: () => pages?.go("activity"),
     data,
     zh,
     tr,
@@ -1919,6 +1945,7 @@ mountViewer(({ zh, tr, previous }) => {
     }
     frozen = true;
     set("refresh", tr("Resume live"));
+    set("screen-freeze", tr("Resume live"));
     set("note", tr("View frozen · Collection continues independently"));
   };
   if (previous.frozen) $("refresh").onclick();
@@ -1926,20 +1953,47 @@ mountViewer(({ zh, tr, previous }) => {
     const details = document.querySelectorAll("details");
     for (const i of previous.expanded) if (details[i]) details[i].open = true;
   }
+  const resources =
+    data.review &&
+    mountResources({
+      data,
+      zh,
+      $,
+      text,
+      visible,
+      time,
+      draw,
+      previous: previous.resources,
+      resize,
+    });
+  pages = mountNavigation({
+    data,
+    zh,
+    $,
+    text,
+    set,
+    charts,
+    resources,
+    chartSettings,
+    previous: previous.page,
+    live,
+  });
+  const shown = (id) => $(id).getClientRects().length > 0;
   let timer;
   if (live || (data.state && remaining > 0))
     timer = setInterval(() => {
       if (
         !frozen &&
         !updating &&
-        $("trace-panel").hidden &&
-        $("replay-body").hidden &&
-        !tasks?.busy() &&
-        !selected &&
-        scope.value === "0" &&
-        !document.querySelector(
-          "dialog[open],details[open],.chart:hover,#trend:focus,select:focus",
-        ) &&
+        !shown("trace-panel") &&
+        !shown("replay-body") &&
+        !(shown("tasks") && tasks?.busy()) &&
+        !(shown("scope") && (selected || scope.value !== "0")) &&
+        !Array.from(
+          document.querySelectorAll(
+            "dialog[open],details[open],.chart:hover,#trend:focus,select:focus",
+          ),
+        ).some((el) => el.getClientRects().length) &&
         !window.getSelection().toString()
       )
         location.reload();
@@ -1950,6 +2004,8 @@ mountViewer(({ zh, tr, previous }) => {
     charts.forEach((chart) => chart.dispose());
     return {
       params: chartSettings(),
+      page: pages?.dispose(),
+      resources: resources?.state?.(),
       scope: scope.value,
       selection: selected,
       frozen,

@@ -108,6 +108,83 @@ function taskExplanation(items, lang, loopback) {
       "The process name does not identify the Git operation.",
       "仅凭进程名无法确定具体的 Git 操作。",
     );
+  // Select the deepest recognized tool. Process names never reveal arguments.
+  const tools = [
+    [
+      "http",
+      /^(curl|wget|httpie)$/,
+      "used a web request tool",
+      " 使用了网络请求工具",
+      "The tool may be making a request. Its URL, response and transfer status are unknown.",
+      "该程序可能正在发起请求，无法确认网址、响应或传输结果。",
+    ],
+    [
+      "ssh",
+      /^(ssh|scp|sftp|rsync)$/,
+      "used a remote access or sync tool",
+      " 使用了远程访问或同步工具",
+      "The tool name cannot confirm a transfer, remote command or destination.",
+      "仅凭工具名称无法确认文件传输、远程命令或目的地。",
+    ],
+    [
+      "archive",
+      /^(tar|gzip|gunzip|zip|unzip|7z|xz)$/,
+      "used an archive tool",
+      " 使用了压缩归档工具",
+      "The operation and its result are unknown.",
+      "无法确认具体操作和结果。",
+    ],
+    [
+      "file-tool",
+      /^(cp|mv|rm|mkdir|touch|cat|sed|awk|head|tail|find|rg|grep|sort|diff|wc|tee)$/,
+      "used a file or text utility",
+      " 使用了文件或文本处理工具",
+      "The tool may operate on a stream. Its name cannot establish that any file changed.",
+      "该工具也可处理输入流，不能仅凭名称确认文件变更。",
+    ],
+    [
+      "runtime",
+      /^(python(\d+(\.\d+)?)?|node|node_repl|deno|bun|ruby|perl|php)$/,
+      "ran a language runtime",
+      " 启动了脚本运行环境",
+      "This runtime can execute scripts or interactive commands. The code and its purpose are unknown.",
+      "运行环境可执行脚本或交互命令。无法确认代码内容和具体用途。",
+    ],
+    [
+      "packages",
+      /^(npm|pnpm|yarn|cargo|pip3?|brew)$/,
+      "used package or build tooling",
+      " 使用了包管理或构建工具",
+      "These tools can run scripts and manage dependencies. Installation is unconfirmed.",
+      "这些工具可运行脚本、管理依赖，无法确定是否安装了软件。",
+    ],
+    [
+      "shell",
+      /^(zsh|sh|bash|fish|dash)$/,
+      "ran a shell",
+      " 启动了命令行环境",
+      "A shell can launch other programs. No command text was collected.",
+      "命令行环境可以启动其他程序。未采集命令文本。",
+    ],
+  ];
+  for (const [kind, pattern, en, zh, why, reason] of tools) {
+    proof = find((names) => names.some((n) => pattern.test(n.toLowerCase())));
+    if (!proof) continue;
+    const tool = proof.chain
+      .map(([name]) => name)
+      .reverse()
+      .find((n) => pattern.test(n.toLowerCase()));
+    const info = result(
+      kind,
+      proof,
+      en + " · " + tool,
+      zh + " · " + tool,
+      why,
+      reason,
+    );
+    info.kind += "-" + tool;
+    return info;
+  }
   proof =
     items.find((e) => e.kind === "peer" && !loopback(e.resource)) ||
     items.find((e) => e.kind === "peer");
@@ -154,13 +231,15 @@ function mountTasks({
   loopback,
   replay,
   previous = {},
+  openActivity,
 }) {
   const log = data.review?.replay;
   if (!log) return;
   const lang = (en, cn) => (zh ? cn : en);
   const byTask = new Map();
+  const since = data.review.activity?.since || 0;
   for (const e of log.events) {
-    const key = e.task ?? e.group;
+    const key = (e.at >= since ? "current/" : "earlier/") + (e.task ?? e.group);
     if (!byTask.has(key)) byTask.set(key, []);
     byTask.get(key).push(e);
   }
@@ -244,6 +323,19 @@ function mountTasks({
       };
     })
     .sort((a, b) => b.last.at - a.last.at || b.last.id - a.last.id);
+  const newest = tasks.find((g) => g.last.at >= since);
+  if (
+    newest &&
+    data.state === "Sampling" &&
+    !data.review.incomplete &&
+    !data.review.unavailable &&
+    !data.review.activity?.traces?.length &&
+    (!data.remaining || Date.now() - data.at <= 12000)
+  ) {
+    $("summary").textContent = visible(
+      time(newest.last.at) + " · " + newest.title,
+    );
+  }
   const panel = $("tasks"),
     list = $("task-list"),
     app = $("task-app"),
@@ -321,7 +413,10 @@ function mountTasks({
       lang("Replay this observation ↓", "回放这条证据 ↓"),
       "quiet",
     );
-    jump.onclick = () => replay.inspect(g.proof.group);
+    jump.onclick = () => {
+      openActivity();
+      replay.inspect(g.proof.group);
+    };
     actions.append(jump);
     body.append(
       actions,
@@ -350,9 +445,9 @@ function mountTasks({
     if (filter.value === "sensitive")
       shown = all.filter((g) => g.kind === "sensitive");
     if (filter.value === "highlights") {
-      shown = all.filter((g) => {
+      const current = all.filter((g) => g.last.at >= since);
+      shown = current.filter((g) => {
         if (g.kind === "sensitive") return true;
-        if (["network", "files", "process"].includes(g.kind)) return false;
         const id = JSON.stringify([g.first.agent, g.kind]);
         if (seen.has(id)) return false;
         seen.add(id);
@@ -362,7 +457,11 @@ function mountTasks({
         (a, b) =>
           Number(b.kind === "sensitive") - Number(a.kind === "sensitive"),
       );
-      if (!shown.length) shown = all.slice(0, 1);
+      // Keep the newest observation visible even during a day of sensitive matches.
+      if (current.length && shown.indexOf(current[0]) >= limit) {
+        shown.splice(shown.indexOf(current[0]), 1);
+        shown.splice(limit - 1, 0, current[0]);
+      }
     }
     list.replaceChildren();
     for (const g of shown.slice(0, limit)) {
@@ -403,12 +502,17 @@ function mountTasks({
       list.append(
         text(
           "p",
-          tasks.length
-            ? lang("No matching observations.", "暂无匹配记录。")
-            : lang(
-                "Waiting for activity between complete samples.",
-                "等待两次完整采样之间出现新活动。",
-              ),
+          all.length && filter.value === "highlights"
+            ? lang(
+                "No activity retained for this day. Choose All activity to see earlier observations.",
+                "当天暂无保留的活动。切换到“全部活动”查看更早的记录。",
+              )
+            : tasks.length
+              ? lang("No matching observations.", "暂无匹配记录。")
+              : lang(
+                  "Waiting for activity between complete samples.",
+                  "等待两次完整采样之间出现新活动。",
+                ),
           "task-empty",
         ),
       );
@@ -422,10 +526,10 @@ function mountTasks({
     const intro =
       filter.value === "highlights" && all.length
         ? lang(
-            "Highlights show the latest recognized activities and sensitive matches. Choose All activity for all " +
+            "Highlights cover the report day. Choose All activity for all " +
               all.length +
               " groups. ",
-            "重点摘要显示各类活动的最近一组及敏感记录。切换到“全部活动”可查看 " +
+            "重点摘要只显示报告当天各类活动的最近记录和敏感记录。切换到“全部活动”可查看 " +
               all.length +
               " 组记录。",
           )
