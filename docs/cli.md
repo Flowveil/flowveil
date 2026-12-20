@@ -624,6 +624,45 @@ The JSON fields `unread` and `unread_high` include earlier groups.
 a missing or invalid source or a retention limit during restoration.
 `high_recent` covers the last ten minutes of the current run only.
 
+#### Alert feedback
+
+Use `--trust-store FILE` when starting the monitor or installing the menu
+app to enable feedback. Open **Alerts** on the live dashboard. On a current
+medium- or high-risk alert, expand
+**Did this fit your task?** and choose **Expected for this task** or
+**Confirmed abnormal**. Both mark that finding as read. It stays open
+until you review it. When a card contains several launch groups, judge
+each group separately. New evidence starts with no decision.
+
+Choose **Correct link** or **Wrong link** beside a visible, uniquely
+linked prompt. These choices leave the alert's read status and risk
+unchanged. A wrong link stays flagged beside the original evidence.
+File and connection prompts can be rated separately. Candidates, hidden
+prompts and replay-only matches have no feedback controls.
+
+You can change or undo a decision while the finding or link remains
+available. Undo keeps read marks. Only an explicit confirmation of
+[Always expected](#expected-launch-rules) creates a persistent launch
+rule. No feedback changes file exclusions or lowers the risk of sensitive
+activity.
+
+The top of **Alerts** shows the count behind each percentage. A dash
+means no one has rated that kind of evidence yet.
+
+| Metric | Numerator | Denominator |
+| --- | --- | --- |
+| False alert rate | Expected for this task | Alerts with a decision |
+| Confirmed alert rate | Confirmed abnormal | Alerts with a decision |
+| Prompt link accuracy | Correct links | Links rated correct or wrong |
+
+These figures describe the local sample you rated. Read marks, reviews,
+muting and saved rules do not count as votes. Each correction replaces
+the previous choice. The private report holds only IDs, choices and
+counts for feedback. The collector sends no prompts to a model. When
+evidence leaves the active list, its feedback still counts toward totals.
+Managed restarts with `--archive-previous` restore only the totals from
+the last report. Earlier reports are read-only for feedback.
+
 #### macOS notifications
 
 Desktop notifications default to off. Start with `--notify` or change the
@@ -776,12 +815,12 @@ changes collection, the review queue, replay or the allowlist.
 
 ### Expected launch rules
 
-With `--trust-store FILE`, choose **Remember as expected** on an eligible
-repeat alert. The rule moves matching ordinary repeats to **Expected** and
-leaves sampling, file exclusions and high-priority alerts unchanged. A
-retained sensitive path in the triggering session keeps the corresponding
-repeat alert out of this rule. Revoke rules in **Settings → Expected launch
-rules** or directly on an expected alert.
+With `--trust-store FILE`, choose **Always expected** on an eligible repeat
+alert and confirm the scope. The rule moves matching ordinary repeats to
+**Expected** and leaves sampling, file exclusions and high-priority alerts
+unchanged. A retained sensitive path in the triggering session keeps the
+corresponding repeat alert out of this rule. Revoke rules in **Settings →
+Expected launch rules** or directly on an expected alert.
 
 The fingerprint covers the ordered executable paths from monitored root
 to child. It ignores PIDs, arguments and start times, so the same tools

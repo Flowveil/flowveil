@@ -151,6 +151,7 @@ impl Finding {
 
 #[derive(Default, Serialize)]
 pub(super) struct Center {
+    pub feedback: feedback::Feedback,
     pub notifications: notify::Notifier,
     // Even an empty inbox identifies snapshots with persisted acknowledgements.
     pub inbox: Vec<inbox::Card>,
@@ -202,6 +203,7 @@ impl Center {
     }
 
     fn displace(&mut self, finding: Finding) {
+        self.feedback.retire(finding.id);
         if finding.id <= self.linked_through || finding.samples.is_empty() {
             return;
         }
@@ -306,6 +308,43 @@ impl Center {
             high += usize::from(card.high);
         }
         (total, high)
+    }
+
+    // A verdict acknowledges just this finding. Link reviews are independent:
+    // an incorrect prompt association says nothing about the underlying risk.
+    pub fn rate(&mut self, request: &str, prompts: &prompts::Timeline) -> bool {
+        let mut parts = request.split(' ');
+        let (Some(raw), Some(dimension), Some(value), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return false;
+        };
+        let Ok(id) = raw.parse::<u64>() else {
+            return false;
+        };
+        let Some(item) = self.items.iter_mut().find(|item| item.id == id) else {
+            return false;
+        };
+        if id.to_string() != raw || item.risk < Risk::Medium || item.expected {
+            return false;
+        }
+        if dimension != "verdict" {
+            let sample = match dimension {
+                "0" => 0,
+                "1" if item.kind == "linked" => 1,
+                _ => return false,
+            };
+            if !prompts.can_rate_link(id, sample) {
+                return false;
+            }
+        }
+        if !self.feedback.apply(id, dimension, value) {
+            return false;
+        }
+        if dimension == "verdict" && value != "clear" {
+            item.read = true;
+        }
+        true
     }
 
     // A stale browser tab can only acknowledge IDs from its own snapshot.
@@ -610,6 +649,42 @@ mod tests {
             assert_eq!(tracker.view.alerts.unread(), (usize::from(tick >= 6), 0));
         }
         assert_eq!(tracker.view.alerts.total, 2);
+    }
+
+    #[test]
+    fn feedback_rates_only_live_alerts_without_trusting_future_evidence() {
+        let mut c = Center::default();
+        let prompts = prompts::Timeline::default();
+        c.add(Finding::new(1, "sensitive", 1, "app"));
+        c.add(Finding::new(2, "outside", 1, "app"));
+        for bad in [
+            "1",
+            "1 verdict",
+            "1 verdict abnormal extra",
+            "1  verdict expected",
+            "01 verdict expected",
+            "+1 verdict expected",
+            "a1 verdict expected",
+            "1 verdict correct",
+            "2 verdict expected",
+            "3 verdict abnormal",
+            "1 0 wrong",
+            "1 1 correct",
+        ] {
+            assert!(!c.rate(bad, &prompts), "{bad}");
+        }
+        assert_eq!(c.unread().0, 1);
+        assert!(c.rate("1 verdict abnormal", &prompts));
+        assert!(c.rate("1 verdict clear", &prompts));
+        assert_eq!(c.unread().0, 0);
+        assert!(c.rate("1 verdict expected", &prompts));
+        assert!(!c.items[1].expected);
+        c.add(Finding::new(3, "sensitive", 1, "app"));
+        assert_eq!(c.unread().0, 1);
+        assert!(!c.rate("1 verdict clear", &prompts));
+        let f = serde_json::json!(c.feedback);
+        assert_eq!(f["entries"], serde_json::json!({}));
+        assert_eq!(f["totals"]["expected"], 1);
     }
 
     #[test]

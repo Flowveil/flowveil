@@ -165,8 +165,13 @@ of observed programs, open files, workspace changes, connections and alerts.
 Sessions are estimated from process branches. Their time spans cover the
 retained observations. [How sessions are grouped](docs/cli.md#estimated-sessions)
 
+**Tell Flowveil when it got an alert wrong.** In the live **Alerts** view,
+judge the action and its prompt link separately. You can flag a wrong prompt
+even when the action deserves attention. [Feedback](docs/cli.md#alert-feedback)
+stays on your machine. A one-time decision never silences future alerts.
+
 **Reduce repeat alerts.** Start with `--trust-store captures/trusted-files.json`
-and choose **Remember as expected** on an ordinary repeated launch. Flowveil
+and confirm **Always expected** for an eligible repeated launch. Flowveil
 keeps the evidence and groups future matches under **Expected**. Revoke a
 rule in **Settings**. [How rules work](docs/cli.md#expected-launch-rules)
 
@@ -366,8 +371,8 @@ limited coverage.
 
 Flowveil runs locally. Collection and analysis require no account, model calls,
 or cloud service. The HTML viewer embeds its assets. By default it makes
-no network requests. Optional trust controls send rule changes to the local
-monitor on loopback only.
+no network requests. Optional local controls send rule changes, alert
+feedback, read marks and notification settings to the monitor over loopback.
 The programs you monitor retain their own network access.
 
 - **Exclude routine activity before saving.** Pass `--allowlist FILE` to

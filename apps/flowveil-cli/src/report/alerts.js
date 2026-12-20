@@ -396,6 +396,20 @@ function mountAlerts({
   top.append(text("h2", l("Alert center", "告警中心")), status);
   const archiveNote = text("p", "", "archive-note");
   panel.append(top, tabs, archiveNote, list, more, foot, storage);
+  const feedback = mountFeedback({
+    state: previous?.feedback ?? center.feedback,
+    text,
+    l,
+    submit,
+    top,
+    learn,
+    chainText,
+    onChange(id, acknowledge) {
+      if (acknowledge) read.add(id);
+      if (acknowledge && tab === "unread") open(id);
+      else draw();
+    },
+  });
   if (center.archive_incomplete)
     panel.insertBefore(
       text(
@@ -549,8 +563,8 @@ function mountAlerts({
     text(
       "p",
       l(
-        "Remember as expected applies across restarts to repeat alerts with the same executable paths. It never excludes evidence. Manage saved rules in Settings.",
-        "“记为符合预期”跨重启生效，只影响相同可执行路径链的重复启动告警，原始证据始终保留。可在设置中管理规则。",
+        "Always expected applies across restarts to repeat alerts with the same executable paths. It never excludes evidence. Manage saved rules in Settings.",
+        "“始终符合预期”跨重启生效，只影响相同可执行路径链的重复启动告警，原始证据始终保留。可在设置中管理规则。",
       ),
     ),
   );
@@ -788,7 +802,11 @@ function mountAlerts({
           ),
         );
         line.append(evidence);
-        if (item.pattern && !offered.has(item.pattern)) {
+        if (
+          item.pattern &&
+          !offered.has(item.pattern) &&
+          (!feedback || tab === "expected" || quiet(item))
+        ) {
           const rule = learn.button(item.pattern);
           if (rule) line.append(rule);
           offered.add(item.pattern);
@@ -875,6 +893,7 @@ function mountAlerts({
       actions.append(mute);
     }
     row.append(text("p", action, "alert-advice"), actions);
+    if (!quiet(i)) feedback?.render(row, members, tab === "expected");
     return row;
   }
   function draw(target) {
@@ -1084,5 +1103,8 @@ function mountAlerts({
     open(finding);
   else draw();
   learn.listen(draw);
-  return { save: () => ({ ...save(), limit }), open };
+  return {
+    save: () => ({ ...save(), limit, feedback: feedback?.state }),
+    open,
+  };
 }

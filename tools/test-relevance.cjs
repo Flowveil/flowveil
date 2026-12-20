@@ -517,6 +517,48 @@ assert.equal(
 );
 console.log("Exact edit hook lookup checks passed");
 
+// Only live alert pins and exact edit requests get feedback controls. A
+// legacy replay association can still explain a turn without being rateable.
+const promptLookup = vm.runInNewContext(
+  fs.readFileSync(sourceFile, "utf8") + "\npromptLookup",
+  { alertExplanation() {} },
+);
+function markedLinks(item, turns, mode = "preview") {
+  const boxes = [];
+  const text = (_, value, cls) => {
+    const node = {
+      dataset: {},
+      append() {},
+      classList: { add() {} },
+      setAttribute() {},
+    };
+    if (cls === "alert-prompt") boxes.push(node);
+    return node;
+  };
+  const review = { replay: { events: [file, peer] }, prompts: { mode, turns } };
+  promptLookup(review, false, text, clock, null, []).alerts(text(), [item]);
+  return boxes.map((box) => box.dataset);
+}
+const visibleFile = { ...savedFile, tools: [], ...example };
+const visiblePeer = { ...savedPeer, tools: [], ...example };
+assert.deepEqual(markedLinks(savedAlert, [visibleFile, visiblePeer]), [
+  { linkFinding: "71", linkSample: "0" },
+  { linkFinding: "71", linkSample: "1" },
+]);
+assert.deepEqual(markedLinks(editAlert, [turn]), [
+  { linkFinding: "91", linkSample: "0" },
+]);
+for (const hidden of [
+  { ...visibleFile, redacted: true },
+  { ...visibleFile, missing_submit: true },
+  { ...visibleFile, preview: " " },
+  { ...visibleFile, ...fileContext, alert_links: [] },
+  { ...visibleFile, ...a, alert_links: [] },
+])
+  assert.deepEqual(markedLinks(savedAlert, [hidden]), [{}]);
+assert.deepEqual(markedLinks(savedAlert, [visiblePeer], "metadata"), [{}]);
+console.log("Prompt feedback marker checks passed");
+
 // Ordinary peers may surface timing estimates. A task-specific network
 // restriction must never inherit one, even after the original sample expires.
 const restricted = {

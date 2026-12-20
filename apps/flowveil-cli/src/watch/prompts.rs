@@ -814,6 +814,34 @@ impl Timeline {
         }
     }
 
+    // The caller checks that the finding is still in the alert center.
+    // Only its current pins or exact edit request can be reviewed. Audit
+    // history, replay associations and candidate turns have different lifetimes.
+    pub fn can_rate_link(&self, finding: u64, sample: usize) -> bool {
+        if self.mode != Mode::Preview {
+            return false;
+        }
+        let mut matches = self.turns.iter().flat_map(|turn| {
+            let pins = turn
+                .alert_links
+                .iter()
+                .filter(|link| link.0 == finding && link.1 == sample)
+                .map(move |_| turn);
+            let edits = turn
+                .tools
+                .iter()
+                .filter(|tool| sample == 0 && tool.finding == Some(finding) && tool.exact)
+                .map(move |_| turn);
+            pins.chain(edits)
+        });
+        matches.next().is_some_and(|turn| {
+            !turn.missing_submit
+                && !turn.redacted
+                && turn.preview.as_ref().is_some_and(|s| !s.trim().is_empty())
+                && matches.next().is_none()
+        })
+    }
+
     pub fn audit(
         &mut self,
         finding: u64,
@@ -973,6 +1001,11 @@ mod tests {
                 items[0]["id"],
                 serde_json::to_value(&tl).unwrap()["turns"][0]["tools"][0]["finding"]
             );
+            let id = items[0]["id"].as_u64().unwrap();
+            assert!(tl.can_rate_link(id, 0));
+            assert!(!tl.can_rate_link(id, 1));
+            tl.turns[0].tools[0].exact = false;
+            assert!(!tl.can_rate_link(id, 0));
             for private in [
                 "登录页",
                 "test-path",
@@ -1078,6 +1111,41 @@ mod tests {
             tl.interrupt();
             assert_eq!(tl.risk_context(1), None);
         }
+    }
+
+    #[test]
+    fn rating_requires_one_current_pin_and_a_visible_submitted_prompt() {
+        let mut tl = Timeline::default();
+        tl.set(Mode::Preview);
+        tl.ingest(event("UserPromptSubmit", Some("A")), &source(), 1, None);
+        tl.ingest(event("PreToolUse", Some("A")), &source(), 2, None);
+        tl.link(3, 10, 7, &owner(), None);
+        tl.turns[0].alert_contexts.push((7, 0, false));
+        tl.pin_alert(7, 1, 10);
+        assert!(tl.can_rate_link(7, 1));
+        assert!(!tl.can_rate_link(7, 0));
+        assert!(!tl.can_rate_link(8, 1));
+        tl.turns[0].redacted = true;
+        assert!(!tl.can_rate_link(7, 1));
+        tl.turns[0].redacted = false;
+        tl.turns[0].missing_submit = true;
+        assert!(!tl.can_rate_link(7, 1));
+        tl.turns[0].missing_submit = false;
+        tl.turns[0].preview = Some("   ".into());
+        assert!(!tl.can_rate_link(7, 1));
+        tl.turns[0].preview = Some("Check project".into());
+        assert!(tl.can_rate_link(7, 1));
+        tl.retain_alerts(&BTreeSet::new());
+        assert!(!tl.can_rate_link(7, 1));
+        tl.pin_alert(8, 0, 10);
+        assert!(tl.can_rate_link(8, 0));
+        tl.pin_alert(9, 1, 10);
+        tl.pin_alert(9, 1, 10);
+        assert!(!tl.can_rate_link(9, 1));
+        tl.set(Mode::Metadata);
+        assert!(!tl.can_rate_link(8, 0));
+        tl.set(Mode::Preview);
+        assert!(!tl.can_rate_link(8, 0));
     }
 
     #[test]

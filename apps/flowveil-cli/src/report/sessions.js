@@ -8,14 +8,16 @@ function mountLearning({ data, zh, $, text, submit }) {
   const rules = data.controls?.expected;
   const events = data.review?.replay?.events || [];
   const repeats = (data.review?.alerts?.items || []).filter(
-    (i) => i.kind === "repeat" && i.pattern,
+    (i) => i.kind === "repeat" && !i.high && i.pattern,
   );
-  const eligible = new Set(repeats.map((i) => i.pattern));
   const saved = rules
     ? new Set(Object.keys(rules))
     : new Set(repeats.filter((i) => i.expected).map((i) => i.pattern));
   const protectedTasks = new Set(
     events.filter((e) => e.hint).map((e) => e.task),
+  );
+  const eligible = new Set(
+    repeats.filter((i) => !protectedTasks.has(i.task)).map((i) => i.pattern),
   );
   const expected = (i) =>
     i.kind === "repeat" &&
@@ -42,7 +44,7 @@ function mountLearning({ data, zh, $, text, submit }) {
       "button",
       remove
         ? l("Forget rule", "撤销规则")
-        : l("Remember as expected", "记为符合预期"),
+        : l("Always expected", "始终符合预期"),
       "quiet remember",
     );
     b.title =
@@ -52,7 +54,17 @@ function mountLearning({ data, zh, $, text, submit }) {
       ) +
       " · " +
       key.slice(0, 10);
-    b.onclick = () =>
+    b.onclick = () => {
+      if (
+        !remove &&
+        !window.confirm(
+          l(
+            "Move future repeats of this exact launch chain to Expected across projects? Monitoring and sensitive alerts stay on. You can undo this in Settings.",
+            "将这条完整启动链在各项目中的重复启动都归入「符合预期」？监控和敏感告警仍会保留。可在设置中撤销。",
+          ),
+        )
+      )
+        return;
       submit(b, (remove ? "forget " : "expect ") + key, () => {
         if (remove) {
           saved.delete(key);
@@ -63,6 +75,7 @@ function mountLearning({ data, zh, $, text, submit }) {
         }
         for (const refresh of listeners) refresh();
       });
+    };
     return b;
   }
   const box = text("details", "", "known-list");

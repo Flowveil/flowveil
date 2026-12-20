@@ -10,6 +10,7 @@ const crypto = require("node:crypto");
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const { pathToFileURL } = require("node:url");
+const snapshotAt = Date.parse("2026-12-16T12:01:30Z");
 
 // Linux CI cannot sample macOS processes. Exercise the same dashboard scripts
 // with controlled snapshots, including a replacement that leaves totals flat.
@@ -21,7 +22,7 @@ function watchFixture(root, repository) {
         "utf8",
       )
       .replaceAll("\r\n", "\n");
-  const at = Date.parse("2026-12-16T12:01:30Z");
+  const at = snapshotAt;
   const series = Array.from({ length: 46 }, (_, i) => ({
     at: at - (45 - i) * 2000,
     processes: 3,
@@ -141,6 +142,7 @@ function watchFixture(root, repository) {
       "locale.js",
       "zh-CN.js",
       "navigation.js",
+      "feedback.js",
       "alerts.js",
       "resources.js",
       "relevance.js",
@@ -423,6 +425,53 @@ function watchFixture(root, repository) {
         },
       };
       write("risks.html");
+      frame.review.started = at - 55556;
+      frame.review.alerts.feedback = {
+        totals: { expected: 0, abnormal: 0, correct: 0, wrong: 0 },
+        entries: {},
+      };
+      frame.review.alerts.inbox = [
+        {
+          id: "a20",
+          archive: "live-20261219-120000-123456789",
+          finding: edit.id,
+          kind: edit.kind,
+          last: at - 200000,
+          high: true,
+          read: true,
+        },
+      ];
+      // #21 has a prompt only on the connection, #22 a candidate only.
+      items[1] = {
+        ...items[1],
+        kind: "linked",
+        reason: "sensitive-peer",
+        evidence: "sequence",
+        samples: ["/demo/.env", peer.resource],
+        value: 2,
+      };
+      items[2] = {
+        ...items[2],
+        kind: "repeat",
+        reason: "launch-growth",
+        task: 42,
+        value: 8,
+        pattern: "d".repeat(64),
+        samples: ["helper"],
+      };
+      const turn = frame.review.prompts.turns[1];
+      turn.alert_links = [[21, 1, peer.id, "process"]];
+      turn.alert_contexts = [[22, 0, false]];
+      frame.controls = {
+        port: 12345,
+        nonce: "test-only",
+        rules: {},
+        expected: {},
+      };
+      frame.remaining = 60;
+      write("feedback.html");
+      frame.remaining = 0;
+      delete frame.controls;
       frame.review = saved;
     }
 
@@ -1397,6 +1446,10 @@ async function checkRiskLevels(page, open) {
     await view(page, "alerts");
     await tab("open").click();
     assert.equal(await rows.count(), 3);
+    assert.equal(
+      await rows.locator(".alert-feedback, [data-link-vote]").count(),
+      0,
+    );
     assert.equal(await item(20).getAttribute("data-risk"), "high");
     assert.equal(await item(21).getAttribute("data-risk"), "high");
     assert.equal(await item(22).getAttribute("data-risk"), "medium");
@@ -1475,6 +1528,162 @@ async function checkRiskLevels(page, open) {
   assert(await count.isHidden());
   await tab("health").click();
   assert.equal(await rows.count(), 3);
+}
+
+async function checkAlertFeedback(page, open) {
+  // This snapshot must stay live without contacting a real local monitor.
+  await page.addInitScript((at) => {
+    if (!location.pathname.endsWith("/feedback.html")) return;
+    Date.now = () => at;
+    window.commands = [];
+    window.reply = 204;
+    window.fetch = async (url, { method, body }) => {
+      window.commands.push([url, method, body]);
+      return new Response(null, { status: window.reply });
+    };
+  }, snapshotAt);
+  await open("feedback.html");
+  await language(page, "en");
+  await view(page, "alerts");
+  await page.locator("#screen-freeze").click();
+  const item = (id) =>
+    page.locator(`article.alert-card[data-findings="${id}"]`);
+  const count = page.locator(".unread-count");
+  assert.equal(await count.innerText(), "3");
+  assert.equal(await page.locator("details.alert-feedback").count(), 3);
+  assert.equal(await item(22).locator(".prompt-candidate").count(), 1);
+  assert.equal(await item(22).locator("[data-link-vote]").count(), 0);
+  const size = page.viewportSize();
+  await page.setViewportSize({ width: 375, height: 844 });
+  async function decisions(id) {
+    const box = item(id).locator("details.alert-feedback");
+    if (!(await box.evaluate((el) => el.open)))
+      await box.locator("summary").click();
+    return box;
+  }
+  for (const lang of ["zh-CN", "en"]) {
+    await language(page, lang);
+    await decisions(20);
+    assert.match(
+      await item(20).locator('[data-verdict="abnormal"]').innerText(),
+      lang === "zh-CN" ? /[\u4e00-\u9fff]/ : /[a-z]/i,
+    );
+    assert(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth + 1,
+      ),
+      lang + " alert feedback",
+    );
+  }
+  await page.setViewportSize(size);
+  const metric = async (name, numerator, total) => {
+    const label = await page
+      .locator(`#feedback-stats [data-metric="${name}"]`)
+      .innerText();
+    if (!total) return assert.match(label, /—/);
+    assert(label.replace(/\s/g, "").includes(`${numerator}/${total}`), label);
+    assert.match(
+      label,
+      new RegExp(`(?:^|\\D)${(100 * numerator) / total}(?:\\.0+)?\\s*%`),
+    );
+  };
+  async function checkCommand(action) {
+    const request = [
+      "http://127.0.0.1:12345/rule",
+      "POST",
+      "test-only " + action,
+    ];
+    assert.deepEqual(
+      await page.evaluate(() => window.commands.splice(0)),
+      action ? [request] : [],
+    );
+  }
+  async function vote(id, dimension, choice) {
+    const verdict = dimension === "verdict";
+    const box = verdict
+      ? await decisions(id)
+      : item(id).locator(
+          `.alert-prompt[data-link-finding="${id}"][data-link-sample="${dimension}"]`,
+        );
+    const attribute = verdict ? "data-verdict" : "data-link-vote";
+    await box.locator(`[${attribute}="${choice}"]`).click();
+    await checkCommand(`feedback ${id} ${dimension} ${choice}`);
+  }
+  for (const name of ["expected", "abnormal", "correct"])
+    await metric(name, 0, 0);
+  await vote(20, 0, "correct");
+  await vote(21, 1, "wrong");
+  await metric("correct", 1, 2);
+  await vote(20, 0, "wrong");
+  await metric("correct", 0, 2);
+  assert(await item(20).locator(".link-disputed").isVisible());
+  await vote(21, 1, "clear");
+  await metric("correct", 0, 1);
+  assert.equal(await count.innerText(), "3");
+
+  await page.locator('.alert-tabs [data-filter="unread"]').click();
+  await vote(22, "verdict", "expected");
+  assert.equal(await count.innerText(), "2");
+  assert.equal(
+    await page
+      .locator('.alert-tabs [data-filter="open"]')
+      .getAttribute("aria-pressed"),
+    "true",
+  );
+  assert.equal(await item(22).locator(".mark-read").count(), 0);
+  assert(await item(22).isVisible());
+  await vote(20, "verdict", "abnormal");
+  await language(page, "zh-CN");
+  await metric("expected", 1, 2);
+  await metric("abnormal", 1, 2);
+  await language(page, "en");
+  await vote(22, "verdict", "abnormal");
+  await metric("abnormal", 2, 2);
+  await vote(22, "verdict", "clear");
+  await metric("abnormal", 1, 1);
+  await metric("correct", 0, 1);
+
+  // Only a separate, confirmed action may create a rule for future launches.
+  const always = (await decisions(22)).getByRole("button", {
+    name: "Always expected",
+  });
+  for (const accept of [false, true]) {
+    let type;
+    page.once("dialog", async (dialog) => {
+      type = dialog.type();
+      if (accept) await dialog.accept();
+      else await dialog.dismiss();
+    });
+    await always.click();
+    assert.equal(type, "confirm");
+    await checkCommand(accept ? "expect " + "d".repeat(64) : null);
+    assert.equal(await item(22).isVisible(), !accept);
+  }
+  await page.locator('.alert-tabs [data-filter="expected"]').click();
+  assert(await item(22).isVisible());
+  assert.equal(await item(22).locator(".alert-feedback").count(), 0);
+  await item(22).getByRole("button", { name: "Forget rule" }).click();
+  await checkCommand("forget " + "d".repeat(64));
+  await page.locator('.alert-tabs [data-filter="open"]').click();
+  assert(await item(22).isVisible());
+
+  // A rejected verdict must leave the last unread finding and totals alone.
+  await page.evaluate(() => {
+    window.reply = 409;
+  });
+  await vote(21, "verdict", "expected");
+  assert.match(await item(21).innerText(), /Not confirmed/);
+  await metric("expected", 0, 1);
+  assert.equal(await count.innerText(), "1");
+  assert(await item(21).locator(".mark-read").isVisible());
+  for (const tab of ["low", "health", "archive"]) {
+    await page.locator(`.alert-tabs [data-filter="${tab}"]`).click();
+    assert(await page.locator("article.alert-card").first().isVisible());
+    assert.equal(
+      await page.locator(".alert-feedback, [data-link-vote]").count(),
+      0,
+    );
+  }
 }
 
 async function checkArchivedAlerts(page, open) {
@@ -2681,6 +2890,7 @@ async function main() {
         waitUntil: "load",
       });
     await checkRiskLevels(page, open);
+    await checkAlertFeedback(page, open);
     await checkArchivedAlerts(page, open);
     await open("watch.html");
     await checkWatchCharts(page);
@@ -2979,6 +3189,7 @@ async function main() {
           passed: true,
           cases: [
             "evidence links",
+            "alert and prompt feedback controls with simulated responses",
             "sensitive reads without network activity",
             "metadata dialog",
             "visible controls and exact JSON metadata",

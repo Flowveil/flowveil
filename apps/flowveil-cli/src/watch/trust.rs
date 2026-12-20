@@ -1,6 +1,6 @@
 // Licensed under the Apache License, Version 2.0.
 
-//! Optional write-only channel for exact exclusions, alert read marks and notifications.
+//! Optional write-only channel for exact exclusions, alert feedback, read marks and notifications.
 //! Requests contain a per-run nonce and a fixed action, never a raw path.
 use super::*;
 use sha2::{Digest, Sha256};
@@ -210,11 +210,15 @@ impl Trust {
         if !host || !origin || !(71..=MAX_READ).contains(&length) {
             return None;
         }
+        // Longest feedback action contains a 20-digit finding ID.
+        const MAX_FEEDBACK: usize = 64 + " feedback ".len() + 20 + " verdict abnormal".len();
         let mut body = vec![0; length];
         reader.read_exact(&mut body).ok()?;
         let body = String::from_utf8(body).ok()?;
-        (matches!(length, 81 | 82 | 130..=140) || body.get(64..70) == Some(" read "))
-            .then_some(body)
+        (matches!(length, 81 | 82 | 130..=140)
+            || body.get(64..70) == Some(" read ")
+            || (length <= MAX_FEEDBACK && body.get(64..74) == Some(" feedback ")))
+        .then_some(body)
     }
 
     pub fn poll(&mut self, tracker: &mut review::Tracker) -> bool {
@@ -223,6 +227,12 @@ impl Trust {
         };
         let _ = stream.set_write_timeout(Some(Duration::from_millis(150)));
         let changed = Self::request(&mut stream, self.controls.port).is_some_and(|s| {
+            if let Some(request) = s
+                .strip_prefix(&self.controls.nonce)
+                .and_then(|tail| tail.strip_prefix(" feedback "))
+            {
+                return tracker.view.alerts.rate(request, &tracker.view.prompts);
+            }
             if let Some(ids) = s
                 .strip_prefix(&self.controls.nonce)
                 .and_then(|tail| tail.strip_prefix(" read "))
@@ -261,6 +271,34 @@ impl Trust {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn feedback_control_checks_run_and_keeps_rules_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rules.json");
+        let mut t = Trust::new(path.clone()).unwrap();
+        let mut tracker = review::Tracker::new(vec![], None, vec![]).unwrap();
+        tracker
+            .view
+            .alerts
+            .add(alerts::Finding::new(1, "peer", 1, "app"));
+        let before = std::fs::read(&path).unwrap();
+        let port = t.controls.port;
+        let nonce = t.controls.nonce.clone();
+        for (prefix, args, expected) in [
+            ("x".repeat(64), "1 verdict abnormal", false),
+            (nonce.clone(), "a1 verdict expected", false),
+            (nonce.clone(), "1 0 correct", false),
+            (nonce.clone(), "1 verdict expected", true),
+            (nonce, "1 verdict clear", true),
+        ] {
+            let body = format!("{prefix} feedback {args}");
+            let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write!(client, "POST /rule HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: null\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            assert_eq!(t.poll(&mut tracker), expected, "{args}");
+        }
+        assert_eq!(std::fs::read(path).unwrap(), before);
+    }
+
     #[test]
     fn launch_expectations_survive_restart_and_never_exclude_files() {
         let dir = tempfile::tempdir().unwrap();

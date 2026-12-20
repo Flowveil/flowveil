@@ -1,7 +1,7 @@
 // Licensed under the Apache License, Version 2.0.
 
-//! Carry only unread group headers in the monitor's atomic report. A restored
-//! card never enters the live detector, notifier, replay or prompt timeline.
+//! Carry unread group headers and feedback totals across managed restarts.
+//! Restored cards never enter the live detector, notifier, replay or prompt timeline.
 use super::*;
 use serde::Deserialize;
 use std::fs::File;
@@ -39,6 +39,12 @@ struct Review {
 struct Prior {
     items: Vec<Summary>,
     inbox: Option<Vec<Card>>,
+    #[serde(default)]
+    feedback: HistoricalFeedback,
+}
+#[derive(Default, Deserialize)]
+struct HistoricalFeedback {
+    totals: feedback::Totals,
 }
 #[derive(Deserialize)]
 struct Summary {
@@ -140,6 +146,8 @@ pub(super) fn restore(output: &Path, previous: &Path, center: &mut alerts::Cente
         center.archive_incomplete = true;
         return;
     };
+    // The immediately preceding report already includes all older votes.
+    center.feedback.restore(prior.feedback.totals);
     let mut cards = unread(prior.items, name, prior.inbox.is_none());
     if let Some(inbox) = prior.inbox {
         cards.extend(inbox.into_iter().filter(|c| !c.read));
@@ -226,6 +234,20 @@ mod tests {
         )
         .unwrap();
         dir
+    }
+
+    #[test]
+    fn feedback_restore_imports_only_the_latest_aggregates() {
+        let root = tempfile::tempdir().unwrap();
+        let totals = json!({"expected":4, "abnormal":3, "correct":1, "wrong":2});
+        let snapshot = json!({"items":[],"inbox":[],"feedback":{
+            "totals":totals, "entries":{"1":{"verdict":"expected","links":{}}}
+        }});
+        write(root.path(), "120000", snapshot.clone());
+        let last = write(root.path(), "120001", snapshot);
+        let mut c = alerts::Center::default();
+        restore(&root.path().join("live"), &last, &mut c);
+        assert_eq!(json!(c.feedback), json!({"totals":totals,"entries":{}}));
     }
 
     #[test]

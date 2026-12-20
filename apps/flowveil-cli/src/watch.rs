@@ -6,6 +6,7 @@ mod alerts;
 mod application;
 mod changes;
 mod daily;
+mod feedback;
 mod health;
 mod inbox;
 pub mod monitor;
@@ -369,6 +370,8 @@ impl Dashboard {
             include_str!("report/watch.css"),
             concat!(
                 include_str!("report/navigation.js"),
+                "\n",
+                include_str!("report/feedback.js"),
                 "\n",
                 include_str!("report/alerts.js"),
                 "\n",

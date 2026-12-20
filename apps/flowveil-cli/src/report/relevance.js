@@ -885,6 +885,15 @@ function promptLookup(review, zh, text, time, openTurn, series) {
               ? l("Hook + OS sample", "Hook 与系统采样一致")
               : source(turn, basis, event?.id ?? id),
         );
+        // Only a retained pin has its own observation ID. A replay-only
+        // match has event.id and may be displayed but cannot be rated.
+        if (
+          (basis === "hook" || id != null) &&
+          promptPreview(timeline, turn)?.trim()
+        ) {
+          box.dataset.linkFinding = String(item.id);
+          box.dataset.linkSample = String(sample);
+        }
         const observation =
           basis === "hook" ? hookStepId(turn, match.index) : (event?.id ?? id);
         const visible =
