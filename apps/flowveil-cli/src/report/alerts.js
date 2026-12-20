@@ -39,6 +39,26 @@ function mountAlerts({
       ),
     ),
   );
+  const quiet = (i) => ["low", "normal", "health"].includes(i.risk);
+  const levels = {
+    critical: l("Critical", "严重风险"),
+    high: l("High risk", "高风险"),
+    medium: l("Review", "中风险"),
+    low: l("Low risk", "低风险"),
+    normal: l("Normal", "正常"),
+    health: l("Runtime health", "运行健康"),
+  };
+  const evidenceLabels = {
+    aggregate: l("Aggregate measurements", "采样汇总"),
+    hook: l("Request matched by turn ID", "工具请求 · 轮次 ID 匹配"),
+    process: l(
+      "System sample · Process link estimated",
+      "系统采样 · 按进程推测关联",
+    ),
+    timing: l("Timing estimate", "仅按时间推测"),
+    sample: l("System sample", "系统采样"),
+    sequence: l("Same process · Time sequence only", "同一进程 · 仅时间先后"),
+  };
   const key = "flowveil-alerts-" + data.review.started;
   let state = previous;
   try {
@@ -71,6 +91,13 @@ function mountAlerts({
     ? state.tab
     : "open";
   if (state?.tab === "archive" && inbox.length) tab = "archive";
+  if (
+    state?.tab === "low" &&
+    items.some((i) => ["normal", "low"].includes(i.risk))
+  )
+    tab = "low";
+  if (state?.tab === "health" && items.some((i) => i.risk === "health"))
+    tab = "health";
   if (!previous && location.hash === "#page=unread") {
     tab = "unread";
     try {
@@ -94,6 +121,7 @@ function mountAlerts({
       hour12: false,
     });
   const pages = {
+    prompts: l("Open prompt audit", "查看提示词审计"),
     files: l("Inspect files", "查看文件"),
     network: l("Inspect connections", "查看连接"),
     resources: l("Inspect usage", "查看用量"),
@@ -106,6 +134,28 @@ function mountAlerts({
     const stamp = time(i.last);
     const filename = i.samples[0]?.split("/").pop();
     switch (i.kind) {
+      case "edit": {
+        const outcome =
+          i.outcome === "failed"
+            ? l("The tool reported that the request failed.", "工具报告失败。")
+            : i.outcome === "returned"
+              ? l("The tool returned.", "工具已返回。")
+              : l("No outcome recorded.", "尚未记录结果。");
+        return l(
+          stamp +
+            " · Tool request · " +
+            i.tool +
+            ". " +
+            outcome +
+            " A file change is unconfirmed.",
+          stamp +
+            "，" +
+            i.tool +
+            " 请求编辑。" +
+            outcome +
+            "无法确认文件是否发生变化。",
+        );
+      }
       case "linked": {
         const first = time(alertSampleTime(i, 0));
         return l(
@@ -154,6 +204,23 @@ function mountAlerts({
         e.hint &&
         JSON.stringify(e.chain) === JSON.stringify(i.chain),
     )?.hint;
+    if (i.reason === "project-config")
+      return l(
+        "A project environment file was open. It may contain sensitive configuration. No read is confirmed.",
+        "项目内的环境配置文件处于打开状态，可能含敏感信息。无法确认是否读取。",
+      );
+    if (i.reason === "sensitive")
+      return hint
+        ? l(
+            "The open path matched “" +
+              tr(hint) +
+              "”. The sample does not confirm a read.",
+            "打开的路径命中「" + tr(hint) + "」规则。采样无法确认是否读取。",
+          )
+        : l(
+            "An open path matched a sensitive path rule. Check the task and the file.",
+            "打开的路径命中敏感路径规则，请核对任务与文件。",
+          );
     return hint
       ? l(
           `The path matched “${tr(hint)}”. This is the first detection of this path for the app in this run.`,
@@ -168,6 +235,19 @@ function mountAlerts({
     const val = Number(i.value).toFixed(1),
       unit = i.kind === "cpu" ? "%" : " MiB";
     switch (i.kind) {
+      case "edit":
+        return [
+          l("Edit requested during read-only work", "只读任务中的编辑请求"),
+          l(
+            "A read-only instruction and an edit request shared the same turn ID.",
+            "同一轮次收到只读指令和编辑请求。",
+          ),
+          l(
+            "Check the tool result and the file diff before deciding whether anything changed.",
+            "请核对工具结果和文件差异，再判断是否实际改动。",
+          ),
+          "prompts",
+        ];
       case "linked":
         return [
           l(
@@ -195,6 +275,22 @@ function mountAlerts({
           "files",
         ];
       case "peer":
+        if (i.reason === "no-network")
+          return [
+            l(
+              "Connection during a network restriction",
+              "限制联网期间出现连接",
+            ),
+            l(
+              "The prompt restricted network access. A non-loopback TCP peer appeared in the associated process tree. The trigger and any transfer are unknown.",
+              "提示词限制联网，关联进程树中出现了非回环 TCP 对端。无法确认由该任务触发，也无法确认是否传输了数据。",
+            ),
+            l(
+              "Check the address and process. The agent itself may be using a model service or proxy.",
+              "核对地址和进程，Agent 自身也可能连接模型服务或代理。",
+            ),
+            "network",
+          ];
         return [
           l("Unfamiliar TCP peer", "陌生 TCP 连接"),
           l(
@@ -208,6 +304,19 @@ function mountAlerts({
           "network",
         ];
       case "outside":
+        if (i.reason === "outside-task")
+          return [
+            l("New path outside the task folder", "任务目录外的新路径"),
+            l(
+              "The open path is new to this app and lies outside both the selected task folder and monitored workspaces.",
+              "该应用首次出现这个打开路径，位置同时位于指定任务目录和监控工作区之外。",
+            ),
+            l(
+              "Check whether the task relies on this file or an external dependency.",
+              "核对任务是否需要这个文件或外部依赖。",
+            ),
+            "files",
+          ];
         return [
           l("New path outside the workspace", "工作区外的新路径"),
           l(
@@ -234,11 +343,24 @@ function mountAlerts({
           "files",
         ];
       case "repeat":
+        if (i.reason === "launch-growth")
+          return [
+            l("Persistent repeated launches", "持续反复启动"),
+            l(
+              "At least 24 launches across six or more samples in ten minutes under the same parent chain.",
+              "同一父进程链在 10 分钟内启动至少 24 次，分布在至少 6 次采样中。",
+            ),
+            l(
+              "Check for a retry loop or a build that is still making progress.",
+              "核对是否在循环重试，或正在正常构建。",
+            ),
+            "activity",
+          ];
         return [
           l("Repeated launches", "程序反复启动"),
           l(
             `At least 6 new instances appeared across 3 or more samples in 10 minutes, with no gap over 45 seconds between launches.`,
-            `10 分钟内至少 3 次采样共发现 至少 6 个新实例，相邻启动间隔不超过 45 秒。`,
+            `10 分钟内至少 3 次采样共发现至少 6 个新实例，相邻启动间隔不超过 45 秒。`,
           ),
           l(
             "Check progress before interrupting the task.",
@@ -411,8 +533,8 @@ function mountAlerts({
     text(
       "p",
       l(
-        "A full minute of elevated usage triggers a resource alert. With 30 earlier samples, CPU uses 3× the previous median (100–200%) and memory uses 2× (1–4 GiB). With less history, the upper thresholds apply.",
-        "资源持续偏高满一分钟才告警。有至少 30 次更早的连续采样时，CPU 阈值取此前中位数的 3 倍（100% 至 200%），常驻内存取 2 倍（1 至 4 GiB）。历史不足时采用上限。",
+        "Runtime health and low-risk activity stay out of the unread count. Resource pressure requires a full minute of elevated usage. With 30 earlier samples, CPU uses 3× the previous median (100–200%) and memory uses 2× (1–4 GiB). With less history, the upper thresholds apply.",
+        "运行健康和低风险活动不计入未读。资源持续偏高满一分钟才生成记录。有至少 30 次更早的连续采样时，CPU 阈值取此前中位数的 3 倍（100% 至 200%），常驻内存取 2 倍（1 至 4 GiB）。历史不足时采用上限。",
       ),
     ),
   );
@@ -441,7 +563,7 @@ function mountAlerts({
   banner.href = "#alerts";
   $("sections").after(banner);
   const baseTitle = document.title;
-  const unread = (group) => group.some((i) => !read.has(i.id));
+  const unread = (group) => group.some((i) => !quiet(i) && !read.has(i.id));
   const selectUnread = () => {
     tab = "unread";
     limit = 5;
@@ -522,9 +644,8 @@ function mountAlerts({
         "span",
         !pending
           ? l("Read", "已读")
-          : i.high
-            ? l("High", "高优先级")
-            : l("Review", "待核查"),
+          : levels[i.risk] ||
+              (i.high ? l("High", "高优先级") : l("Review", "待核查")),
       ),
       text("b", auditAlertLabel(i.kind, l)),
       text("small", i.name || l("Workspace", "工作区")),
@@ -579,16 +700,16 @@ function mountAlerts({
     const [title, why, action, page] = describe(i);
     const row = text("article", "", "alert-card" + (i.high ? " severe" : ""));
     row.dataset.findings = members.map((item) => item.id).join(" ");
-    prompts?.alerts(row, members);
+    if (i.risk) row.dataset.risk = i.risk;
+    if (i.risk !== "health") prompts?.alerts(row, members);
     const head = text("div", "", "alert-card-head");
     head.append(
       text(
         "span",
         tab === "expected"
           ? l("Expected", "符合预期")
-          : i.high
-            ? l("High", "高优先级")
-            : l("Review", "待核查"),
+          : levels[i.risk] ||
+              (i.high ? l("High", "高优先级") : l("Review", "待核查")),
       ),
       text("b", title),
       text("small", i.name || l("Workspace", "工作区")),
@@ -604,6 +725,11 @@ function mountAlerts({
       seen.onclick = () => mark(seen, members);
       head.append(seen);
     }
+    if (i.evidence && evidenceLabels[i.evidence])
+      head.insertBefore(
+        text("small", evidenceLabels[i.evidence], "risk-evidence"),
+        head.querySelector("time"),
+      );
     row.append(head);
     if (members.length > 1)
       row.append(
@@ -708,7 +834,7 @@ function mountAlerts({
       link.href = "#" + page;
       actions.append(link);
     }
-    if (tab !== "muted" && tab !== "expected") {
+    if (!quiet(i) && tab !== "muted" && tab !== "expected") {
       const done = tab === "reviewed";
       const review = text(
         "button",
@@ -724,7 +850,7 @@ function mountAlerts({
         });
       actions.append(review);
     }
-    if (!i.high && tab !== "expected") {
+    if (!quiet(i) && !i.high && tab !== "expected") {
       const k = token(i),
         silent = muted.has(k);
       const mute = text(
@@ -755,12 +881,16 @@ function mountAlerts({
     const groups = {
       open: [],
       high: [],
+      low: [],
+      health: [],
       reviewed: [],
       muted: [],
       expected: [],
     };
     for (const i of items) {
       if (learn.expected(i)) groups.expected.push(i);
+      else if (i.risk === "health") groups.health.push(i);
+      else if (quiet(i)) groups.low.push(i);
       else if (!i.high && muted.has(token(i))) groups.muted.push(i);
       else if (reviewed.has(i.id)) groups.reviewed.push(i);
       else {
@@ -813,12 +943,19 @@ function mountAlerts({
         ? l("Open this run", "本轮待核查")
         : l("Open", "待核查"),
       high: l("High priority", "高优先级"),
+      ...(groups.low.length
+        ? { low: l("Low-risk activity", "低风险活动") }
+        : {}),
+      ...(groups.health.length
+        ? { health: l("Runtime health", "运行健康") }
+        : {}),
       reviewed: l("Reviewed", "已核查"),
       muted: l("Muted", "已静音"),
       expected: l("Expected", "符合预期"),
       unread: l("Unread", "未读"),
       ...(inbox.length ? { archive: l("Earlier runs", "历史监控") } : {}),
     };
+    if (!Object.hasOwn(labels, tab)) tab = "open";
     tabs.replaceChildren();
     for (const [id, label] of Object.entries(labels)) {
       const b = button(label + " · " + groups[id].length, () => {
@@ -857,6 +994,19 @@ function mountAlerts({
       limit = 5;
       draw();
     };
+    if (tab === "low" || tab === "health") {
+      archiveNote.hidden = false;
+      archiveNote.textContent =
+        tab === "health"
+          ? l(
+              "Resource use and file change totals can reflect builds or other apps. These measurements do not trigger security notifications.",
+              "构建或其他应用也可能导致资源升高和批量变更。这些指标不触发安全通知。",
+            )
+          : l(
+              "These observations are kept for context. They do not add unread alerts or trigger notifications.",
+              "这些活动仅供回溯，不计入未读，也不发送通知。",
+            );
+    }
     const rows = groups[tab];
     list.replaceChildren(...rows.slice(0, limit).map(card));
     if (!rows.length)
@@ -881,19 +1031,19 @@ function mountAlerts({
       ? l(
           "This run · " +
             items.length +
-            " of 100 alerts retained. Earlier runs · " +
+            " of 100 records retained. Earlier runs · " +
             inbox.length +
             " of 256 groups retained.",
           "本轮保留 " +
             items.length +
-            " 条告警（上限 100 条） · 历史监控 " +
+            " 条记录（上限 100 条） · 历史监控 " +
             inbox.length +
             " 组（上限 256 组）",
         )
       : items.length +
         l(
-          " retained alerts · Up to 100 per run · Repeated launches are grouped by estimated session.",
-          " 条保留告警 · 每次运行最多保留 100 条 · 重复启动按推测会话合并。",
+          " records · Up to 100 per run · Repeated launches are grouped by estimated session.",
+          " 条记录 · 每次运行最多保留 100 条 · 重复启动按推测会话合并。",
         );
     if (
       data.review.incomplete ||

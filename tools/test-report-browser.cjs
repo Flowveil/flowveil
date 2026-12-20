@@ -294,6 +294,139 @@ function watchFixture(root, repository) {
     ];
     write("views.html");
     {
+      // The two high-priority findings have different evidence. Only the
+      // exact tool request links to the first turn. A new peer on its own
+      // is unrelated to either, even though it appeared at the same time.
+      const saved = frame.review;
+      const [base, , outside, repeat, ...metrics] = saved.alerts.items;
+      const edit = {
+        ...base,
+        id: 20,
+        kind: "edit",
+        agent: 0,
+        name: "codex",
+        count: 1,
+        high: true,
+        risk: "high",
+        evidence: "hook",
+        reason: "read-only",
+        tool: "Edit",
+        at: at - 4000,
+        last: at - 4000,
+        outcome: "failed",
+        chain: [],
+        samples: [],
+      };
+      const peer = {
+        ...example(at, 51, "worker", "peer"),
+        resource: "192.0.2.51:443",
+      };
+      const items = [
+        edit,
+        {
+          ...base,
+          id: 21,
+          risk: "high",
+          high: true,
+          reason: "no-network",
+          evidence: "process",
+          chain: peer.chain,
+          samples: [peer.resource],
+        },
+        {
+          ...base,
+          id: 22,
+          risk: "medium",
+          reason: "new-peer",
+          evidence: "sample",
+        },
+        {
+          ...outside,
+          risk: "low",
+          reason: "outside-workspace",
+          evidence: "sample",
+        },
+        { ...outside, id: 23, risk: "normal", evidence: "sample" },
+        { ...repeat, risk: "low", reason: "repeat", evidence: "sample" },
+        ...metrics
+          .filter((i) => ["cpu", "memory", "burst"].includes(i.kind))
+          .map((i) => ({
+            ...i,
+            high: false,
+            risk: "health",
+            reason: "runtime",
+            evidence: "aggregate",
+            samples: [],
+            chain: [],
+          })),
+      ];
+      frame.review = {
+        ...saved,
+        started: at - 55555,
+        alerts: { ...saved.alerts, items },
+        replay: { total: 1, events: [peer] },
+        prompts: {
+          mode: "preview",
+          unmatched: 0,
+          turns: [
+            {
+              agent: "codex",
+              number: 1,
+              session_number: 1,
+              at: at - 9000,
+              ended: at - 3000,
+              preview: "Read only. Review theme.css.",
+              links: [],
+              tools: [
+                {
+                  name: "Read",
+                  at: at - 5000,
+                  exact: true,
+                  result: "returned",
+                },
+                {
+                  name: edit.tool,
+                  at: edit.at,
+                  exact: true,
+                  result: edit.outcome,
+                  finding: edit.id,
+                },
+              ],
+            },
+            {
+              agent: "claude",
+              number: 2,
+              session_number: 2,
+              at: at - 2000,
+              ended: null,
+              preview: "No network. Inspect tests.",
+              links: [[peer.id, "process"]],
+              tools: [
+                {
+                  name: "Bash",
+                  at: at - 1000,
+                  exact: true,
+                  result: "returned",
+                },
+              ],
+              alert_links: [[21, 0, peer.id, "process"]],
+              alert_reasons: {
+                [peer.id]: {
+                  name: "Bash",
+                  exact: true,
+                  at: at - 1000,
+                  kind: "recent",
+                },
+              },
+            },
+          ],
+        },
+      };
+      write("risks.html");
+      frame.review = saved;
+    }
+
+    {
       const live = frame.review;
       const archive = "live-20261219-120000-123456789";
       const [peer, sensitive, outside] = live.alerts.items;
@@ -1243,6 +1376,105 @@ async function checkViews(page, open) {
   assert.match(await tasks.innerText(), /No activity retained/);
   await page.locator("#task-filter").selectOption("all");
   assert.match(await tasks.innerText(), /HTTPS helper/);
+}
+
+async function checkRiskLevels(page, open) {
+  const tabs = page.locator(".alert-tabs");
+  const tab = (key) => tabs.locator(`[data-filter="${key}"]`);
+  const rows = page.locator("article.alert-card");
+  const item = (id) =>
+    page.locator(`article.alert-card[data-findings="${id}"]`);
+  const count = page.locator(".unread-count");
+  for (const lang of ["en", "zh-CN"]) {
+    const zh = lang === "zh-CN";
+    await open("risks.html");
+    await language(page, lang);
+    assert.equal(await count.innerText(), "3");
+    assert.match(
+      await page.locator(".unread-banner").innerText(),
+      zh ? /2 条高优先级/ : /2 high priority/,
+    );
+    await view(page, "alerts");
+    await tab("open").click();
+    assert.equal(await rows.count(), 3);
+    assert.equal(await item(20).getAttribute("data-risk"), "high");
+    assert.equal(await item(21).getAttribute("data-risk"), "high");
+    assert.equal(await item(22).getAttribute("data-risk"), "medium");
+    assert.equal(await rows.locator(".risk-evidence").count(), 3);
+    const edit = item(20);
+    assert.match(
+      await edit.locator(".alert-prompt").innerText(),
+      /Read only\. Review theme\.css/,
+    );
+    assert.match(await edit.innerText(), zh ? /失败/ : /failed/i);
+    assert.match(
+      await item(21).locator(".alert-prompt").innerText(),
+      /No network\. Inspect tests/,
+    );
+    assert.match(
+      await item(21).locator(".detection-evidence").innerText(),
+      zh ? /联网|网络/ : /network|offline/i,
+    );
+    assert.doesNotMatch(await item(22).innerText(), /No network|theme\.css/);
+    const width = async () =>
+      assert(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth + 1,
+        ),
+        lang + " risk cards",
+      );
+    await page.setViewportSize({ width: 375, height: 844 });
+    await width();
+    await edit.locator(".alert-prompt button").first().click();
+    const selected = page.locator("#prompts .prompt-step.prompt-selected");
+    assert.equal(await selected.getAttribute("data-observation"), "hook-1-1");
+    assert.match(
+      await selected.innerText(),
+      zh ? /Edit.*失败/s : /Edit.*failed/is,
+    );
+    assert.match(await selected.locator(".audit-finding").innerText(), /#20\b/);
+    await selected.locator(".audit-proof").click();
+    assert.match(
+      await selected.locator(".audit-reason").innerText(),
+      zh ? /轮次 ID 一致/ : /same turn ID/i,
+    );
+    assert.equal(
+      await page.locator(".prompt-health-ratio").innerText(),
+      "2 / 3",
+    );
+    assert.match(
+      await page.locator(".prompt-health-counts").innerText(),
+      zh ? /轮次 ID 匹配 1/ : /Turn ID match 1/i,
+    );
+    await width();
+    await selected.locator(".audit-open-alert").click();
+    assert(
+      await page
+        .locator('.alert-card.prompt-target[data-findings="20"]')
+        .isVisible(),
+    );
+    for (const [group, risks] of [
+      ["low", ["low", "low", "normal"]],
+      ["health", ["health", "health", "health"]],
+    ]) {
+      await tab(group).click();
+      assert.deepEqual(
+        await rows.evaluateAll((cards) =>
+          cards.map((card) => card.dataset.risk).sort(),
+        ),
+        risks,
+      );
+      assert.equal(await rows.locator(".mark-read").count(), 0);
+      assert.equal(await count.innerText(), "3");
+      await width();
+    }
+    await page.setViewportSize({ width: 1280, height: 960 });
+  }
+  await tab("unread").click();
+  await tabs.locator(".mark-all-read").click();
+  assert(await count.isHidden());
+  await tab("health").click();
+  assert.equal(await rows.count(), 3);
 }
 
 async function checkArchivedAlerts(page, open) {
@@ -2448,6 +2680,7 @@ async function main() {
       page.goto(pathToFileURL(path.join(root, name)).href, {
         waitUntil: "load",
       });
+    await checkRiskLevels(page, open);
     await checkArchivedAlerts(page, open);
     await open("watch.html");
     await checkWatchCharts(page);

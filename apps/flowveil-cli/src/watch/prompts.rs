@@ -1,6 +1,8 @@
 // Licensed under the Apache License, Version 2.0.
 
 //! Opt-in local hook adapter. Never forward raw hook JSON or read transcripts.
+mod intent;
+
 use super::*;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -314,6 +316,8 @@ struct Tool {
     #[serde(skip)]
     pending: bool,
     result: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    finding: Option<u64>,
     #[serde(skip)]
     call: Option<String>,
 }
@@ -327,6 +331,8 @@ struct Turn {
     ended: Option<i64>,
     preview: Option<String>,
     redacted: bool,
+    #[serde(skip)]
+    restrictions: intent::Restrictions,
     tools: VecDeque<Tool>,
     links: VecDeque<(u64, &'static str)>,
     // Finding ID, sample index, observation ID and original link basis.
@@ -381,6 +387,7 @@ struct Audit {
     #[serde(skip_serializing_if = "Option::is_none")]
     boundary: Option<&'static str>,
     high: bool,
+    risk: &'static str,
 }
 
 impl Audit {
@@ -451,6 +458,13 @@ impl Tool {
 pub(super) struct Timeline {
     #[serde(skip)]
     serial: u64,
+    // Keep deduplication keys unique across capture resets without exposing
+    // the number of prior turns in the new timeline.
+    #[serde(skip)]
+    offset: u64,
+    // One accepted hook updates at most one tool before the worker flushes it.
+    #[serde(skip)]
+    changed_edit: Option<(usize, usize)>,
     // Share one bounded lookup across turns, including observations that
     // have already left the 32-step display window in the same sample.
     #[serde(skip)]
@@ -472,6 +486,7 @@ impl Timeline {
     pub fn set(&mut self, mode: Mode) {
         if self.mode != mode || mode == Mode::Off {
             *self = Self {
+                offset: self.offset + self.serial,
                 mode,
                 ..Self::default()
             };
@@ -503,11 +518,48 @@ impl Timeline {
         } else {
             None
         };
+        let unmonitored = e.kind == Kind::PreToolUse
+            && !latest
+                .current
+                .get(&e.parent)
+                .is_some_and(|p| files.monitored.contains(&p.executable));
         self.ingest(e, latest, chrono::Utc::now().timestamp_millis(), file);
+        if unmonitored {
+            self.changed_edit = None;
+        }
         Ok(())
     }
 
+    pub fn risk_context(&self, observation: u64) -> Option<(u64, bool)> {
+        let Association::Link(number, "process", _) = self.recent.get(&observation)? else {
+            return None;
+        };
+        let turn = self
+            .turns
+            .iter()
+            .find(|t| t.number == *number && !t.missing_submit)?;
+        Some((self.offset + turn.number, turn.restrictions.no_network))
+    }
+
+    pub fn flush_policy(&mut self, alerts: &mut alerts::Center) {
+        let Some((turn, index)) = self.changed_edit.take() else {
+            return;
+        };
+        let turn = &mut self.turns[turn];
+        let tool = &mut turn.tools[index];
+        if let (Some(id), Some(result)) = (tool.finding, tool.result) {
+            alerts.edit_outcome(id, result);
+        } else if tool.finding.is_none() {
+            let agent = match turn.agent {
+                Agent::Codex => "codex",
+                Agent::Claude => "claude",
+            };
+            tool.finding = Some(alerts.add_edit(tool.at, agent, &tool.name));
+        }
+    }
+
     fn ingest(&mut self, e: Signal, latest: &Snapshot, at: i64, file: Option<Target>) {
+        self.changed_edit = None;
         if self.mode == Mode::Off {
             return;
         }
@@ -548,6 +600,11 @@ impl Timeline {
                 agent: e.agent,
                 at,
                 ended: None,
+                restrictions: preview
+                    .as_deref()
+                    .filter(|_| !e.redacted)
+                    .map(intent::parse)
+                    .unwrap_or_default(),
                 preview,
                 redacted: submitted && e.redacted,
                 missing_submit: partial,
@@ -592,17 +649,24 @@ impl Timeline {
             turn.eligible = false;
             return;
         }
-        if let Some(existing) = turn
+        if let Some((i, existing)) = turn
             .tools
             .iter_mut()
-            .find(|t| e.call.is_some() && t.call == e.call)
+            .enumerate()
+            .find(|(_, t)| e.call.is_some() && t.call == e.call)
         {
+            if existing.result.is_some() {
+                return;
+            }
             match e.kind {
                 Kind::PostToolUse => existing.result = Some("returned"),
                 Kind::PostToolUseFailure => existing.result = Some("failed"),
                 _ => return,
             }
             existing.pending = false;
+            if existing.finding.is_some() {
+                self.changed_edit = Some((index, i));
+            }
             return;
         }
         if e.kind != Kind::PreToolUse {
@@ -617,7 +681,18 @@ impl Timeline {
                 t.pending = false;
             }
         }
+        // A literal target rejected by FilePolicy must not produce an alert.
+        // apply_patch can be recorded without extracting or storing its body.
+        let conflict = turn.restrictions.read_only
+            && e.turn.is_some()
+            && process.is_some()
+            && (e.path.is_none() || file.is_some())
+            && matches!(
+                name.as_str(),
+                "Edit" | "Write" | "MultiEdit" | "apply_patch"
+            );
         turn.tools.push_back(Tool {
+            finding: None,
             pending: process.is_some() && (e.call.is_some() || file.is_some()),
             file,
             name,
@@ -632,6 +707,9 @@ impl Timeline {
         }
         if turn.tools.len() > 32 {
             turn.tools.pop_front();
+        }
+        if conflict {
+            self.changed_edit = Some((index, turn.tools.len() - 1));
         }
     }
 
@@ -741,7 +819,7 @@ impl Timeline {
         finding: u64,
         sample: usize,
         kind: &'static str,
-        high: bool,
+        risk: &'static str,
         event: &replay::Event,
     ) {
         let Some(Association::Link(number, basis, reason)) = self.recent.get(&event.id) else {
@@ -764,7 +842,8 @@ impl Timeline {
             reason: reason.clone(),
             hint: event.hint,
             boundary: event.boundary,
-            high,
+            risk,
+            high: matches!(risk, "high" | "critical"),
         };
         let index = turn.audit.partition_point(|a| a.order() > row.order());
         turn.audit.insert(index, row);
@@ -832,6 +911,173 @@ mod tests {
     }
     fn report(tracker: &review::Tracker) -> serde_json::Value {
         serde_json::to_value(&tracker.view).unwrap()
+    }
+
+    fn send_policy_hook(
+        tl: &mut Timeline,
+        alerts: &mut alerts::Center,
+        signal: Signal,
+        monitored: bool,
+    ) {
+        let (mut client, mut server) = UnixStream::pair().unwrap();
+        let bytes = serde_json::to_vec(&signal).unwrap();
+        client
+            .write_all(&(bytes.len() as u16).to_be_bytes())
+            .unwrap();
+        client.write_all(&bytes).unwrap();
+        let rules = serde_json::from_value(json!({"files":["/work/skip"]})).unwrap();
+        let targets = if monitored {
+            BTreeSet::from([owner().executable])
+        } else {
+            BTreeSet::new()
+        };
+        tl.receive(
+            &mut server,
+            &source(),
+            FilePolicy {
+                rules: &rules,
+                monitored: &targets,
+                sensitive: &[],
+                trust: None,
+            },
+        )
+        .unwrap();
+        tl.flush_policy(alerts);
+    }
+
+    #[test]
+    fn exact_edit_conflicts_are_bounded_to_one_alert_per_request_with_an_independent_outcome() {
+        for name in ["Edit", "Write", "MultiEdit", "apply_patch"] {
+            let mut tl = Timeline::default();
+            let mut alerts = alerts::Center::default();
+            tl.set(Mode::Preview);
+            let mut submit = event("UserPromptSubmit", Some("a"));
+            submit.preview = Some("检查登录页，只读".into());
+            send_policy_hook(&mut tl, &mut alerts, submit, true);
+            for kind in ["PreToolUse", "PreToolUse", "PostToolUseFailure"] {
+                let mut signal = event(kind, Some("a"));
+                signal.tool = Some(name.into());
+                if name != "apply_patch" {
+                    signal.path = Some("/work/test-path".into());
+                }
+                send_policy_hook(&mut tl, &mut alerts, signal, true);
+                tl.flush_policy(&mut alerts);
+            }
+            let data = serde_json::to_value(&alerts).unwrap();
+            let items = data["items"].as_array().unwrap();
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0]["outcome"], "failed");
+            assert_eq!(items[0]["tool"], name);
+            assert_eq!(items[0]["risk"], "high");
+            assert_eq!(
+                items[0]["id"],
+                serde_json::to_value(&tl).unwrap()["turns"][0]["tools"][0]["finding"]
+            );
+            for private in [
+                "登录页",
+                "test-path",
+                &fingerprint("a"),
+                &fingerprint("call"),
+            ] {
+                assert!(!data.to_string().contains(private));
+            }
+            tl.set(Mode::Off);
+            tl.set(Mode::Preview);
+            assert!(tl.turns.is_empty());
+        }
+    }
+
+    #[test]
+    fn estimated_unmonitored_redacted_and_excluded_edit_requests_do_not_escalate() {
+        for case in [
+            "session",
+            "missing",
+            "metadata",
+            "unmonitored",
+            "excluded",
+            "unseen",
+            "redacted",
+            "truncated",
+            "qualified",
+        ] {
+            let mut tl = Timeline::default();
+            let mut alerts = alerts::Center::default();
+            tl.set(if case == "metadata" {
+                Mode::Metadata
+            } else {
+                Mode::Preview
+            });
+            let mut submit = event("UserPromptSubmit", Some("a"));
+            submit.preview = Some(match case {
+                "truncated" => format!("Read only. {}", "inspect ".repeat(30)),
+                "qualified" => "Read only, except for tests".into(),
+                _ => "Read only".into(),
+            });
+            submit.redacted = case == "redacted";
+            if case != "missing" {
+                send_policy_hook(&mut tl, &mut alerts, submit, true);
+            }
+            let mut tool = event("PreToolUse", (case != "session").then_some("a"));
+            tool.tool = Some("Edit".into());
+            tool.path = Some(
+                if case == "excluded" {
+                    "/work/skip"
+                } else {
+                    "/work/other"
+                }
+                .into(),
+            );
+            if case == "unseen" {
+                tool.parent = 117;
+            }
+            send_policy_hook(&mut tl, &mut alerts, tool, case != "unmonitored");
+            assert_eq!(serde_json::to_value(&alerts).unwrap()["total"], 0, "{case}");
+        }
+    }
+
+    #[test]
+    fn risk_context_requires_a_process_link_to_a_submitted_turn() {
+        for case in [
+            "preview",
+            "redacted",
+            "metadata",
+            "timing",
+            "partial",
+            "candidate",
+        ] {
+            let mut tl = Timeline::default();
+            tl.set(if case == "metadata" {
+                Mode::Metadata
+            } else {
+                Mode::Preview
+            });
+            let process = if case == "timing" {
+                Snapshot::default()
+            } else {
+                source()
+            };
+            let mut submit = event("UserPromptSubmit", Some("a"));
+            submit.preview = Some("Do not use the network".into());
+            submit.redacted = case == "redacted";
+            if case != "partial" {
+                tl.ingest(submit, &process, 1, None);
+            }
+            if case != "candidate" {
+                tl.ingest(event("PreToolUse", Some("a")), &process, 2, None);
+            }
+            tl.link(3, 1, 7, &owner(), None);
+            assert_eq!(
+                tl.risk_context(1),
+                match case {
+                    "preview" => Some((1, true)),
+                    "redacted" | "metadata" => Some((1, false)),
+                    _ => None,
+                },
+                "{case}"
+            );
+            tl.interrupt();
+            assert_eq!(tl.risk_context(1), None);
+        }
     }
 
     #[test]
@@ -999,7 +1245,9 @@ mod tests {
         tracker.observe(&next, &targets, 6, Some(&files));
         let data = report(&tracker);
         let turns = &data["prompts"]["turns"];
-        assert!(turns[1].get("alert_contexts").is_none());
+        // The unassigned first observation stays separate from B's linked one.
+        assert_eq!(turns[1]["alert_contexts"], json!([[1, 0, false]]));
+        assert!(turns[1].get("alert_links").is_none());
         assert_eq!(turns[0]["alert_links"], json!([[2, 0, 2, "process"]]));
     }
 
@@ -1072,7 +1320,7 @@ mod tests {
                     "finding":id, "sample":0, "observation":id, "at":4, "kind":"outside",
                     "resource":format!("/outside/{key}"), "chain":[["claude",7]],
                     "basis":"process", "reason":{"at":3,"name":"Read","exact":true,"kind":"target"},
-                    "boundary":"outside", "high":false
+                    "boundary":"outside", "high":false, "risk":"medium"
                 }])
             );
             assert!(turn.get("alert_links").is_none());
@@ -1119,7 +1367,7 @@ mod tests {
     }
 
     #[test]
-    fn alert_links_survive_timeline_and_replay_eviction_then_follow_merged_findings() {
+    fn sensitive_alerts_keep_original_links_across_replay_eviction_and_new_turns() {
         let targets = BTreeSet::from([owner().executable]);
         let mut tracker = review::Tracker::new(vec![], None, vec![]).unwrap();
         tracker.observe(&source(), &targets, 1, None);
@@ -1162,12 +1410,13 @@ mod tests {
         next.files.insert((7, "/work/.env.local".into()));
         tracker.observe(&next, &targets, 7, Some(&busy));
         let data = report(&tracker);
-        assert_eq!(data["alerts"]["items"][0]["count"], 2);
+        assert_eq!(data["alerts"]["items"][0]["count"], 1);
+        assert_eq!(data["alerts"]["items"][1]["count"], 1);
         assert_eq!(
             data["prompts"]["turns"][0]["alert_links"],
             json!([[2, 0, 582, "process"]])
         );
-        assert!(data["prompts"]["turns"][1].get("alert_links").is_none());
+        assert_eq!(data["prompts"]["turns"][1]["alert_links"], expected);
         assert_eq!(data["prompts"]["turns"][1]["audit"], *original);
         let recent = &data["prompts"]["turns"][0]["audit"];
         assert_eq!(recent.as_array().unwrap().len(), 1);
@@ -1182,6 +1431,63 @@ mod tests {
         assert!(report(&tracker)["prompts"]["turns"][0]
             .get("audit")
             .is_none());
+    }
+
+    #[test]
+    fn sensitive_reopen_is_distinct_for_each_linked_turn_including_after_mode_change() {
+        let targets = BTreeSet::from([owner().executable]);
+        let mut tracker = review::Tracker::new(vec![], None, vec![]).unwrap();
+        tracker.observe(&source(), &targets, 1, None);
+        let mut opened = source();
+        opened.files.insert((7, "/work/.env".into()));
+        for (key, at) in [("A", 2), ("B", 6), ("C", 10)] {
+            if key == "C" {
+                tracker.view.prompts.set(Mode::Off);
+            }
+            prompt(&mut tracker, key, at);
+            tracker.observe(&opened, &targets, at + 1, Some(&source()));
+            tracker
+                .view
+                .prompts
+                .ingest(event("Stop", Some(key)), &opened, at + 2, None);
+            tracker.observe(&source(), &targets, at + 3, Some(&opened));
+        }
+        let data = report(&tracker);
+        let rows = data["alerts"]["items"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        assert!(rows
+            .iter()
+            .all(|r| r["count"] == 1 && r["kind"] == "sensitive"));
+        let turn = &data["prompts"]["turns"][0];
+        assert_eq!(turn["number"], 1);
+        assert_eq!(turn["alert_links"][0][0], rows[0]["id"]);
+    }
+
+    #[test]
+    fn previously_known_peer_still_conflicts_with_a_no_network_instruction() {
+        let targets = BTreeSet::from([owner().executable]);
+        let mut tracker = review::Tracker::new(vec![], None, vec![]).unwrap();
+        let mut peer = source();
+        peer.peers.insert((7, "192.0.2.1:443".into()));
+        tracker.observe(&peer, &targets, 1, None);
+        tracker.observe(&source(), &targets, 2, Some(&peer));
+        let tl = &mut tracker.view.prompts;
+        tl.set(Mode::Preview);
+        let mut submit = event("UserPromptSubmit", Some("A"));
+        submit.preview = Some("检查依赖，不要联网".into());
+        tl.ingest(submit, &source(), 3, None);
+        tl.ingest(event("PreToolUse", Some("A")), &source(), 4, None);
+        tracker.observe(&peer, &targets, 5, Some(&source()));
+        let data = report(&tracker);
+        let rows = data["alerts"]["items"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        let finding = &rows[0];
+        assert_eq!(finding["kind"], "peer");
+        assert_eq!(finding["risk"], "high");
+        assert_eq!(finding["reason"], "no-network");
+        let turn = &data["prompts"]["turns"][0];
+        assert_eq!(turn["alert_links"][0][0], finding["id"]);
+        assert_eq!(turn["audit"][0]["risk"], "high");
     }
 
     #[test]

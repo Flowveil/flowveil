@@ -7,6 +7,28 @@ use sha2::{Digest, Sha256};
 pub(super) const LIMIT: usize = 100;
 const GROUP_MS: i64 = 600_000;
 
+// Urgency and the basis for the observation are separate. Process timing
+// alone cannot establish a successful write or transfer.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Risk {
+    Health,
+    Low,
+    Medium,
+    High,
+}
+
+impl Risk {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Health => "health",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub(super) struct Finding {
     id: u64,
@@ -16,6 +38,15 @@ pub(super) struct Finding {
     agent: usize,
     name: String,
     high: bool,
+    risk: Risk,
+    reason: &'static str,
+    evidence: &'static str,
+    #[serde(skip)]
+    scope: (Option<i64>, Option<u64>),
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outcome: Option<&'static str>,
     count: u64,
     // Applies only to the latest sample in a grouped discovery.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -34,6 +65,15 @@ pub(super) struct Finding {
 
 impl Finding {
     pub fn new(at: i64, kind: &'static str, agent: usize, name: &str) -> Self {
+        let (risk, reason, evidence) = match kind {
+            "cpu" | "memory" | "burst" => (Risk::Health, "runtime", "aggregate"),
+            "outside" => (Risk::Low, "outside-workspace", "sample"),
+            "repeat" => (Risk::Low, "repeat", "sample"),
+            "sensitive" => (Risk::High, "sensitive", "sample"),
+            "linked" => (Risk::High, "sensitive-peer", "sequence"),
+            "edit" => (Risk::High, "read-only", "hook"),
+            _ => (Risk::Medium, "new-peer", "sample"),
+        };
         Self {
             id: 0,
             at,
@@ -41,7 +81,13 @@ impl Finding {
             kind,
             agent,
             name: name.into(),
-            high: matches!(kind, "sensitive" | "linked" | "burst" | "cpu" | "memory"),
+            high: risk == Risk::High,
+            risk,
+            reason,
+            evidence,
+            scope: (None, None),
+            tool: None,
+            outcome: None,
             count: 1,
             baseline: false,
             samples: vec![],
@@ -53,6 +99,41 @@ impl Finding {
             expected: false,
             read: false,
         }
+    }
+
+    fn assess(&mut self, risk: Risk, reason: &'static str) {
+        self.risk = risk;
+        self.high = risk == Risk::High;
+        self.reason = reason;
+    }
+
+    pub fn file_context(
+        mut self,
+        task: Option<&scope::Task>,
+        turn: Option<u64>,
+        project_config: bool,
+    ) -> Self {
+        self.scope = (task.map(|t| t.started), turn);
+        let boundary = task.map(|t| t.boundary(&self.samples[0]));
+        if self.kind == "sensitive" && project_config && boundary.is_none_or(|b| b == "inside") {
+            self.assess(Risk::Medium, "project-config");
+        }
+        if self.kind == "outside" && boundary == Some("outside") {
+            self.assess(Risk::Medium, "outside-task");
+        }
+        self
+    }
+
+    pub fn restricted_network(mut self, turn: u64) -> Self {
+        self.assess(Risk::High, "no-network");
+        self.evidence = "process";
+        self.scope.1 = Some(turn);
+        self
+    }
+
+    pub fn sustained_launches(mut self) -> Self {
+        self.assess(Risk::Medium, "launch-growth");
+        self
     }
 
     pub fn evidence(mut self, sample: &str, chain: &activity::Lineage) -> Self {
@@ -198,7 +279,7 @@ impl Center {
                     if visible {
                         prompts.pin_alert(finding.id, index, event.id);
                     }
-                    prompts.audit(finding.id, index, finding.kind, finding.high, event);
+                    prompts.audit(finding.id, index, finding.kind, finding.risk.label(), event);
                 }
             }
         }
@@ -209,7 +290,11 @@ impl Center {
         let mut tasks = BTreeSet::new();
         let mut total = 0;
         let mut high = 0;
-        for item in self.items.iter().filter(|i| !i.read && !i.expected) {
+        for item in self
+            .items
+            .iter()
+            .filter(|i| i.risk >= Risk::Medium && !i.read && !i.expected)
+        {
             if item.kind == "repeat" && item.task.is_some_and(|task| !tasks.insert(task)) {
                 continue;
             }
@@ -309,31 +394,53 @@ impl Center {
         sample: &str,
         chain: &activity::Lineage,
     ) {
-        if kind == "sensitive" {
+        self.add(Finding::new(at, kind, agent, name).evidence(sample, chain));
+    }
+
+    // A hook reports a request and possibly an outcome. Never copy its path
+    // or prompt into the center, or claim the requested write took place.
+    pub fn add_edit(&mut self, at: i64, agent: &str, tool: &str) -> u64 {
+        let mut finding = Finding::new(at, "edit", 0, agent);
+        finding.tool = Some(tool.to_owned());
+        self.add(finding);
+        self.total
+    }
+
+    pub fn edit_outcome(&mut self, id: u64, result: &'static str) {
+        if let Some(item) = self
+            .items
+            .iter_mut()
+            .find(|i| i.kind == "edit" && i.id == id)
+        {
+            item.outcome = Some(result);
+        }
+    }
+
+    pub fn add(&mut self, mut event: Finding) {
+        if let Some(sample) = event.samples.first().filter(|_| event.kind == "sensitive") {
             let key = Sha256::new()
-                .chain_update(agent.to_le_bytes())
+                .chain_update(event.agent.to_le_bytes())
+                .chain_update(event.scope.0.unwrap_or_default().to_le_bytes())
+                .chain_update(event.scope.1.unwrap_or_default().to_le_bytes())
                 .chain_update(sample)
                 .finalize()
                 .into();
             if self.seen.contains(&key) {
                 return;
             }
-            // At capacity keep reporting, rather than suppressing unknown paths.
             if self.seen.len() < 4096 {
                 self.seen.insert(key);
             }
         }
-        self.add(Finding::new(at, kind, agent, name).evidence(sample, chain));
-    }
-
-    pub fn add(&mut self, mut event: Finding) {
         // Only combine like evidence from one application. Keep the most recent
         // chain with its own observation. New evidence reopens a reviewed group.
         let prior = self.items.iter().position(|i| {
             i.kind == event.kind
                 && i.agent == event.agent
                 && (0..GROUP_MS).contains(&event.at.saturating_sub(i.at))
-                && event.kind != "repeat"
+                && !matches!(event.kind, "repeat" | "edit")
+                && event.scope == i.scope
+                && event.reason == i.reason
         });
         if let Some(old) = prior.and_then(|index| self.items.remove(index)) {
             event.at = old.at;
@@ -356,7 +463,14 @@ impl Center {
         event.id = self.total;
         self.items.push_front(event);
         if self.items.len() > LIMIT {
-            if let Some(old) = self.items.pop_back() {
+            // Prefer the oldest quiet observation over actionable evidence.
+            let index = self
+                .items
+                .iter()
+                .rposition(|i| i.risk < Risk::Medium || i.expected || i.read)
+                .or_else(|| self.items.iter().rposition(|i| !i.high))
+                .unwrap_or(LIMIT);
+            if let Some(old) = self.items.remove(index) {
                 self.displace(old);
             }
         }
@@ -407,6 +521,98 @@ mod tests {
         }
     }
     #[test]
+    fn risk_quiet_activity_and_health_leave_unread_and_recent_high_clear() {
+        let mut c = Center::default();
+        c.discovery(10, 1, "agent", "outside", "/project-other/x", &vec![]);
+        c.add(Finding::new(20, "repeat", 1, "agent").measure(6., 6.));
+        c.level(30, 1, "agent", "cpu", 205., 200.);
+        c.level(40, 1, "agent", "memory", 4100., 4096.);
+        c.workspace(50, Some(25));
+        assert_eq!(c.unread(), (0, 0));
+        assert_eq!(c.recent_high(50), 0);
+        let data = serde_json::to_value(&c).unwrap();
+        assert_eq!(data["items"][0]["risk"], "health");
+        assert_eq!(data["items"][0]["evidence"], "aggregate");
+        assert_eq!(data["items"][4]["risk"], "low");
+        c.discovery(60, 1, "agent", "peer", "192.0.2.1:443", &vec![]);
+        assert_eq!(c.unread(), (1, 0));
+    }
+
+    #[test]
+    fn risk_health_and_activity_churn_do_not_displace_high_findings() {
+        let mut c = Center::default();
+        c.add(Finding::new(1, "sensitive", 1, "agent"));
+        for n in 0..120 {
+            c.add(Finding::new(2, "repeat", n, "agent"));
+        }
+        assert_eq!(c.items.len(), LIMIT);
+        assert_eq!(c.unread(), (1, 1));
+    }
+
+    #[test]
+    fn risk_distinguishes_project_config_from_credentials_and_explicit_rules() {
+        let temp = tempfile::tempdir().unwrap();
+        let work = temp.path().canonicalize().unwrap();
+        let mut tracker =
+            review::Tracker::new(vec![work.clone()], None, vec![work.join("secure")]).unwrap();
+        let targets = BTreeSet::from(["/agent".into()]);
+        let mut snapshot = Snapshot::default();
+        snapshot.current.insert(1, agent("/agent", 0));
+        snapshot
+            .files
+            .insert((1, work.join(".env").to_string_lossy().into_owned()));
+        tracker.observe(&snapshot, &targets, 1, None);
+        assert_eq!(tracker.view.alerts.unread(), (1, 0));
+        let prior = snapshot;
+        let mut snapshot = Snapshot {
+            current: prior.current.clone(),
+            ..Default::default()
+        };
+        snapshot
+            .files
+            .insert((1, work.join("secure/.env").to_string_lossy().into_owned()));
+        snapshot
+            .files
+            .insert((1, "/Users/example/.ssh/id_ed25519".into()));
+        tracker.observe(&snapshot, &targets, 2, Some(&prior));
+        assert_eq!(tracker.view.alerts.unread(), (2, 1));
+        let prior = snapshot;
+        let mut next = Snapshot {
+            current: prior.current.clone(),
+            ..Default::default()
+        };
+        next.files.insert((
+            1,
+            work.join(".env.production").to_string_lossy().into_owned(),
+        ));
+        tracker.observe(&next, &targets, 3, Some(&prior));
+        assert!(
+            tracker.view.alerts.items[0].high,
+            "production configuration must stay high"
+        );
+    }
+
+    #[test]
+    fn risk_repeated_launch_growth_requires_more_samples_before_review() {
+        let mut tracker = review::Tracker::new(vec![], None, vec![]).unwrap();
+        let targets = BTreeSet::from(["/agent".into()]);
+        let mut prior = Snapshot::default();
+        prior.current.insert(1, agent("/agent", 0));
+        tracker.observe(&prior, &targets, 0, None);
+        for tick in 1..=7 {
+            let mut next = Snapshot::default();
+            next.current.insert(1, agent("/agent", 0));
+            for n in 0..4 {
+                next.current.insert(10 * tick + n, agent("/bin/tool", 1));
+            }
+            tracker.observe(&next, &targets, i64::from(tick) * 2000, Some(&prior));
+            prior = next;
+            assert_eq!(tracker.view.alerts.unread(), (usize::from(tick >= 6), 0));
+        }
+        assert_eq!(tracker.view.alerts.total, 2);
+    }
+
+    #[test]
     fn archive_marks_are_atomic_and_distinct_from_reused_live_ids() {
         let mut c = Center::default();
         c.add(Finding::new(10, "sensitive", 1, "test"));
@@ -449,7 +655,7 @@ mod tests {
         assert!(c.mark_read("1,2"));
         assert_eq!(c.unread(), (1, 1));
         for _ in 0..2 {
-            let mut repeat = Finding::new(4, "repeat", 1, "app");
+            let mut repeat = Finding::new(4, "repeat", 1, "app").sustained_launches();
             repeat.task = Some(10);
             c.add(repeat);
         }

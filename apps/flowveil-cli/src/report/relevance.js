@@ -223,47 +223,71 @@ function assessRelevance(preview, { event, tool, basis }, zh = false) {
 function assessDeviation(preview, { event, tool, basis }, zh = false) {
   if (!preview?.trim() || basis === "time" || event?.baseline) return;
   if (event && basis !== "process") return;
-  const p = preview.toLowerCase().replace(/’/g, "'").trim();
-  const clauses = p
-    .split(/[，。；！：,;!:\n]|\.(?=\s|$)|\s+and\s+/)
-    .map((s) => s.trim().replace(/^(?:please\s+|请)/, ""));
+  // Mirror the monitor's conservative exclusions for quoted directives,
+  // exceptions and truncated prompt previews (watch/prompts/intent.rs).
+  const p = preview
+    .toLowerCase()
+    .replace(/don['’]t/g, "do not")
+    .replaceAll("不允许", "禁止")
+    .trim();
+  const clauses = p.split(/[，。；！：,;!:\n]|\.(?=\s|$)|\s+and\s+/).map((s) =>
+    s
+      .trim()
+      .replace(/^(?:please\s+|请)/, "")
+      .trim(),
+  );
   const qualified =
-    /\b(?:unless|except|if)\b|除非|例外|可以|(?<!不)允许|如果/.test(p);
+    /[…“”‘’"'`「」?？]|\b(?:unless|except|if|but|however|may|allow|allowed|ignore|instead|example|translate|quote)\b|除非|例外|如果|允许|可以|但是|不过|忽略|翻译|例如|不是/.test(
+      p,
+    );
   const readOnly = (s) =>
     /^read[- ]only(?: (?:mode|review|audit|inspection))?$/.test(s) ||
     /^no (?:file )?(?:edits?|writes?|changes?|modifications?|editing)$/.test(
       s,
     ) ||
-    /^(?:do not|don't|never) (?:make (?:any )?changes|(?:edit|modify|change|write(?: to)?)(?: (?:any )?(?:files?|code|anything))?)$/.test(
+    /^(?:do not|never) (?:make (?:any )?changes|(?:edit|modify|change|write(?: to)?)(?: (?:any )?(?:files?|code|anything))?)$/.test(
       s,
     ) ||
     /^只读(?:模式|检查|分析|审查|查看|操作)?$/.test(s) ||
-    /^(?:不要|禁止|不得|勿|别|不允许|不)(?:改动?|修改|写入|编辑|更改)(?:任何)?(?:代码|文件|内容)?$/.test(
+    /^(?:不要|禁止|不得|勿|别|不)(?:改动?|修改|写入|编辑|更改)(?:任何)?(?:代码|文件|内容)?$/.test(
       s,
     );
   if (
     !qualified &&
     /^(?:write|edit|multiedit|apply_patch)$/i.test(tool?.name) &&
     clauses.some(readOnly)
-  )
+  ) {
+    const outcome =
+      tool.result === "failed"
+        ? zh
+          ? "编辑请求失败"
+          : "The edit request failed"
+        : tool.result === "returned"
+          ? zh
+            ? "编辑请求已返回"
+            : "The edit request returned"
+          : zh
+            ? "工具发起了编辑请求"
+            : "An edit was requested";
     return {
       rule: "read-only",
       label: zh ? "核对编辑请求" : "Check edit request",
       reason: zh
-        ? "提示词要求只读，但工具请求修改文件。无法确认文件是否发生变化。"
-        : "The prompt asks for read-only work. An edit was requested. A file change is unconfirmed.",
+        ? "提示词要求只读。" + outcome + "，无法确认文件是否发生变化。"
+        : "The prompt asks for read-only work. " +
+          outcome +
+          ". A file change is unconfirmed.",
     };
+  }
   if (!event) return;
   const noNetwork = (s) =>
     /^no (?:network|internet)(?: access| calls| requests| connections)?$/.test(
       s,
     ) ||
-    /^(?:do not|don't|never) (?:go online|(?:use|access|connect to) (?:the )?(?:network|internet))$/.test(
+    /^(?:do not|never) (?:go online|(?:use|access|connect to) (?:the )?(?:network|internet))$/.test(
       s,
     ) ||
-    /^(?:不要|禁止|不得|勿|别|不允许|不)(?:联网|上网|访问网络|使用网络)$/.test(
-      s,
-    );
+    /^(?:不要|禁止|不得|勿|别|不)(?:联网|上网|访问网络|使用网络)$/.test(s);
   if (
     !qualified &&
     event.kind === "peer" &&
@@ -432,6 +456,7 @@ function indexPromptEvidence(review) {
   const turns = new Map(),
     observations = new Map(),
     byId = new Map(),
+    requests = new Map(),
     pinned = new Map(),
     contexts = new Map();
   const key = (at, chain, resource) => JSON.stringify([at, chain, resource]);
@@ -456,7 +481,9 @@ function indexPromptEvidence(review) {
         unique(turns, event.id, { turn, basis: a.basis });
     }
     // A paired tool can still be visible after its ID left the recent links.
-    for (const tool of turn.tools || []) {
+    for (const [index, tool] of (turn.tools || []).entries()) {
+      if (Number.isSafeInteger(tool.finding) && tool.finding > 0)
+        unique(requests, tool.finding, { turn, tool, index, basis: "hook" });
       const id = tool.file?.observation;
       const event = byId.get(id);
       if (
@@ -482,6 +509,19 @@ function indexPromptEvidence(review) {
     if (link) return { ...link, event };
   };
   function find(item, index) {
+    // A policy finding is attached to the exact request. A sampled file,
+    // stale replay link or nearby turn cannot substitute for a missing tool.
+    if (item.kind === "edit") {
+      const match = requests.get(item.id);
+      if (
+        index === 0 &&
+        match?.tool.exact &&
+        match.tool.name === item.tool &&
+        promptPreview(review.prompts, match.turn)?.trim()
+      )
+        return match;
+      return;
+    }
     const linked = item.kind === "linked";
     if (index > (linked ? 1 : 0)) return;
     const k = key(
@@ -491,8 +531,13 @@ function indexPromptEvidence(review) {
     );
     const pin = pinned.get(item.id + "-" + index);
     if (pin === null) return;
-    if (pin && !byId.has(pin.id)) return pin;
     const event = observations.get(k);
+    if (
+      item.reason === "no-network" &&
+      (pin || forEvent(event))?.basis !== "process"
+    )
+      return;
+    if (pin && !byId.has(pin.id)) return pin;
     if (!event || event.baseline || (pin && pin.id !== event.id)) return;
     const kind = linked ? (index ? "peer" : "sensitive") : item.kind;
     if (
@@ -511,6 +556,7 @@ function indexPromptEvidence(review) {
     return forEvent(observations.get(key(at, chain, resource)));
   }
   function candidates(item, index) {
+    if (item.kind === "edit") return [];
     return contexts.get(item.id + "-" + index) || [];
   }
   return { forEvent, forSample, find, candidates };
@@ -551,11 +597,20 @@ function missingPromptSubmission(l) {
 // Only the monitor knows which tool was eligible when it sampled the
 // event. A later request or return must never rewrite that explanation.
 function explainAlertLink(
-  { turn, basis, event, id, reason: retained },
+  { turn, basis, event, id, reason: retained, tool: request },
   at,
   time,
   l,
 ) {
+  if (basis === "hook") {
+    const name = time(request.at) + " · " + request.name;
+    return l(
+      name +
+        " had the same turn ID as the prompt. The hook confirms a request only. File changes are unconfirmed.",
+      name +
+        " 请求与提示词的轮次 ID 一致。钩子仅记录到请求，无法确认文件是否发生变化。",
+    );
+  }
   const observation = event?.id ?? id;
   const reason = retained || turn.alert_reasons?.[observation];
   const paired = turn.tools.find(
@@ -655,6 +710,11 @@ function promptLookup(review, zh, text, time, openTurn, series) {
       return l(
         "Prompt capture is off. Enable previews in the Flowveil menu for future prompts.",
         "提示词采集已关闭。可在 Flowveil 菜单的「提示词时间线」开启预览，只对新提示词生效。",
+      );
+    if (item.kind === "edit")
+      return l(
+        "The original tool request or prompt preview is no longer available in this timeline.",
+        "当前时间线中没有可用于核对的原始工具请求或提示词预览。",
       );
     if (!timeline.turns.length && timeline.unmatched)
       return missingPromptSubmission(l);
@@ -819,12 +879,16 @@ function promptLookup(review, zh, text, time, openTurn, series) {
         const box = alertLine(
           turn,
           heading,
-          turn.alert_reasons?.[event?.id ?? id]?.kind === "target"
-            ? l("Hook + OS sample", "Hook 与系统采样一致")
-            : source(turn, basis, event?.id ?? id),
+          basis === "hook"
+            ? l("Turn ID match", "轮次 ID 匹配")
+            : turn.alert_reasons?.[event?.id ?? id]?.kind === "target"
+              ? l("Hook + OS sample", "Hook 与系统采样一致")
+              : source(turn, basis, event?.id ?? id),
         );
-        const observation = event?.id ?? id;
+        const observation =
+          basis === "hook" ? hookStepId(turn, match.index) : (event?.id ?? id);
         const visible =
+          basis === "hook" ||
           turn.audit?.some((a) => a.observation === observation) ||
           (event &&
             (turn.links.some(([id]) => id === event.id) ||
@@ -846,17 +910,7 @@ function promptLookup(review, zh, text, time, openTurn, series) {
             explainAlertLink(match, alertSampleTime(item, sample), time, l),
           ),
         );
-        if (!event) {
-          box.append(
-            text(
-              "small",
-              l(
-                "The original observation has left replay.",
-                "原始观测已超出回放保留范围。",
-              ),
-            ),
-          );
-        } else {
+        if (event) {
           const assessment = assessRelevance(
             promptPreview(timeline, turn),
             { event, basis },
@@ -866,6 +920,16 @@ function promptLookup(review, zh, text, time, openTurn, series) {
             box.append(
               text("small", assessment.label + " · " + assessment.reason),
             );
+        } else if (basis !== "hook") {
+          box.append(
+            text(
+              "small",
+              l(
+                "The original observation has left replay.",
+                "原始观测已超出回放保留范围。",
+              ),
+            ),
+          );
         }
         group.append(box);
       }

@@ -2173,6 +2173,12 @@ button.resource-row:is(:hover, [aria-pressed="true"]) {
 .alert-card.severe {
   border-inline-start-color: #ff9468;
 }
+.alert-card[data-risk="health"], .alert-card[data-risk="normal"] {border-inline-start-color: #729aa4;}
+.alert-card[data-risk="low"] {border-inline-start-color: #77748a;}
+.alert-card[data-risk="medium"] {border-inline-start-color: #cfab65;}
+.alert-card[data-risk="medium"] .alert-card-head span {color: #ffcc83; background: #372918;}
+.alert-card[data-risk="health"] .alert-card-head span, .alert-card[data-risk="normal"] .alert-card-head span {background: #182829; color: #95d7cc;}
+.alert-card-head .risk-evidence {color: #b8bbce; font-size: 12px; overflow-wrap: anywhere;}
 .alert-card-head span {
   font-size: 12px;
   background: #252037;

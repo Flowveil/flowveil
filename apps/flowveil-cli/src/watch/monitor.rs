@@ -813,6 +813,7 @@ impl Worker {
                                     )
                                     .is_ok()
                             {
+                                t.view.prompts.flush_policy(&mut t.view.alerts);
                                 prompts_dirty = true;
                             }
                         }

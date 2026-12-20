@@ -213,3 +213,70 @@ assert.match(absent.gaps.get(1), /submission/i);
 coverage.alerts.items = [];
 assert.equal(audit(coverage, true).health.eligible, 0);
 console.log("Prompt audit checks passed");
+
+// Keep an edit request and a sampled file distinct even when they share
+// the same timestamp. Only the tool containing the finding ID can own it.
+const request = {
+  name: "Edit",
+  at: 50,
+  exact: true,
+  result: "failed",
+  finding: 36,
+  file: { path: event.resource, observation: 32, sensitive: true },
+};
+const edit = {
+  ...item(36, "edit"),
+  risk: "high",
+  high: true,
+  tool: "Edit",
+  outcome: "failed",
+  reason: "read-only",
+  samples: [],
+  chain: [],
+  last: 50,
+};
+const editTurn = {
+  ...first,
+  at: 1,
+  links: [[32, "process"]],
+  audit: [{ ...record(40, 32, 50, "outside"), risk: "low" }],
+  tools: [{ name: "Read", at: 50, exact: true }, request],
+};
+const riskReview = {
+  replay: { events: [event] },
+  prompts: { mode: "preview", turns: [editTurn] },
+  alerts: {
+    items: [
+      edit,
+      { ...item(40, "outside"), risk: "low" },
+      { ...item(41, "repeat"), risk: "normal" },
+      { ...item(42, "cpu"), risk: "health" },
+    ],
+    inbox: [{ ...edit, id: "a1" }],
+  },
+};
+const result = audit(riskReview, false);
+assert.equal(result.health.eligible, 1);
+assert.equal(result.health.linked, 1);
+assert.equal(result.health.hook, 1);
+assert.equal(result.health.process, 0);
+assert.equal(result.health.timed, 0);
+assert.equal(result.health.aggregate, 1);
+assert.equal(result.unassigned.length, 0);
+assert.equal(result.turns[0].findings.size, 1);
+assert.equal(result.turns[0].signals, 1);
+const withAlert = result.turns[0].entries.filter((step) => step.alerts.length);
+assert.equal(withAlert.length, 1);
+assert.equal(withAlert[0].tool, request);
+assert.equal(withAlert[0].alerts[0].finding, 36);
+assert.equal(withAlert[0].index, 1);
+assert.equal(withAlert[0].deviation.rule, "read-only");
+assert.equal(withAlert[0].tool.result, "failed");
+assert.equal(result.turns[0].deviations.length, 1);
+editTurn.tools.pop();
+const old = audit(riskReview, true);
+assert.equal(old.health.linked, 0);
+assert.equal(old.turns[0].findings.size, 0);
+assert.equal(old.unassigned[0].id, 36);
+assert.match(old.health.gaps.get(36), /工具请求/);
+console.log("Edit request audit checks passed");

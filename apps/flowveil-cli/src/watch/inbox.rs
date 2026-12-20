@@ -50,6 +50,7 @@ struct Summary {
     read: bool,
     expected: bool,
     task: Option<u64>,
+    risk: Option<String>,
 }
 
 fn valid_archive(base: &str, name: &str) -> bool {
@@ -108,6 +109,7 @@ fn unread(prior: Vec<Summary>, archive: &str, legacy: bool) -> Vec<Card> {
     prior
         .into_iter()
         .filter(|item| !item.read && !item.expected)
+        .filter(|item| !matches!(item.risk.as_deref(), Some("low" | "normal" | "health")))
         .filter(|item| item.kind != "repeat" || item.task.is_none_or(|task| tasks.insert(task)))
         .map(|item| Card {
             id: String::new(),
@@ -171,7 +173,15 @@ pub(super) fn restore(output: &Path, previous: &Path, center: &mut alerts::Cente
             || card.name.len() > 1024
             || !matches!(
                 card.kind.as_str(),
-                "sensitive" | "linked" | "outside" | "peer" | "repeat" | "burst" | "cpu" | "memory"
+                "sensitive"
+                    | "linked"
+                    | "outside"
+                    | "peer"
+                    | "repeat"
+                    | "burst"
+                    | "cpu"
+                    | "memory"
+                    | "edit"
             )
         {
             center.archive_incomplete = true;
@@ -245,6 +255,24 @@ mod tests {
         let mut after = alerts::Center::default();
         restore(&output, &next, &mut after);
         assert_eq!(after.unread(), (0, 0));
+    }
+
+    #[test]
+    fn policy_alerts_survive_but_quiet_records_never_resurface_as_unread() {
+        let root = tempfile::tempdir().unwrap();
+        let mut c = alerts::Center::default();
+        c.add(alerts::Finding::new(1, "repeat", 1, "agent"));
+        c.add(alerts::Finding::new(2, "outside", 1, "agent"));
+        c.level(3, 1, "agent", "memory", 5000., 4096.);
+        let id = c.add_edit(4, "codex", "Edit");
+        c.edit_outcome(id, "failed");
+        let archive = write(root.path(), "120000", serde_json::to_value(c).unwrap());
+        let mut restored = alerts::Center::default();
+        restore(&root.path().join("live"), &archive, &mut restored);
+        assert_eq!(restored.unread(), (1, 1));
+        assert_eq!(restored.inbox[0].kind, "edit");
+        assert!(!restored.archive_incomplete);
+        assert_eq!(restored.recent_high(5), 0);
     }
 
     #[test]

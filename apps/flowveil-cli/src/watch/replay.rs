@@ -82,6 +82,14 @@ impl Log {
         self.total
     }
 
+    pub fn new_peers(&self, since: u64) -> impl Iterator<Item = &Event> {
+        self.events
+            .iter()
+            .rev()
+            .take_while(move |e| e.id > since)
+            .filter(|e| !e.baseline && e.kind == "peer" && alerts::external(&e.resource))
+    }
+
     pub fn link_prompts(
         &self,
         since: u64,
@@ -169,12 +177,14 @@ impl Log {
             }
             run.4 |= sensitive.contains(&e.task);
             let reached = run.2 >= 6 && run.3 >= 3;
+            let escalated = run.2 >= 24 && run.3 >= 6;
             if run.1 != e.at {
                 run.3 += 1;
             }
             run.1 = e.at;
             run.2 += 1;
-            if !reached && e.at == at && run.2 >= 6 && run.3 >= 3 {
+            let growth = !escalated && run.2 >= 24 && run.3 >= 6;
+            if e.at == at && (growth || (!reached && run.2 >= 6 && run.3 >= 3)) {
                 let pid = e.chain.last().unwrap().1;
                 let Some(root) = owners.get(&pid) else {
                     continue;
@@ -182,7 +192,10 @@ impl Log {
                 let id = ids[&snapshot.current[root].executable];
                 let mut finding = alerts::Finding::new(at, "repeat", id, &e.agent)
                     .evidence(&e.resource, &e.chain)
-                    .measure(run.2 as f64, 6.);
+                    .measure(run.2 as f64, if growth { 24. } else { 6. });
+                if growth {
+                    finding = finding.sustained_launches();
+                }
                 finding.task = Some(e.task);
                 if !run.4 {
                     finding.pattern = e.pattern.clone();

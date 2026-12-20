@@ -313,6 +313,27 @@ impl Tracker {
             .alerts(at, &owners, snapshot, &self.ordinals, &mut view.alerts);
         view.usage.alerts(&mut view.alerts);
         let agent = |id: &u32| snapshot.current[&owners[id]].executable.as_str();
+        // An explicit restriction applies to familiar destinations too.
+        // Only a unique process match can elevate a peer, never timing alone.
+        let mut restricted = BTreeSet::new();
+        for event in view.replay.new_peers(before_replay) {
+            let Some((turn, true)) = view.prompts.risk_context(event.id) else {
+                continue;
+            };
+            let Some((_, pid)) = event.chain.last() else {
+                continue;
+            };
+            let target = agent(pid);
+            let name =
+                application::label(target).unwrap_or_else(|| snapshot.current[&owners[pid]].name());
+            view.alerts.add(
+                alerts::Finding::new(at, "peer", self.ordinals[target], name)
+                    .evidence(&event.resource, &event.chain)
+                    .restricted_network(turn),
+            );
+            restricted.insert((*pid, event.resource.as_str()));
+        }
+        let task = view.task.as_ref().filter(|t| t.ended.is_none());
         for (i, entry @ (pid, file)) in snapshot.files.iter().enumerate() {
             // Check all matching paths, even if the 64-trace correlation
             // window filled up in this one sample.
@@ -324,13 +345,29 @@ impl Tracker {
                 let target = agent(pid);
                 let name = application::label(target)
                     .unwrap_or_else(|| snapshot.current[&owners[pid]].name());
-                view.alerts.discovery(
-                    at,
-                    self.ordinals[target],
-                    name,
-                    "sensitive",
-                    file,
-                    &activity::lineage(&snapshot.current, targets, *pid),
+                let chain = activity::lineage(&snapshot.current, targets, *pid);
+                let turn = if view.prompts.mode == prompts::Mode::Off {
+                    None
+                } else {
+                    view.replay
+                        .alert_observation(at, &chain, file, "sensitive", None)
+                        .and_then(|e| view.prompts.risk_context(e.id))
+                        .map(|(number, _)| number)
+                };
+                // An in-project .env is still reviewable. Explicit sensitive
+                // rules and credential/key matches retain their high priority.
+                let project_config = !view.workspaces.is_empty()
+                    && view.outside.binary_search(&i).is_err()
+                    && matches!(
+                        Path::new(file).file_name().and_then(|n| n.to_str()),
+                        Some(".env" | ".env.local" | ".env.development" | ".env.test")
+                    )
+                    && flowveil_detection::assets::asset_hint(Path::new(file), &self.sensitive)
+                        == Some("Environment file");
+                view.alerts.add(
+                    alerts::Finding::new(at, "sensitive", self.ordinals[target], name)
+                        .evidence(file, &chain)
+                        .file_context(task, turn, project_config),
                 );
             }
             let group = groups.get_mut(agent(pid)).unwrap();
@@ -382,14 +419,17 @@ impl Tracker {
                 };
                 let chain = activity::lineage(&snapshot.current, targets, pid);
                 if hint.is_none() && alerts::unusual(kind, resource) {
-                    view.alerts.discovery(
-                        at,
-                        ordinal,
-                        application::label(target).unwrap_or(agent),
-                        kind,
-                        resource,
-                        &chain,
-                    );
+                    let name = application::label(target).unwrap_or(agent);
+                    if kind == "outside" {
+                        view.alerts.add(
+                            alerts::Finding::new(at, kind, ordinal, name)
+                                .evidence(resource, &chain)
+                                .file_context(task, None, false),
+                        );
+                    } else if !restricted.contains(&(pid, resource)) {
+                        view.alerts
+                            .discovery(at, ordinal, name, kind, resource, &chain);
+                    }
                 }
                 let family = if kind == "outside" && hint.is_none() {
                     view.replay.family(snapshot, &chain)

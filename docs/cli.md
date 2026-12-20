@@ -265,9 +265,9 @@ instance qualifies for the longer window. A matching return or failure,
 a turn ending, a process change or a sampling interruption closes that
 window. Concurrent candidates, sampling gaps, unrecognized executable
 names and short-lived operations can leave events unlinked. Hooks may be
-missing or supplied by other local programs. Hook events do not change
-alert thresholds, priority, notifications or trust. The
-timeline keeps up to 40 turns, 32 recent tools and 32 replay references per
+missing or supplied by other local programs. In preview mode, explicit
+read-only and network restrictions can raise [alerts](#alert-center).
+Hooks cannot change trust settings. The timeline keeps up to 40 turns, 32 recent tools and 32 replay references per
 turn. Older observations can expire from replay. Task reports and daily
 summaries omit prompt text.
 
@@ -323,7 +323,8 @@ the step behind the summary.
   A connection alone cannot establish what was sent or why. Short previews,
   exceptions and unfamiliar wording can cause misses or false positives.
   These checks skip timing-only estimates and turns without a preview.
-  They do not call a model, block tools or trigger notifications.
+  The audit highlights never block tools or call a model. The monitor
+  can also issue an alert for the stronger matches described below.
 - **Unassigned** shows turns missing a prompt submission and current alerts
   with unassigned evidence. Open the alert to check any candidate prompts.
   Concurrent sessions and gaps in sampling can prevent a unique match.
@@ -338,7 +339,8 @@ current timeline. The monitor cannot reconstruct earlier prompts.
 #### Prompt link health
 
 The ratio counts retained alerts in this run whose latest evidence links
-to a submitted turn. Both the file and connection need a link for a paired
+to a submitted turn. Exact hook requests appear separately from process
+and timing estimates. Low-risk observations are excluded. Both the file and connection need a link for a paired
 alert. If either link relies on timing alone, the whole alert counts as a
 timing estimate. A process match still cannot prove intent. CPU, memory
 and rapid workspace changes span multiple samples and appear separately.
@@ -510,7 +512,7 @@ A workspace change appears alongside a session only when its timestamp
 falls in that span and an open path and PID chain match. Other programs
 could have made the change. File and TCP alerts are linked by their latest
 evidence. Repeated launches link to the session where the threshold was
-reached. Aggregate workspace and resource alerts stay in the alert center.
+reached. Workspace and resource totals appear under **Alerts → Runtime health**.
 
 **Recurring launch chains** ranks identical executable paths seen across
 at least two retained sessions by session count and then launch count.
@@ -525,15 +527,40 @@ status. Each card shows the latest evidence, why it was flagged and where
 to check next. All evaluation happens locally in the monitor without a
 model or an open browser. Alerts cannot establish intent or block actions.
 
-| Signal | Rule | Desktop priority |
+The risk label describes urgency. The evidence label tells you what was
+observed. **High** groups can trigger a generic notification when enabled.
+**Medium** groups enter the unread list. **Low-risk activity** and
+**Runtime health** have separate filters and never add to the unread count.
+Expected launches remain under **Expected**. Flowveil reserves **Critical**
+for confirmed severe impact. The current observations cannot establish
+that level of impact automatically.
+
+| Signal | Rule | Priority |
 | --- | --- | --- |
-| Sensitive path | First observed open for an application in this run, including the initial sample. Up to 4,096 app and path fingerprints are remembered. | High |
-| Sensitive path followed by TCP | The first later TCP observation on the same process within 30 seconds includes a non-loopback peer. Uses the last 64 sensitive traces and requires continuous sampling. Timing cannot establish a transfer. | High |
-| Workspace changes | At least 20 file changes observed in the last 30 seconds with `--audit-workspace`. A file can change more than once. Any process could have made the changes. | High |
-| CPU or resident memory | At least 60 seconds of complete readings at or above the per-application threshold. | High |
-| Unfamiliar TCP endpoint | A new non-loopback address and port compared with the executable’s baseline. A local proxy can hide the destination. | Review |
-| Outside path | A new open path outside all configured workspaces compared with that baseline. Routine temporary and cache paths are skipped. | Review |
-| Repeated launches | Six or more instances in at least three samples under the same parent chain. See [Repeated activity](#repeated-activity). | Review |
+| Edit requested during read-only work | A monitored agent requested `Edit`, `MultiEdit`, `Write` or `apply_patch` with the same turn ID as a read-only instruction. | High |
+| Network restriction | The monitor saw a new non-loopback TCP peer in a process tree linked to a prompt restricting network use. Familiar addresses also qualify. Timing alone cannot escalate the signal. | High |
+| Sensitive path followed by TCP | The first later TCP observation for the same process within 30 seconds includes a non-loopback peer. Only the last 64 sensitive traces with continuous sampling qualify. | High |
+| Sensitive path | An open path matches credentials, keys, a configured sensitive rule or another protected filename. | High |
+| Project environment file | Inside a configured workspace, `.env`, `.env.local`, `.env.development` and `.env.test` receive lower priority unless explicitly protected or outside an active task folder. Other sensitive names, including `.env.production`, stay high. | Medium |
+| Unfamiliar TCP endpoint | The non-loopback address and port are new to the app’s baseline. A local proxy can hide the destination. | Medium |
+| Outside path | A new open path outside all monitored workspaces. Routine temporary and cache paths are skipped. | Low, rising to medium outside an explicitly selected task folder |
+| Repeated launches | The same parent chain launches an executable at least six times across three samples in ten minutes. Gaps over 45 seconds reset the count. | Low, rising to medium at 24 launches across at least six samples |
+| Workspace changes | At least 20 changes in 30 seconds with `--audit-workspace`. The count can include changes by other apps. | Runtime health |
+| CPU or resident memory | At least 60 seconds of complete readings at or above the per-application threshold. | Runtime health |
+
+The first two rules require **Include prompt previews**. They recognize
+simple, explicit English and Chinese instructions in a complete preview.
+Withheld, truncated or ambiguous instructions may leave gaps. A request
+can fail, and a returned tool does not prove a file changed. An agent
+connection could be its own model traffic. A time sequence cannot establish
+a data transfer. Check the original evidence before acting.
+
+The monitor keeps the rule category, tool name and any reported outcome
+on an edit alert. The prompt and requested path stay in the opt-in timeline.
+Clearing the timeline removes those links. Sensitive path deduplication
+accounts for the active task and a matched prompt turn when available.
+Without either, it applies per app and path for this run. The monitor
+remembers up to 4,096 such fingerprints.
 
 The first complete observation seeds a new executable’s baseline. Subsequent
 comparisons look back up to 30 days when a persistent baseline is available.
@@ -544,8 +571,10 @@ twice the earlier median, bounded to 1–4 GiB. Both use earlier continuous
 readings from the retained resource history, excluding the minute under
 test. With fewer than 30 earlier readings the upper bounds apply.
 
-Up to 100 groups remain in the report. Similar signals for the same app
-are grouped for ten minutes from the first observation. Repeated launches
+Up to 100 current records remain in the report. At capacity, quiet or
+acknowledged records expire before unread high-priority groups. Similar
+signals with the same app, rule and scope can group for ten minutes.
+Each read-only edit request keeps its own card. Repeated launches
 use their own process families. Repeat alerts that reach their thresholds
 in the same estimated session share a card within each filter. The session
 timeline retains individual alert records. A new observation reopens a reviewed group.

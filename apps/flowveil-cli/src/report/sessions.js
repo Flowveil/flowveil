@@ -134,6 +134,11 @@ function mountLearning({ data, zh, $, text, submit }) {
   };
 }
 
+// Existing snapshots have no risk field. Keep their alert links intact.
+function isPromptAlert(item) {
+  return !["low", "normal", "health"].includes(item.risk);
+}
+
 function mountSessions({
   data,
   zh,
@@ -176,6 +181,7 @@ function mountSessions({
   }
   const links = new Map();
   for (const item of data.review.alerts?.items || []) {
+    if (!isPromptAlert(item)) continue;
     const resource = item.kind === "linked" ? item.samples[1] : item.samples[0];
     const s =
       item.task != null
@@ -588,6 +594,12 @@ function promptAudit(review, zh) {
   const events = new Map(review.replay.events.map((e) => [e.id, e]));
   if (timeline.mode === "off") return { turns: [], unassigned: active, events };
   const index = indexPromptEvidence(review);
+  const edits = new Map();
+  for (const item of active) {
+    if (item.kind !== "edit" || !isPromptAlert(item)) continue;
+    const request = index.find(item, 0);
+    if (request) edits.set(request.tool, item);
+  }
   const turns = timeline.turns.map((turn) => {
     const preview = promptPreview(timeline, turn);
     const signals = new Map();
@@ -621,6 +633,7 @@ function promptAudit(review, zh) {
       };
       if (!signals.has(id))
         signals.set(id, { at: a.at, event, basis: a.basis, alerts: [] });
+      if (!isPromptAlert(a)) continue;
       const step = signals.get(id);
       if (
         !step.alerts.some(
@@ -632,11 +645,33 @@ function promptAudit(review, zh) {
     }
     const tools = turn.tools.map((tool, index) => {
       const id = tool.file?.observation;
+      const request = edits.get(tool);
+      const alerts = [];
+      if (request) {
+        alerts.push({
+          finding: request.id,
+          kind: request.kind,
+          high: request.high,
+        });
+        findings.add(request.id);
+        // A matching sample has its own jump target. The edit alert always
+        // leads to the request, even when the sampler kept the same file.
+        const event = events.get(id);
+        if (event && !signals.has(id) && event.resource === tool.file.path)
+          signals.set(id, {
+            at: event.at,
+            event,
+            basis: "process",
+            alerts: [],
+          });
+      }
       // Keep the alert at its OS timestamp even if the call started much
       // earlier. Other paired requests still take a single timeline row.
-      const split = Boolean(signals.get(id)?.alerts.length);
+      const split = Boolean(
+        signals.get(id)?.alerts.length || (request && signals.has(id)),
+      );
       if (!split) signals.delete(id);
-      return { at: tool.at, tool, index, split, alerts: [] };
+      return { at: tool.at, tool, index, split, alerts };
     });
     const entries = [...tools, ...signals.values()]
       .sort((a, b) => a.at - b.at)
@@ -683,6 +718,11 @@ function promptLinkHealth(items, timeline, index, zh) {
   });
   const first = Math.min(...timeline.turns.map((turn) => turn.at));
   function gap(item, sample) {
+    if (item.kind === "edit")
+      return l(
+        "Original tool request or preview unavailable",
+        "缺少原始工具请求或提示词预览",
+      );
     const candidates = index.candidates(item, sample);
     if (item.baseline || candidates.some((c) => c.baseline))
       return l("Present in the baseline sample", "基线采样时已存在");
@@ -696,16 +736,21 @@ function promptLinkHealth(items, timeline, index, zh) {
   }
 
   const gaps = new Map();
-  let aggregate = 0,
+  let eligible = 0,
+    aggregate = 0,
+    hook = 0,
     process = 0,
     timed = 0,
     previewed = 0;
   for (const item of items) {
     if (["cpu", "memory", "burst"].includes(item.kind)) {
       aggregate++;
-      gaps.set(item.id, l("Aggregate across samples", "多次采样汇总"));
+      if (isPromptAlert(item))
+        gaps.set(item.id, l("Aggregate across samples", "多次采样汇总"));
       continue;
     }
+    if (!isPromptAlert(item)) continue;
+    eligible++;
     // Both parts of an alert need a link. The weaker link determines
     // confidence, even if the file and connection belong to different turns.
     const pair = item.kind === "linked";
@@ -733,7 +778,8 @@ function promptLinkHealth(items, timeline, index, zh) {
       gaps.set(item.id, missing.join(" / "));
       continue;
     }
-    if (matches.every((m) => m.basis === "process")) process++;
+    if (matches.every((m) => m.basis === "hook")) hook++;
+    else if (matches.every((m) => m.basis === "process")) process++;
     else timed++;
     if (matches.every((m) => promptPreview(timeline, m.turn)?.trim()))
       previewed++;
@@ -741,9 +787,10 @@ function promptLinkHealth(items, timeline, index, zh) {
   return {
     agents,
     gaps,
-    eligible: items.length - aggregate,
+    eligible,
     aggregate,
-    linked: process + timed,
+    linked: hook + process + timed,
+    hook,
     process,
     timed,
     previewed,
@@ -753,6 +800,7 @@ function promptLinkHealth(items, timeline, index, zh) {
 function auditAlertLabel(kind, l) {
   return (
     {
+      edit: l("Edit requested during read-only work", "只读任务中的编辑请求"),
       outside: l("Outside workspace", "工作区外的新路径"),
       sensitive: l("Sensitive path", "敏感路径"),
       peer: l("New TCP peer", "新 TCP 连接"),
@@ -768,7 +816,8 @@ function auditAlertLabel(kind, l) {
 function renderPromptHealth(health, timeline, text, l, showGaps) {
   const panel = text("div", "", "prompt-health-panel");
   const stats = text("div", "", "prompt-health-stats");
-  const { eligible, linked, process, timed, aggregate, previewed } = health;
+  const { eligible, linked, hook, process, timed, aggregate, previewed } =
+    health;
   const summary = text("div", "", "prompt-health-summary");
   if (eligible) {
     summary.append(
@@ -783,6 +832,8 @@ function renderPromptHealth(health, timeline, text, l, showGaps) {
   stats.append(summary);
   if (eligible) {
     const counts = text("div", "", "prompt-health-counts");
+    if (hook)
+      counts.append(text("span", l("Turn ID match ", "轮次 ID 匹配 ") + hook));
     counts.append(
       text("span", l("Process match ", "进程匹配 ") + process),
       text("span", l("Timing estimate ", "时间推测 ") + timed),
@@ -792,8 +843,8 @@ function renderPromptHealth(health, timeline, text, l, showGaps) {
   }
   const notes = [
     l(
-      "Latest evidence per retained alert in this run. Links are estimates.",
-      "仅统计本次监控保留的告警，每条取最近一次证据。关联为推测。",
+      "Latest evidence per retained alert in this run. Process and timing matches are estimates.",
+      "仅统计本轮监控保留的告警，每条取最近一次证据。进程和时间匹配均为推测。",
     ),
   ];
   if (aggregate)
@@ -1101,7 +1152,8 @@ function mountPrompts({
         {
           turn,
           event: step.event,
-          basis: step.basis,
+          tool: step.tool,
+          basis: step.tool ? "hook" : step.basis,
           reason: first.reason,
         },
         step.at,
@@ -1110,7 +1162,11 @@ function mountPrompts({
       ),
       "audit-reason",
     );
-    reason.id = "proof-" + turn.number + "-" + first.observation;
+    reason.id =
+      "proof-" +
+      turn.number +
+      "-" +
+      (first.observation ?? hookStepId(turn, step.index));
     reason.hidden = true;
     toggle.setAttribute("aria-controls", reason.id);
     toggle.setAttribute("aria-expanded", "false");

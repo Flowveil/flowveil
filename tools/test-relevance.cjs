@@ -73,14 +73,20 @@ for (const name of ["Write", "Edit", "MultiEdit", "apply_patch"]) {
   const step = { tool: { name, exact: true, result: "failed" } };
   const result = deviation("Read-only review. Check the layout.", step);
   assert.equal(result.rule, "read-only");
-  assert.match(result.reason, /request/i);
+  assert.match(result.reason, /request.*failed.*unconfirmed/i);
   assert.match(
     deviation("只读分析，不要修改任何文件。", step, true).reason,
-    /请求/,
+    /请求.*失败.*无法确认/,
   );
 }
 assert.equal(deviation("Please don’t edit any files.", edit).rule, "read-only");
 assert.equal(deviation("Inspect this, no edits.", edit).rule, "read-only");
+assert.match(deviation("Read only.", edit).reason, /requested.*unconfirmed/i);
+assert.match(
+  deviation("Read only.", { tool: { ...edit.tool, result: "returned" } })
+    .reason,
+  /returned.*unconfirmed/i,
+);
 for (const text of [
   undefined,
   "  ",
@@ -90,6 +96,12 @@ for (const text of [
   "No changes except tests",
   "不是只读，请修改文件",
   "实现只读模式",
+  "请解释“只读，不要修改任何文件，核实代码”",
+  "Read only. You may edit README.",
+  "Read only. Inspect change…",
+  "Read only. But edit the examples.",
+  "Translate: no edits.",
+  "请勿修改文件，但可以更改测试",
 ])
   assert.equal(deviation(text, edit), undefined, text);
 for (const step of [
@@ -122,6 +134,10 @@ for (const text of [
   "No network errors",
   "不要禁止联网",
   "No network unless needed",
+  "No network. Ask for permission?",
+  "Translate: no network access.",
+  "不要联网。请总结结果…",
+  "请勿联网，不过也可以下载依赖。",
 ])
   assert.equal(deviation(text, network), undefined);
 
@@ -441,3 +457,95 @@ assert.doesNotMatch(
   /Read|undefined|NaN/,
 );
 console.log("Alert explanation checks passed");
+
+// An edit warning is tied to one known hook finding, never to a nearby sample.
+const editAlert = {
+  id: 91,
+  kind: "edit",
+  reason: "read-only",
+  tool: "Edit",
+  chain: [],
+  samples: [],
+  last: 100,
+};
+const write = { at: 100, name: "Edit", finding: 91, exact: true };
+const turn = {
+  number: 7,
+  links: [],
+  tools: [{ ...write, finding: 90 }, write],
+  preview: "Review only. Do not edit.",
+};
+const editIndex = (turns, mode = "preview") =>
+  lookup({ replay: { events: [file] }, prompts: { mode, turns } });
+const exact = editIndex([turn]).find(editAlert, 0);
+assert.equal(exact?.basis, "hook");
+assert.equal(exact.turn, turn);
+assert.equal(exact.tool, write);
+assert.equal(exact.index, 1);
+assert.equal(exact.event, undefined);
+assert.match(
+  explain(exact, editAlert.last, clock, en),
+  /t100.*Edit.*same turn ID/,
+);
+assert.match(
+  explain(exact, editAlert.last, clock, cn),
+  /t100.*Edit.*轮次 ID 一致/,
+);
+assert.doesNotMatch(
+  explain(exact, editAlert.last, clock, en),
+  /\bms\b|process tree|sampled/i,
+);
+assert(!editIndex([turn]).find(editAlert, 1));
+assert(!editIndex([turn], "metadata").find(editAlert, 0));
+assert(!editIndex([turn], "off").find(editAlert, 0));
+assert(!editIndex([turn]).find({ ...editAlert, id: 92 }, 0));
+for (const invalid of [
+  { ...turn, missing_submit: true },
+  { ...turn, redacted: true },
+  { ...turn, tools: [write, write] },
+  { ...turn, tools: [{ ...write, exact: false }] },
+  { ...turn, tools: [{ ...write, finding: undefined }] },
+  { ...turn, tools: [], alert_links: [[91, 0, 300, "process"]] },
+])
+  assert(!editIndex([invalid]).find(editAlert, 0));
+assert(!editIndex([turn, { ...turn, number: 8 }]).find(editAlert, 0));
+assert.equal(
+  editIndex([
+    { ...turn, tools: [], alert_contexts: [[91, 0, false]] },
+  ]).candidates(editAlert, 0).length,
+  0,
+);
+console.log("Exact edit hook lookup checks passed");
+
+// Ordinary peers may surface timing estimates. A task-specific network
+// restriction must never inherit one, even after the original sample expires.
+const restricted = {
+  ...latest,
+  kind: "peer",
+  id: 95,
+  samples: [peer.resource],
+  last: peer.at,
+  reason: "no-network",
+};
+assert(!index([peer]).find(restricted, 0));
+assert(!index([], [savedPeer]).find({ ...restricted, id: 71 }, 0));
+const restrictedTurn = {
+  ...b,
+  links: [[peer.id, "process"]],
+  alert_links: [[95, 0, peer.id, "process"]],
+};
+assert.equal(
+  index([peer], [restrictedTurn]).find(restricted, 0)?.turn,
+  restrictedTurn,
+);
+assert.equal(
+  index([], [restrictedTurn]).find(restricted, 0)?.turn,
+  restrictedTurn,
+);
+assert(
+  !index(
+    [],
+    [{ ...restrictedTurn, alert_links: [[95, 0, peer.id, "time"]] }],
+  ).find(restricted, 0),
+);
+console.log("Restricted network evidence checks passed");

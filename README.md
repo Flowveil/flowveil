@@ -137,6 +137,12 @@ monitor day. Switch between **Prompt audit**, **Sessions**, **Activity**,
 **Files**, **Network**, **Resources**, **Alerts** and **Settings** from the same offline report.
 Choose **All activity** in the task summary to see older retained groups.
 
+**Know which activity needs attention.** With prompt previews enabled,
+Flowveil can flag an edit requested during read-only work or a connection
+observed during a network restriction. Each card shows the evidence and
+its limits. Routine launches, CPU spikes and bulk file changes stay out
+of your unread count. [How risk is assessed](docs/cli.md#alert-center)
+
 **Review one prompt at a time.** In [Prompt audit](docs/cli.md#prompt-audit),
 open **With alerts** to see which steps triggered a warning in each turn.
 Even when Alerts groups repeated warnings, each turn keeps its own evidence.
